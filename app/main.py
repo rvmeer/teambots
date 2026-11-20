@@ -2,7 +2,7 @@
 from fastapi import FastAPI
 
 from . import auth, db
-from .api import admin, events, projects
+from .api import admin, events, models, projects
 
 
 def create_app() -> FastAPI:
@@ -10,7 +10,7 @@ def create_app() -> FastAPI:
     app.state.auth_limiter = auth.RateLimiter(auth.AUTH_RATE_LIMIT)
     db.init_db()
     app.include_router(auth.router)
-    for module in (projects, admin, events):
+    for module in (projects, admin, events, models):
         app.include_router(module.router)
 
     @app.get("/healthz")

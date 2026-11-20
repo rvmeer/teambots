@@ -1,0 +1,57 @@
+import asyncio
+
+import httpx
+import pytest
+
+from app import llm
+from tests import mock_llm
+
+
+@pytest.fixture
+def mock_transport(monkeypatch):
+    monkeypatch.setenv("TB_LLM_BASE_URL", "http://mock/")
+    monkeypatch.setenv("TB_LLM_API_KEY", "test-key")
+    monkeypatch.setattr(llm, "_transport", httpx.ASGITransport(app=mock_llm.app))
+
+
+def test_chat_against_mock(mock_transport):
+    msg = asyncio.run(llm.chat("gpt-4o", [{"role": "user", "content": "hoi"}], []))
+    assert msg["content"].startswith("ECHO[gpt-4o]: hoi")
+    body = mock_llm.SEEN["requests"][-1]
+    assert "tools" not in body and body["max_completion_tokens"] == 8192 and "max_tokens" not in body
+
+
+def test_tool_call_from_mock(mock_transport):
+    tools = [{"type": "function", "function": {"name": "run_command", "parameters": {"type": "object"}}}]
+    msg = asyncio.run(llm.chat("gpt-4o", [{"role": "user", "content": 'TOOL:{"name":"run_command","arguments":{"command":"ls"}}'}], tools))
+    assert msg["tool_calls"][0]["function"]["name"] == "run_command"
+
+
+def test_model_params_reasoning_has_no_temperature():
+    assert llm.model_params("gpt-4o").context_tokens == 128000
+    assert llm.model_params("gpt-4o").supports_temperature is True
+    assert llm.model_params("o3-mini").supports_temperature is False
+    assert llm.model_params("gpt-5").supports_temperature is False
+    unknown = llm.model_params("iets-nieuws")
+    assert (unknown.context_tokens, unknown.use_max_completion_tokens, unknown.supports_temperature) == (128000, True, False)
+
+
+def test_list_deployments_filters_non_chat(monkeypatch):
+    monkeypatch.delenv("TB_MODELS", raising=False)
+    monkeypatch.setattr(llm.config, "FOUNDRY_RESOURCE_ID", "/subscriptions/s/resourceGroups/r/providers/Microsoft.CognitiveServices/accounts/a")
+    monkeypatch.setattr(llm, "_bearer", lambda scope: "arm-token")
+    llm._models_cache.clear()
+
+    def handler(request: httpx.Request):
+        assert request.headers["authorization"] == "Bearer arm-token"
+        assert request.url.path.endswith("/accounts/a/deployments")
+        return httpx.Response(200, json={"value": [
+            {"name": "gpt-4o", "properties": {"model": {"name": "gpt-4o"}, "capabilities": {"chatCompletion": "true"}}},
+            {"name": "emb", "properties": {"model": {"name": "text-embedding-3-large"}, "capabilities": {"embeddings": "true"}}},
+        ]})
+    monkeypatch.setattr(llm, "_transport", httpx.MockTransport(handler))
+    assert asyncio.run(llm.list_deployments()) == [llm.ModelInfo("gpt-4o", "gpt-4o")]
+
+
+def test_models_route(login):
+    assert login("a@ict.nl").get("/api/models").json() == [{"name": "gpt-4o", "model": "gpt-4o"}]
