@@ -124,3 +124,20 @@ def test_git_rejects_foreign_url_and_bad_names(sandboxd):
     for bad in [{"url": "https://evil.example/x"}, {"url": "http://dev.azure.com/x"}, {"repo": "../x"},
                 {"branch": "-f"}, {"op": "rm"}]:
         assert sandboxd.post("/git", json={**base, **bad}).status_code in (400, 422), bad
+
+
+def test_concurrent_ensure_creates_container_once(fake_docker, monkeypatch):
+    from app.sandbox import docker as docker_backend
+    real = docker_backend.docker
+
+    async def slow(args, stdin=None, timeout=60):
+        if args[:1] == ["run"]:
+            await asyncio.sleep(0.2)
+        return await real(args, stdin, timeout)
+    monkeypatch.setattr(docker_backend, "docker", slow)
+    sb = docker_backend.DockerDirectSandbox()
+
+    async def both():
+        await asyncio.gather(sb.ensure(9), sb.ensure(9))
+    asyncio.run(both())
+    assert len([a for a in fake_docker if a[0] == "run"]) == 1

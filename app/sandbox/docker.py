@@ -10,6 +10,7 @@ import asyncio
 import base64
 import os
 import time
+from collections import defaultdict
 
 import httpx
 
@@ -17,6 +18,7 @@ from .base import GIT_WORKER, ExecResult, FileEntry, SandboxBase
 
 RUNNING_CACHE_SECONDS = 10
 _running: dict[int, float] = {}  # project id -> when it was last seen running
+_ensure_locks: dict[int, asyncio.Lock] = defaultdict(asyncio.Lock)  # one docker run per project at a time
 
 
 async def docker(args: list[str], stdin: bytes | None = None, timeout: float = 60) -> ExecResult:
@@ -56,8 +58,12 @@ class DockerDirectSandbox(SandboxBase):
 
     async def ensure(self, project_id: int) -> None:
         name = _name(project_id)
-        if time.monotonic() - _running.get(project_id, -1e9) < RUNNING_CACHE_SECONDS:
-            return
+        async with _ensure_locks[project_id]:
+            if time.monotonic() - _running.get(project_id, -1e9) < RUNNING_CACHE_SECONDS:
+                return
+            await self._ensure_unlocked(project_id, name)
+
+    async def _ensure_unlocked(self, project_id: int, name: str) -> None:
         state = await docker(["inspect", "-f", "{{.State.Running}}", name], None, 30)
         if state.exit_code != 0:
             r = await docker(self._run_args(project_id), None, 120)
