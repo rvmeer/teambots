@@ -26,6 +26,24 @@ _tasks: set[asyncio.Task] = set()
 _cancelled: dict[int, asyncio.Event] = {}          # turn id -> set when Stop is pressed
 _decisions: dict[int, asyncio.Event] = {}          # approval id -> set when decided
 
+
+def _event() -> asyncio.Event:
+    """An event that remembers its loop, so any thread can wake it (see _wake)."""
+    event = asyncio.Event()
+    event.tb_loop = asyncio.get_running_loop()
+    return event
+
+
+def _wake(event: asyncio.Event) -> None:
+    try:
+        same_loop = asyncio.get_running_loop() is event.tb_loop
+    except RuntimeError:
+        same_loop = False
+    if same_loop:
+        event.set()
+    else:
+        event.tb_loop.call_soon_threadsafe(event.set)
+
 WORKING_RULES = """You are {name}, an AI teammate in the project "{project}" of TeamBots. People and bots talk in \
 shared project chats; everything in a chat is visible to every project member. You were addressed by {requester} \
 with @{handle}.
@@ -91,7 +109,7 @@ def on_human_message(session: Session, project: db.Project, message: db.Message)
         session.add(turn)
         session.commit()
         session.refresh(turn)
-        _cancelled[turn.id] = asyncio.Event()
+        _cancelled[turn.id] = _event()
         _publish_turn(project.id, turn)
         task = asyncio.get_running_loop().create_task(_run_turn(turn.id))
         _tasks.add(task)
@@ -143,7 +161,7 @@ def _history(session: Session, bot: db.Bot, chat_id: int, upto_id: int, budget_t
 
 
 async def _wait_for_decision(approval_id: int, cancel: asyncio.Event) -> None:
-    decided = _decisions.setdefault(approval_id, asyncio.Event())
+    decided = _decisions.setdefault(approval_id, _event())
     waiters = [asyncio.ensure_future(decided.wait()), asyncio.ensure_future(cancel.wait())]
     _, pending = await asyncio.wait(waiters, return_when=asyncio.FIRST_COMPLETED)
     for w in pending:
@@ -192,7 +210,7 @@ def decide(session: Session, approval: db.Approval, decision: str, user: db.User
         _publish_message(session, chat.project_id, msg, "message_update")
     event = _decisions.get(approval.id)
     if event:
-        event.set()
+        _wake(event)
 
 
 async def stop(session: Session, turn: db.Turn) -> None:
@@ -200,7 +218,7 @@ async def stop(session: Session, turn: db.Turn) -> None:
         return
     cancel = _cancelled.get(turn.id)
     if cancel:
-        cancel.set()
+        _wake(cancel)
     bot = session.get(db.Bot, turn.bot_id)
     if turn.status == "running" and bot:
         try:
@@ -209,6 +227,20 @@ async def stop(session: Session, turn: db.Turn) -> None:
             logging.exception("interrupt failed")
     if turn.status == "queued":
         _finish(session, turn, "stopped")
+
+
+async def stop_project_turns(project_id: int) -> None:
+    """Archiving a project ends its queued and running turns."""
+    with Session(db.get_engine()) as session:
+        turns = session.exec(select(db.Turn).join(db.Chat, db.Chat.id == db.Turn.chat_id).where(
+            db.Chat.project_id == project_id, db.Turn.status.in_(["queued", "running"]))).all()
+        for turn in turns:
+            await stop(session, turn)
+
+
+def _archived(session: Session, project: db.Project) -> bool:
+    session.refresh(project)
+    return project.archived_at is not None
 
 
 def _finish(session: Session, turn: db.Turn, status: str) -> None:
@@ -228,12 +260,15 @@ async def _run_turn(turn_id: int) -> None:
             session.refresh(turn)
             if turn.status != "queued":
                 return
-            cancel = _cancelled.setdefault(turn.id, asyncio.Event())
+            cancel = _cancelled.setdefault(turn.id, _event())
             turn.status = "running"
             session.add(turn)
             session.commit()
             bot, chat = session.get(db.Bot, turn.bot_id), session.get(db.Chat, turn.chat_id)
             project, requester = session.get(db.Project, chat.project_id), session.get(db.User, turn.requested_by)
+            if project.archived_at is not None:
+                _finish(session, turn, "stopped")
+                return
             project.last_used_at = db.now()
             session.add(project)
             session.commit()
@@ -257,7 +292,7 @@ async def _loop(session: Session, ctx: tools.TurnContext, cancel: asyncio.Event)
         session, ctx.bot, ctx.chat.id, ctx.turn.trigger_message_id, budget)
     tool_defs = tools.definitions(ctx.bot, ctx.project)
     for _ in range(config.MAX_STEPS):
-        if cancel.is_set():
+        if cancel.is_set() or _archived(session, ctx.project):
             return "stopped"
         reply_task = asyncio.ensure_future(llm.chat(ctx.bot.model, messages, tool_defs))
         cancel_task = asyncio.ensure_future(cancel.wait())

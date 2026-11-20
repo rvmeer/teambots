@@ -48,7 +48,13 @@ def create_app() -> FastAPI:
         from .sandbox import get_sandbox
         loop = getattr(app.state, "loop", None)
         if loop is not None:
-            asyncio.run_coroutine_threadsafe(get_sandbox().stop(project_id), loop)
+            async def stop_all():
+                try:
+                    await agent.stop_project_turns(project_id)
+                    await get_sandbox().stop(project_id)
+                except Exception:
+                    logging.exception("could not stop archived project %s", project_id)
+            asyncio.run_coroutine_threadsafe(stop_all(), loop)
 
     admin.on_archive[:] = [stop_archived]  # one app per process; tests create many
 

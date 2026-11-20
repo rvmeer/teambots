@@ -159,3 +159,25 @@ def test_history_and_agents_md_in_prompt(login, agent_env):
     system = body["messages"][0]["content"]
     assert "PROJECTREGEL-42" in system and "BOTREGEL-7" in system
     assert any("eerdere opmerking van b" in (m.get("content") or "") for m in body["messages"][1:])
+
+
+def test_archive_stops_running_and_queued_turns(login, agent_env):
+    from sqlmodel import Session, select
+    from app import db
+    (a,), pid, chat = setup_project(login, "a@ict.nl")
+    adm = login("admin@ict.nl")
+    make_bot(a, pid)
+    _post(a, chat, "@dev " + tool("run_command", command="echo wacht"))
+    _approval(a, chat)  # the first turn now waits for approval
+    _post(a, chat, "@dev tweede")  # queued behind it
+    assert adm.post(f"/api/admin/projects/{pid}/archive").status_code == 200
+
+    def statuses():
+        with Session(db.get_engine()) as s:
+            return [t.status for t in s.exec(select(db.Turn).order_by(db.Turn.id)).all()]
+    try:
+        wait_for(lambda: statuses() == ["stopped", "stopped"], timeout=5)
+    except AssertionError:
+        raise AssertionError(statuses())
+    with Session(db.get_engine()) as s:
+        assert not [m for m in s.exec(select(db.Message).where(db.Message.kind == "text")).all() if m.author_bot_id]
