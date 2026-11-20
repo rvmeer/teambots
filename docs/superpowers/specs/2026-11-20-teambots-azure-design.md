@@ -15,6 +15,7 @@ Een klein team binnen ICT wil samen met AI-bots werken in gedeelde projecten. El
 - Per project: meerdere bots, gedeelde chats waarin mensen met elkaar praten en bots aanspreken, een gedeelde projectcontainer, bestanden uploaden, gedeelde projectinstructies (`AGENTS.md`).
 - Bots gebruiken alleen modellen uit AI Foundry `tandi-openai`; per bot is het model (deployment) te kiezen.
 - Admins kunnen projecten archiveren en terugzetten.
+- Een TeamBots-project is gekoppeld aan een Azure DevOps-project (met al zijn repositories). Per bot is instelbaar of hij DevOps mag gebruiken; zo'n bot kan volledig met DevOps werken (repos, branches, commits en pushes, pull requests, work items, pipelines), namens de persoon die hem aanspreekt. Later moet hetzelfde werken met Bitbucket (Atlassian).
 - De hele omgeving is reproduceerbaar uit de repo op te bouwen (infra als code plus een deploy-script).
 
 ## Niet in deze versie (non-goals)
@@ -25,7 +26,9 @@ Een klein team binnen ICT wil samen met AI-bots werken in gedeelde projecten. El
 - Coding bots (Claude Code harnas).
 - Andere modelproviders: geen OpenAI-compatible endpoints, Copilot, Claude CLI of router. Geen endpoint-beheer in de UI.
 - Kostenoverzicht, budgetten, router.
-- Activity feed, routines, MCP, secrets, git push, handoff tussen bots.
+- Activity feed, routines, MCP, secrets, handoff tussen bots.
+- Bitbucket-koppeling (wel voorbereid via de provider-interface, zie DevOps-koppeling).
+- Koppeling met meer dan een DevOps-project per TeamBots-project.
 - Virtueel scherm met browser (computer use, noVNC).
 - Kennisbank in git, memory, skills, leren uit gesprekken.
 - App-rollen in Entra, SSO-groepsfilter.
@@ -35,7 +38,8 @@ Een klein team binnen ICT wil samen met AI-bots werken in gedeelde projecten. El
 
 - Een bot of gebruiker kan bij een project, chat of container waar hij geen toegang toe heeft.
 - Iemand die geen lid is van een project kan de chats, bestanden of bots van dat project zien (ook admins niet, tenzij ze lid zijn).
-- Sleutels of wachtwoorden staan in de repo, in images of in de container van een project.
+- Sleutels of wachtwoorden staan in de repo, in images of in de container van een project. Dat geldt ook voor DevOps-tokens van gebruikers.
+- Een bot doet in DevOps iets wat de persoon die hem aansprak zelf niet mag, of handelt namens iemand anders dan die persoon.
 - Een container kan de VM overnemen (bijvoorbeeld via de Docker-socket).
 - De app is vanaf internet bereikbaar zonder Entra-login (behalve de loginflow en een health check).
 
@@ -47,6 +51,8 @@ Een klein team binnen ICT wil samen met AI-bots werken in gedeelde projecten. El
 - Gewone gebruikers mogen in deze tenant geen app-registraties maken. De deployer heeft er al meerdere op zijn naam en heeft waarschijnlijk die rechten; anders maakt een Entra-beheerder de registratie aan.
 - De deployer is Owner op de subscription, dus Bicep kan alle rollen toewijzen, ook op `tandi-openai` in `tandi-openai-rg`.
 - Policy-initiatief `ICTGROUP Default` op de subscription: toegestane regio's o.a. westeurope en swedencentral; Key Vault met RBAC, soft delete en purge protection; managementpoorten (SSH) dicht; alle NSG-poorten beperkt. Er is geen policy die een publiek IP blokkeert.
+- Azure DevOps-organisatie `ictnv` (`https://dev.azure.com/ictnv`) hangt aan dezelfde Entra-tenant: een Entra-token van een ICT-gebruiker voor resource `499b84ac-1321-427f-aa17-267ca6975798` (Azure DevOps) werkt direct op de REST-API (getest op 2026-11-20).
+- Mogelijk staat user consent voor de gedelegeerde Azure DevOps-permissie (`user_impersonation`) in de tenant uit; dan is eenmalig admin consent voor de app-registratie nodig.
 - Klein team: tientallen gebruikers en hooguit enkele tientallen projecten, waarvan een paar tegelijk actief.
 
 ## Aanpak
@@ -148,6 +154,41 @@ Alle bots van een project delen een container. Elke bot heeft daarin een eigen, 
 
 - `AGENTS.md` per project, opgeslagen in de database, door elk lid te bewerken in de UI. Maximaal 12.000 tekens in de prompt.
 
+## DevOps-koppeling
+
+### Koppelen
+
+- De eigenaar van een TeamBots-project koppelt het aan een Azure DevOps-project: organisatie (standaard `ictnv`) en project, gekozen uit de projecten die de eigenaar zelf in DevOps ziet. Ontkoppelen of wijzigen kan alleen de eigenaar. Een TeamBots-project heeft hooguit een koppeling.
+- Er wordt niets automatisch gecloned; bots clonen de repos die ze nodig hebben.
+
+### Identiteit: namens de aanspreker
+
+- Bij het inloggen vraagt de app naast de OIDC-scopes ook de gedelegeerde scope `499b84ac-1321-427f-aa17-267ca6975798/user_impersonation` en `offline_access`. De app bewaart per gebruiker het refresh token versleuteld in de database (sleutel uit Key Vault) en haalt daarmee kortlevende access tokens op (MSAL, confidential client).
+- Een DevOps-actie van een bot gebruikt altijd het token van de persoon die de bot in dat bericht aansprak. Heeft die persoon geen rechten in DevOps, dan faalt de actie met de foutmelding van DevOps; de bot meldt dat in de chat.
+- Is het refresh token verlopen of ingetrokken, dan toont de chat een kaart "Opnieuw inloggen voor DevOps" voor die persoon.
+
+### Instelling per bot
+
+- Bot-instelling "DevOps gebruiken" (standaard uit). Alleen bots met deze instelling krijgen de DevOps-tools, en alleen als het project gekoppeld is.
+
+### Tools (alleen voor bots met DevOps aan)
+
+- `scm_api(method, path, body?)`: generieke aanroep van de REST-API van de provider, relatief aan de organisatie (bijv. `GET {project}/_apis/git/repositories`). Hiermee kan de bot alles wat de REST-API biedt: repos, branches, pull requests (aanmaken, reageren, stemmen, afronden), work items (WIQL, aanmaken, bijwerken, reageren), pipelines (lijst, starten, status, logs). Alleen hosts van de provider (`dev.azure.com`, `vssps.dev.azure.com`, `*.visualstudio.com`) zijn toegestaan; het pad mag niet buiten de gekoppelde organisatie gaan. Antwoorden worden ingekort tot een vaste maximale lengte.
+- `scm_clone(repo, branch?)`: clonet een repo van het gekoppelde project naar `/workspace/repos/<repo>` in de projectcontainer.
+- `scm_fetch(repo)` en `scm_push(repo, branch)`: fetch/pull en push voor een gecloonde repo.
+- Bij clone, fetch en push geeft de app het token alleen voor de duur van dat ene git-commando mee via stdin aan een git credential helper in een kortlevend proces; het token komt niet in de git-config, de omgeving van de bot-sessie of op schijf in de container. *(Keuze van de ontwerper; de bouwer mag een gelijkwaardig mechanisme kiezen dat aan dezelfde eis voldoet, bijv. een eenmalige worker-container zoals `git_push` in de referentie.)*
+- Commits die de bot in de container maakt krijgen als auteur de naam en het e-mailadres van de aanspreker (via `GIT_AUTHOR_*`/`GIT_COMMITTER_*` in de omgeving van dat commando). *(Keuze van de ontwerper.)*
+- In de systeemprompt van een bot met DevOps staan de gekoppelde organisatie en het project, en een korte uitleg van de tools.
+
+### Goedkeuring
+
+- Lezen (`scm_api` met GET, `scm_clone`, `scm_fetch`) vraagt geen goedkeuring.
+- Schrijven (`scm_api` met POST/PUT/PATCH/DELETE, `scm_push`) vraagt goedkeuring van de aanspreker, ook als "commando's automatisch goedkeuren" aan staat. "Altijd toestaan" geldt ook hier per tool, per bot, per chat. *(Keuze van de ontwerper: schrijfacties in DevOps gebeuren onder de naam van een persoon.)*
+
+### Provider-interface
+
+- Een interface `ScmProvider` met `list_projects(user)`, `api(user, method, path, body)`, `git_credentials(user)`, `allowed_hosts()`. Nu alleen `AzureDevOpsProvider`. Een `BitbucketProvider` (Atlassian OAuth 2.0 per gebruiker, eenmalig koppelen) komt later; de tools en de koppeling zijn provider-onafhankelijk opgezet (`scm_*`).
+
 ## Azure-infrastructuur
 
 Alles in `rg-teambots`, regio **westeurope** *(keuze van de ontwerper: dichtbij de gebruikers; de Foundry blijft in swedencentral)*, beschreven in Bicep in de repo:
@@ -158,7 +199,7 @@ Alles in `rg-teambots`, regio **westeurope** *(keuze van de ontwerper: dichtbij 
 - **Container Registry** (Basic): images `teambots-app` en `teambots-sandbox`. De VM haalt ze op met zijn managed identity (AcrPull).
 - **Key Vault** (RBAC-modus, soft delete en purge protection aan, verplicht door policy): secrets `teambots-admins`, `teambots-secret-key` (sessie-ondertekening), `teambots-entra-client-secret`. VM-identity: Key Vault Secrets User.
 - **Rollen op `tandi-openai`** voor de VM-identity: Cognitive Services OpenAI User (chat completions) en Reader (deployments lijsten).
-- **Entra app-registratie** `TeamBots`: single-tenant, redirect URI `https://<dns-naam>/auth/callback`, client secret in Key Vault. Aangemaakt door het deploy-script met `az ad app` (of handmatig door een Entra-beheerder als de rechten ontbreken).
+- **Entra app-registratie** `TeamBots`: single-tenant, redirect URI `https://<dns-naam>/auth/callback`, client secret in Key Vault. API-permissies: Microsoft Graph `openid`, `profile`, `email`, `offline_access` en Azure DevOps `user_impersonation` (gedelegeerd). Aangemaakt door het deploy-script met `az ad app` (of handmatig door een Entra-beheerder als de rechten ontbreken).
 - **Backup**: Azure Backup van de VM (dagelijks, 7 dagen bewaren) via een Recovery Services-kluis.
 
 ### Deployen
@@ -179,8 +220,9 @@ Alles in `rg-teambots`, regio **westeurope** *(keuze van de ontwerper: dichtbij 
 ## Testen
 
 - `pytest` met een mock van de Azure OpenAI-API (tool calls scriptbaar, zoals `tests/mock_llm.py` in de referentie) en een lokale sandbox-backend (subprocess, alleen voor tests en ontwikkeling).
+- Tests voor de DevOps-tools tegen een mock van de DevOps-API: token van de aanspreker wordt gebruikt, hosts buiten de provider worden geweigerd, schrijfacties vragen altijd goedkeuring, bots zonder DevOps-instelling krijgen de tools niet.
 - Tests voor toegangsregels: lidmaatschap, uitnodigingen, archiveren, admins, wie een goedkeuringskaart mag beantwoorden, bots die alleen op `@`-vermelding van een mens reageren.
-- Rooktest na deploy: inloggen, project aanmaken, bot maken, bot in een chat aanspreken, commando laten uitvoeren met goedkeuring, bestand uploaden.
+- Rooktest na deploy: inloggen, project aanmaken, bot maken, bot in een chat aanspreken, commando laten uitvoeren met goedkeuring, bestand uploaden, project koppelen aan een DevOps-project, een repo laten clonen en een work item laten lezen.
 
 ## Roadmap (na deze versie)
 
@@ -190,6 +232,7 @@ Alles in `rg-teambots`, regio **westeurope** *(keuze van de ontwerper: dichtbij 
 - Privechats met een bot; bots die zelf beslissen of ze reageren.
 - Virtueel scherm met browser, routines, MCP, secrets, kennisbank, kostenoverzicht.
 - Overview-bot, coding bots.
+- Bitbucket-provider (Atlassian), meerdere DevOps-projecten per TeamBots-project.
 - App-rollen of groepsfilter in Entra.
 
 ## Overgelaten aan de bouwer
