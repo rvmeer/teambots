@@ -6,7 +6,7 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI
 
 from . import agent, auth, db
-from .api import admin, bots, chats, events, files, models, projects
+from .api import admin, bots, chats, events, files, models, projects, scm
 
 IDLE_CHECK_SECONDS = 600
 
@@ -36,7 +36,7 @@ def create_app() -> FastAPI:
     db.init_db()
     agent.abandon_unfinished_turns()
     app.include_router(auth.router)
-    for module in (projects, admin, events, models, bots, chats, files):
+    for module in (projects, admin, events, models, bots, chats, files, scm):
         app.include_router(module.router)
 
     def stop_archived(project_id: int) -> None:
