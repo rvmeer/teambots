@@ -91,3 +91,36 @@ def test_idle_projects_are_stopped():
     assert stopped == [old_id]
     asyncio.run(idle.stop_idle_projects(FakeSandbox()))
     assert stopped == [old_id]  # not stopped again while still idle
+
+
+def test_git_runs_in_one_off_worker_container(sandboxd, fake_docker, monkeypatch):
+    import base64
+    seen_stdin = []
+    from app.sandbox import docker as docker_backend
+    real = docker_backend.docker
+
+    async def spy(args, stdin=None, timeout=60):
+        if args[:1] == ["run"] and "--rm" in args:
+            seen_stdin.append(stdin)
+        return await real(args, stdin, timeout)
+    monkeypatch.setattr(docker_backend, "docker", spy)
+    header = "Authorization: Bearer secret-token"
+    r = sandboxd.post("/git", json={"project_id": 4, "op": "clone", "repo": "teambots",
+                                    "url": "https://dev.azure.com/ictnv/P/_git/teambots", "branch": "",
+                                    "auth_header_b64": base64.b64encode(header.encode()).decode()})
+    assert r.status_code == 200, r.text
+    run = [a for a in fake_docker if a[0] == "run" and "--rm" in a][-1]
+    joined = " ".join(run)
+    for part in ["--rm", "-i", "--cap-drop ALL", "--security-opt no-new-privileges", "--user 1000:1000",
+                 "--network tb-sandbox", "-v tb-p4:/workspace", "acr.example/teambots-sandbox:abc"]:
+        assert part in joined, part
+    assert "secret-token" not in joined
+    assert seen_stdin == [(header + "\n").encode()]
+
+
+def test_git_rejects_foreign_url_and_bad_names(sandboxd):
+    base = {"project_id": 4, "op": "push", "repo": "teambots", "url": "https://dev.azure.com/ictnv/P/_git/t",
+            "branch": "main", "auth_header_b64": ""}
+    for bad in [{"url": "https://evil.example/x"}, {"url": "http://dev.azure.com/x"}, {"repo": "../x"},
+                {"branch": "-f"}, {"op": "rm"}]:
+        assert sandboxd.post("/git", json={**base, **bad}).status_code in (400, 422), bad

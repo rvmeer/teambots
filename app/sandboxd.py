@@ -4,10 +4,12 @@ shared with the app alone, offering a narrow API on project containers `tb-p<id>
     uvicorn app.sandboxd:app --uds /run/teambots/sandboxd.sock
 """
 import base64
+import os
 from dataclasses import asdict
+from typing import Literal
 
 from fastapi import FastAPI, HTTPException
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from .sandbox.docker import DockerDirectSandbox
 
@@ -33,6 +35,34 @@ class RunReq(_Req):
     stdin_b64: str = ""
     env: dict[str, str] = {}
     timeout: float = Field(60, gt=0, le=600)
+
+
+def _url_prefixes() -> list[str]:
+    """Git hosts a token may be sent to; https only."""
+    raw = os.environ.get("TB_SCM_URL_PREFIXES", "https://dev.azure.com/")
+    return [p.strip() for p in raw.split(",") if p.strip().startswith("https://")]
+
+
+class GitReq(_Req):
+    op: Literal["clone", "fetch", "push"]
+    repo: str = Field(pattern=r"^[A-Za-z0-9._][A-Za-z0-9._ -]{0,99}$")
+    url: str
+    branch: str = Field("", pattern=r"^$|^[A-Za-z0-9._][A-Za-z0-9._/-]{0,199}$")
+    auth_header_b64: str
+
+    @field_validator("url")
+    @classmethod
+    def _allowed(cls, url: str) -> str:
+        if not any(url.startswith(p) for p in _url_prefixes()) or any(c in url for c in " \n\r\t"):
+            raise ValueError("git-URL hoort niet bij de provider")
+        return url
+
+    @field_validator("repo", "branch")
+    @classmethod
+    def _no_dots(cls, v: str) -> str:
+        if ".." in v:
+            raise ValueError("ongeldige naam")
+        return v
 
 
 class PathReq(_Req):
@@ -82,6 +112,13 @@ def create_app() -> FastAPI:
     async def run(req: RunReq):
         return asdict(await sb.run(req.project_id, req.argv, base64.b64decode(req.stdin_b64) or None, req.env,
                                    req.timeout))
+
+    @app.post("/git")
+    async def git(req: GitReq):
+        if req.op == "push" and not req.branch:
+            raise HTTPException(422, "branch is verplicht bij push")
+        return asdict(await sb.git(req.project_id, req.op, req.repo, req.url, req.branch,
+                                   base64.b64decode(req.auth_header_b64).decode()))
 
     @app.post("/read")
     async def read(req: PathReq):

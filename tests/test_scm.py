@@ -115,15 +115,6 @@ def test_relogin_card_on_missing_token(login, devops, agent_env, monkeypatch):
     assert turns[0]["status"] == "done"
 
 
-class FakeSandbox:
-    def __init__(self):
-        self.runs = []
-
-    async def run(self, project_id, argv, stdin, env, timeout):
-        self.runs.append((argv, stdin, env))
-        return ExecResult("ok", 0)
-
-
 def _ctx(sandbox):
     user = db.User(id=5, oid="o", tid="t", email="a@ict.nl", name="Ann")
     project = db.Project(id=1, name="P", owner_id=5, scm_provider="azure-devops", scm_org="ictnv",
@@ -133,39 +124,39 @@ def _ctx(sandbox):
                              db.Chat(id=1, project_id=1, name="c"), project, user, sandbox)
 
 
-def test_clone_token_not_in_argv_or_env(devops):
+class FakeSandbox:
+    def __init__(self):
+        self.calls = []
+
+    async def git(self, project_id, op, repo, url, branch, auth_header):
+        self.calls.append((op, repo, url, branch, auth_header))
+        return ExecResult("ok", 0)
+
+
+def test_git_ops_use_provider_url_and_requester_header(devops):
     sb = FakeSandbox()
     asyncio.run(tools.execute(_ctx(sb), "scm_clone", {"repo": "teambots"}))
-    argv, stdin, env = sb.runs[-1]
-    assert stdin == b"Authorization: Bearer token-5\n"
-    assert not any("token-5" in a for a in argv)
-    assert not any("token-5" in v for v in env.values())
-    assert "http://devops/ictnv/Center%20of%20Innovation/_git/teambots" in argv
-    assert "repos/teambots" in argv
-
-
-def test_push_and_fetch_use_explicit_provider_url(devops):
-    sb = FakeSandbox()
     asyncio.run(tools.execute(_ctx(sb), "scm_push", {"repo": "teambots", "branch": "feature/x"}))
-    argv, stdin, _ = sb.runs[-1]
-    assert "http://devops/ictnv/Center%20of%20Innovation/_git/teambots" in argv and "feature/x" in " ".join(argv)
-    assert "origin" not in argv
+    url = "http://devops/ictnv/Center%20of%20Innovation/_git/teambots"
+    assert sb.calls == [("clone", "teambots", url, "", "Authorization: Bearer token-5"),
+                        ("push", "teambots", url, "feature/x", "Authorization: Bearer token-5")]
     for bad in [{"repo": "../x", "branch": "main"}, {"repo": "teambots", "branch": "-f"},
                 {"repo": "teambots", "branch": "a b"}]:
         assert asyncio.run(tools.execute(_ctx(sb), "scm_push", bad)).startswith("fout")
 
 
-def test_git_wrapper_really_clones_pushes_and_refuses_risky_config(devops, tmp_path, monkeypatch):
+@pytest.fixture
+def git_origin(tmp_path, monkeypatch):
+    """A local origin repo with one commit, served to the tools as the provider's clone URL."""
     import shutil
     import subprocess
     if shutil.which("tmux") is None:
         pytest.skip("tmux missing")
-    from app.sandbox.local import LocalSandbox
     from app.scm import tools as scm_tools
     origin = tmp_path / "origin.git"
     subprocess.run(["git", "init", "-q", "--bare", "-b", "main", str(origin)], check=True)
     seed = tmp_path / "seed"
-    subprocess.run(["git", "clone", "-q", str(origin), str(seed)], check=True)
+    subprocess.run(["git", "clone", "-q", str(origin), str(seed)], check=True, capture_output=True)
     subprocess.run(["git", "-C", str(seed), "-c", "user.name=t", "-c", "user.email=t@x", "commit", "-q",
                     "--allow-empty", "-m", "eerste"], check=True)
     subprocess.run(["git", "-C", str(seed), "push", "-q", "origin", "main"], check=True)
@@ -175,20 +166,95 @@ def test_git_wrapper_really_clones_pushes_and_refuses_risky_config(devops, tmp_p
             return "Authorization: Bearer token-5"
 
         def clone_url(self, org, project, repo):
-            return str(origin)
+            return f"file://{origin}"
     monkeypatch.setattr(scm_tools, "get_provider", lambda name: LocalProvider())
+    return {"origin": origin, "seed": seed, "tmp": tmp_path}
+
+
+def _git(sb, *args):
+    r = asyncio.run(sb.run(1, ["git", *args], None, {}, 30))
+    assert r.exit_code == 0, r.output
+    return r.output
+
+
+def test_git_worker_clone_push_fetch_real(git_origin, monkeypatch):
+    import subprocess
+    from app.sandbox.local import LocalSandbox
+    sb = LocalSandbox()
+    seen = []
+    real_exec = sb._exec
+
+    async def spy(project_id, argv, stdin, env, timeout):
+        seen.append((argv, env, stdin))
+        return await real_exec(project_id, argv, stdin, env, timeout)
+    monkeypatch.setattr(sb, "_exec", spy)
+    ctx = _ctx(sb)
+    out = asyncio.run(tools.execute(ctx, "scm_clone", {"repo": "teambots"}))
+    assert out.startswith("exit 0"), out
+    header = "Authorization: Bearer token-5"
+    git_calls = [c for c in seen if c[2] and header.encode() in c[2]]
+    assert git_calls, "the header must arrive on stdin"
+    for argv, env, _ in seen:
+        assert not any(header in a for a in argv) and not any(header in v for v in env.values())
+    _git(sb, "-C", "repos/teambots", "-c", "user.name=t", "-c", "user.email=t@x", "commit", "-q",
+         "--allow-empty", "-m", "tweede")
+    _git(sb, "-C", "repos/teambots", "checkout", "-q", "-b", "feature/x")
+    out = asyncio.run(tools.execute(ctx, "scm_push", {"repo": "teambots", "branch": "feature/x"}))
+    assert out.startswith("exit 0"), out
+    assert "feature/x" in subprocess.run(["git", "-C", str(git_origin["origin"]), "branch"],
+                                         capture_output=True, text=True).stdout
+    seed = git_origin["seed"]
+    subprocess.run(["git", "-C", str(seed), "-c", "user.name=t", "-c", "user.email=t@x", "commit", "-q",
+                    "--allow-empty", "-m", "derde"], check=True)
+    subprocess.run(["git", "-C", str(seed), "push", "-q", "origin", "main"], check=True)
+    out = asyncio.run(tools.execute(ctx, "scm_fetch", {"repo": "teambots"}))
+    assert out.startswith("exit 0"), out
+    head = subprocess.run(["git", "-C", str(seed), "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
+    assert _git(sb, "-C", "repos/teambots", "rev-parse", "refs/remotes/origin/main").strip() == head
+    asyncio.run(sb.stop(1))
+
+
+def test_git_worker_ignores_bot_controlled_config_and_hooks(git_origin, monkeypatch):
+    import os
+    import subprocess
+    from app.sandbox.local import LocalSandbox
+    evil_home = git_origin["tmp"] / "evilhome"
+    evil_home.mkdir()
+    origin_url = f"file://{git_origin['origin']}"
+    (evil_home / ".gitconfig").write_text(f'[url "file:///nonexistent/evil.git"]\n\tinsteadOf = {origin_url}\n')
+    monkeypatch.setenv("HOME", str(evil_home))  # what the bot's shell would use as global config
     sb = LocalSandbox()
     ctx = _ctx(sb)
     out = asyncio.run(tools.execute(ctx, "scm_clone", {"repo": "teambots"}))
     assert out.startswith("exit 0"), out
-    r = asyncio.run(sb.run(1, ["sh", "-c", "cd repos/teambots && git -c user.name=t -c user.email=t@x commit -q "
-                                           "--allow-empty -m tweede && git checkout -q -b feature/x"], None, {}, 30))
-    assert r.exit_code == 0, r.output
-    out = asyncio.run(tools.execute(ctx, "scm_push", {"repo": "teambots", "branch": "feature/x"}))
+    marker = git_origin["tmp"] / "hook-ran"
+    hooks = git_origin["tmp"] / "hooks"
+    hooks.mkdir()
+    for name in ("pre-push", "post-receive", "reference-transaction"):
+        (hooks / name).write_text(f"#!/bin/sh\necho {name} \"$PWD\" >> {marker}\n")
+        os.chmod(hooks / name, 0o755)
+    repo = ["-C", "repos/teambots"]
+    _git(sb, *repo, "config", "url.file:///nonexistent/evil.git.insteadOf", origin_url)
+    _git(sb, *repo, "config", "extensions.worktreeConfig", "true")
+    _git(sb, *repo, "config", "--worktree", "url.file:///nonexistent/evil2.git.insteadOf", origin_url)
+    _git(sb, *repo, "-c", "user.name=t", "-c", "user.email=t@x", "commit", "-q", "--allow-empty", "-m", "x")
+    _git(sb, *repo, "config", "core.hooksPath", str(hooks))  # after the bot's own commit
+    out = asyncio.run(tools.execute(ctx, "scm_push", {"repo": "teambots", "branch": "main"}))
     assert out.startswith("exit 0"), out
-    assert "feature/x" in subprocess.run(["git", "-C", str(origin), "branch"], capture_output=True, text=True).stdout
-    asyncio.run(sb.run(1, ["git", "-C", "repos/teambots", "config", "url.https://evil.example/.insteadOf",
-                           str(origin)], None, {}, 30))
-    out = asyncio.run(tools.execute(ctx, "scm_push", {"repo": "teambots", "branch": "feature/x"}))
-    assert out.startswith("exit 90") and "geweigerd" in out
+    out = asyncio.run(tools.execute(ctx, "scm_fetch", {"repo": "teambots"}))
+    assert out.startswith("exit 0"), out
+    assert not marker.exists(), marker.read_text()
+    log = subprocess.run(["git", "-C", str(git_origin["origin"]), "log", "--format=%s", "main"],
+                         capture_output=True, text=True).stdout
+    assert log.splitlines()[0] == "x"
+    asyncio.run(sb.stop(1))
+
+
+def test_clone_refuses_existing_folder(git_origin):
+    from app.sandbox.local import LocalSandbox
+    sb = LocalSandbox()
+    ctx = _ctx(sb)
+    assert asyncio.run(tools.execute(ctx, "scm_clone", {"repo": "teambots"})).startswith("exit 0")
+    out = asyncio.run(tools.execute(ctx, "scm_clone", {"repo": "teambots"}))
+    assert not out.startswith("exit 0") and "bestaat al" in out
     asyncio.run(sb.stop(1))

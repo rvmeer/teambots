@@ -36,6 +36,8 @@ class Sandbox(Protocol):
     async def run(self, project_id: int, argv: list[str], stdin: bytes | None, env: dict[str, str],
                   timeout: float) -> ExecResult: ...
     async def interrupt(self, project_id: int, bot_id: int) -> None: ...
+    async def git(self, project_id: int, op: str, repo: str, url: str, branch: str,
+                  auth_header: str) -> ExecResult: ...
     async def read_file(self, project_id: int, path: str) -> bytes: ...
     async def write_file(self, project_id: int, path: str, data: bytes) -> None: ...
     async def list_files(self, project_id: int, path: str) -> list[FileEntry]: ...
@@ -76,6 +78,46 @@ elif op == "list":
     print(json.dumps(out))
 elif op == "delete":
     shutil.rmtree(target) if os.path.isdir(target) and not os.path.islink(target) else os.remove(target)
+'''
+
+
+# Clone, fetch and push with a person's DevOps token. Runs as its own short-lived process (in production
+# its own container, so the bots' processes cannot see it) with an empty HOME and no global or system
+# git config. The token arrives on stdin, is read when the network step starts, and only that one git
+# process gets it. The network step always works in a fresh repo, so nothing the bot wrote in a
+# repo's config or hooks applies; changes reach the bot's repo through a local step without the token
+# and with hooks off. argv: op, workspace, repo, url, branch.
+GIT_WORKER = r'''set -eu
+op=$1; ws=$2; repo=$3; url=$4; branch=${5:-}
+HOME=$(mktemp -d); export HOME GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 GIT_TERMINAL_PROMPT=0
+tmp=$(mktemp -d)
+SAFE="-c core.hooksPath=/dev/null -c core.fsmonitor=false -c http.followRedirects=false -c protocol.file.allow=always"
+# shellcheck disable=SC2086
+safe() { git $SAFE "$@"; }
+net() {
+  IFS= read -r tb_h
+  GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.extraheader GIT_CONFIG_VALUE_0="$tb_h" safe "$@" || { tb_h=; return 1; }
+  tb_h=
+}
+# shellcheck disable=SC2086
+local_only() { env -i PATH="$PATH" HOME="$HOME" GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 git $SAFE "$@"; }
+case "$op" in
+  clone)
+    if [ -e "$ws/repos/$repo" ]; then echo "repos/$repo bestaat al; gebruik scm_fetch"; exit 3; fi
+    if [ -n "$branch" ]; then net clone --branch "$branch" -- "$url" "$tmp/r"; else net clone -- "$url" "$tmp/r"; fi
+    mkdir -p "$ws/repos"
+    cp -R "$tmp/r" "$ws/repos/$repo"
+    echo "gecloned naar repos/$repo" ;;
+  fetch)
+    git init -q --bare "$tmp/f.git"
+    net -C "$tmp/f.git" fetch --prune "$url" "+refs/heads/*:refs/heads/*"
+    local_only -C "$ws/repos/$repo" fetch -q --prune "$tmp/f.git" "+refs/heads/*:refs/remotes/origin/*"
+    echo "origin/* bijgewerkt in repos/$repo" ;;
+  push)
+    local_only clone -q --bare --no-local "$ws/repos/$repo" "$tmp/p.git"
+    net -C "$tmp/p.git" push "$url" "refs/heads/$branch:refs/heads/$branch" ;;
+  *) echo "onbekende git-actie"; exit 2 ;;
+esac
 '''
 
 
@@ -133,6 +175,14 @@ class SandboxBase:
     async def interrupt(self, project_id, bot_id) -> None:
         """Ctrl-C in the bot's shell (Stop button)."""
         await self._sh(project_id, f"{self._tmux(project_id)} send-keys -t bot{int(bot_id)} C-c 2>/dev/null; true")
+
+    async def git(self, project_id, op, repo, url, branch, auth_header) -> ExecResult:
+        await self.ensure(project_id)
+        return await self._git_worker(project_id, [op, self.workspace(project_id), repo, url, branch],
+                                      (auth_header + "\n").encode())
+
+    async def _git_worker(self, project_id: int, args: list[str], stdin: bytes) -> ExecResult:
+        return await self._exec(project_id, ["sh", "-c", GIT_WORKER, "tb-git", *args], stdin, {}, 600)
 
     async def _file_op(self, project_id: int, op: str, path: str, data: bytes | None = None) -> ExecResult:
         await self.ensure(project_id)

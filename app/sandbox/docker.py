@@ -13,7 +13,7 @@ import time
 
 import httpx
 
-from .base import ExecResult, FileEntry, SandboxBase
+from .base import GIT_WORKER, ExecResult, FileEntry, SandboxBase
 
 RUNNING_CACHE_SECONDS = 10
 _running: dict[int, float] = {}  # project id -> when it was last seen running
@@ -73,6 +73,19 @@ class DockerDirectSandbox(SandboxBase):
         _running.pop(project_id, None)
         await docker(["stop", "-t", "5", _name(project_id)], None, 60)
 
+    async def _git_worker(self, project_id, args, stdin) -> ExecResult:
+        """A one-off container with the project's volume: the bots' processes cannot see the token."""
+        name = _name(project_id)
+        run = ["run", "--rm", "-i", "--user", "1000:1000", "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
+               "--pids-limit", "256", "--memory", "1g", "--cpus", "1",
+               "--network", os.environ.get("TB_SANDBOX_NETWORK", "tb-sandbox"), "-v", f"{name}:/workspace",
+               "--label", "teambots=1"]
+        runtime = os.environ.get("TB_SANDBOX_RUNTIME", "")
+        if runtime:
+            run += ["--runtime", runtime]
+        run += [os.environ.get("TB_SANDBOX_IMAGE", "teambots-sandbox:latest"), "sh", "-c", GIT_WORKER, "tb-git", *args]
+        return await docker(run, stdin, 620)
+
     async def _exec(self, project_id, argv, stdin, env, timeout) -> ExecResult:
         args = ["exec", "-i", "-w", "/workspace"]
         for k, v in env.items():
@@ -115,6 +128,11 @@ class DockerSandbox:
         r = await self._post("/run", {"project_id": project_id, "argv": argv,
                                       "stdin_b64": base64.b64encode(stdin or b"").decode(), "env": env,
                                       "timeout": timeout}, timeout + 60)
+        return ExecResult(**r)
+
+    async def git(self, project_id, op, repo, url, branch, auth_header) -> ExecResult:
+        r = await self._post("/git", {"project_id": project_id, "op": op, "repo": repo, "url": url, "branch": branch,
+                                      "auth_header_b64": base64.b64encode(auth_header.encode()).decode()}, 700)
         return ExecResult(**r)
 
     async def read_file(self, project_id, path) -> bytes:

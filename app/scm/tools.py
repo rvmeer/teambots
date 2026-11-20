@@ -1,10 +1,9 @@
 """Source-control tools for bots with "DevOps gebruiken" in a linked project.
 
-The person who addressed the bot is who acts in DevOps: every call uses their delegated token. For
-git, the token arrives on stdin of one short-lived git process and lives only in that process's
-environment (as an http.extraheader through GIT_CONFIG_*): never in argv, the bot's shell, the git
-config or on disk. Fetch and push go to the provider URL built here, never to a remote the repo
-names, and a repo whose local config could redirect or run anything is refused.
+The person who addressed the bot is who acts in DevOps: every call uses their delegated token. Git
+runs in a separate worker (see GIT_WORKER in app/sandbox/base.py) that gets the token on stdin and
+ignores every config and hook the bots can write. Clone, fetch and push always go to the provider URL
+built here, never to a remote a repo names.
 """
 import json
 import re
@@ -14,20 +13,6 @@ from .base import get_provider
 
 _REPO = re.compile(r"^[A-Za-z0-9._][A-Za-z0-9._ -]{0,99}$")
 _BRANCH = re.compile(r"^[A-Za-z0-9._][A-Za-z0-9._/-]{0,199}$")
-RISKY_CONFIG = (r"^(url\.|http|credential|include|protocol\.|core\.(sshcommand|gitproxy|hookspath|fsmonitor|askpass)"
-                r"|remote\.[^.]*\.(proxy|pushurl|uploadpack|receivepack))")
-GIT_WRAPPER = r'''IFS= read -r TB_H
-cd "$1" || exit 2
-shift
-if [ "$TB_CHECK_CONFIG" = 1 ] && git config --local --name-only --get-regexp "$TB_RISKY" >/dev/null 2>&1; then
-  echo "geweigerd: de git-config van deze repo bevat instellingen die verkeer kunnen omleiden of code uitvoeren"
-  exit 90
-fi
-export GIT_CONFIG_COUNT=3 GIT_CONFIG_KEY_0=http.extraheader GIT_CONFIG_VALUE_0="$TB_H"
-export GIT_CONFIG_KEY_1=core.hooksPath GIT_CONFIG_VALUE_1=/dev/null GIT_CONFIG_KEY_2=core.fsmonitor GIT_CONFIG_VALUE_2=false
-unset TB_H
-exec git "$@"
-'''
 
 SCM_TOOLS = {"scm_api", "scm_clone", "scm_fetch", "scm_push"}
 
@@ -92,13 +77,9 @@ def _check_branch(branch: str) -> str:
     return branch
 
 
-async def _git(ctx, workdir: str, git_args: list[str], check_config: bool) -> str:
-    provider = get_provider(ctx.project.scm_provider)
-    header = await provider.git_auth_header(ctx.requester.id)
-    r = await ctx.sandbox.run(
-        ctx.project.id, ["sh", "-c", GIT_WRAPPER, "tb-git", workdir, *git_args], (header + "\n").encode(),
-        {"GIT_TERMINAL_PROMPT": "0", "GIT_CONFIG_NOSYSTEM": "1", "TB_RISKY": RISKY_CONFIG,
-         "TB_CHECK_CONFIG": "1" if check_config else "0"}, 600)
+async def _git(ctx, op: str, repo: str, url: str, branch: str = "") -> str:
+    header = await get_provider(ctx.project.scm_provider).git_auth_header(ctx.requester.id)
+    r = await ctx.sandbox.git(ctx.project.id, op, repo, url, branch, header)
     return f"exit {r.exit_code}\n{r.output}"
 
 
@@ -128,14 +109,10 @@ async def execute_scm(ctx, name: str, args: dict) -> str | None:
         repo = _check_repo(args.get("repo", ""))
         url = provider.clone_url(p.scm_org, p.scm_project, repo)
         if name == "scm_clone":
-            git_args = ["clone"] + (["--branch", _check_branch(args["branch"])] if args.get("branch") else [])
-            return await _git(ctx, ".", git_args + ["--", url, f"repos/{repo}"], check_config=False)
+            return await _git(ctx, "clone", repo, url, _check_branch(args["branch"]) if args.get("branch") else "")
         if name == "scm_fetch":
-            return await _git(ctx, f"repos/{repo}", ["fetch", "--prune", url,
-                                                     "+refs/heads/*:refs/remotes/origin/*"], check_config=True)
-        branch = _check_branch(args.get("branch", ""))
-        return await _git(ctx, f"repos/{repo}", ["push", url, f"refs/heads/{branch}:refs/heads/{branch}"],
-                          check_config=True)
+            return await _git(ctx, "fetch", repo, url)
+        return await _git(ctx, "push", repo, url, _check_branch(args.get("branch", "")))
     except auth.ReloginRequired:
         return await _relogin(ctx)
     except ValueError as e:
