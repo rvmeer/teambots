@@ -5,7 +5,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 from sqlmodel import Session, select
 
-from .. import access, db, events
+from .. import access, db, events, llm
 from ..auth import current_user
 
 router = APIRouter(prefix="/api")
@@ -36,6 +36,15 @@ def bot_out(b: db.Bot) -> dict:
             "instructions": b.instructions, "auto_approve": b.auto_approve, "scm_enabled": b.scm_enabled}
 
 
+async def _check_model(model: str) -> None:
+    try:
+        names = {m.name for m in await llm.list_deployments()}
+    except Exception as e:
+        raise HTTPException(502, f"Kon de modellen niet ophalen: {e}")
+    if model not in names:
+        raise HTTPException(400, f"Model '{model}' is geen deployment in de AI Foundry")
+
+
 def _check_handle(session: Session, project_id: int, handle: str, bot_id: int | None = None) -> None:
     if not handle:
         raise HTTPException(400, "Naam is verplicht (letters of cijfers)")
@@ -54,11 +63,12 @@ def list_bots(project_id: int, user: db.User = Depends(current_user), session: S
 
 
 @router.post("/projects/{project_id}/bots")
-def create_bot(project_id: int, body: BotIn, user: db.User = Depends(current_user),
+async def create_bot(project_id: int, body: BotIn, user: db.User = Depends(current_user),
                session: Session = Depends(db.get_session)):
     p = access.member_project(session, user, project_id)
     handle = handle_for(body.name)
     _check_handle(session, p.id, handle)
+    await _check_model(body.model)
     b = db.Bot(project_id=p.id, name=body.name.strip(), handle=handle, model=body.model,
                instructions=body.instructions, auto_approve=body.auto_approve, scm_enabled=body.scm_enabled)
     session.add(b)
@@ -69,10 +79,12 @@ def create_bot(project_id: int, body: BotIn, user: db.User = Depends(current_use
 
 
 @router.patch("/bots/{bot_id}")
-def patch_bot(bot_id: int, body: BotPatch, user: db.User = Depends(current_user),
+async def patch_bot(bot_id: int, body: BotPatch, user: db.User = Depends(current_user),
               session: Session = Depends(db.get_session)):
     b, p = access.member_bot(session, user, bot_id)
     data = body.model_dump(exclude_none=True)
+    if "model" in data:
+        await _check_model(data["model"])
     if "name" in data:
         handle = handle_for(data["name"])
         _check_handle(session, p.id, handle, b.id)

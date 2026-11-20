@@ -33,3 +33,32 @@ def test_create_and_rename_chat(login):
     chat = b.post(f"/api/projects/{pid}/chats", json={"name": "ontwerp"}).json()
     assert a.patch(f"/api/chats/{chat['id']}", json={"name": "design"}).json()["name"] == "design"
     assert [c["name"] for c in a.get(f"/api/projects/{pid}/chats").json()] == ["algemeen", "design"]
+
+
+def test_model_must_be_a_foundry_deployment(login):
+    (a,), pid, _ = setup_project(login, "a@ict.nl")
+    r = a.post(f"/api/projects/{pid}/bots", json={"name": "x", "model": "../../openai/assistants?x=1#"})
+    assert r.status_code == 400
+    bot = make_bot(a, pid)
+    assert a.patch(f"/api/bots/{bot['id']}", json={"model": "gpt-onbekend"}).status_code == 400
+    assert a.patch(f"/api/bots/{bot['id']}", json={"model": "gpt-4o"}).status_code == 200
+
+
+def test_llm_url_quotes_model():
+    import asyncio
+    import httpx
+    from app import llm
+    seen = []
+    llm_transport = httpx.MockTransport(lambda req: seen.append(str(req.url)) or httpx.Response(
+        200, json={"choices": [{"message": {"role": "assistant", "content": "ok"}}]}))
+    import os
+    old = (llm._transport, os.environ.get("TB_LLM_BASE_URL"))
+    llm._transport = llm_transport
+    os.environ["TB_LLM_BASE_URL"] = "http://mock/"
+    try:
+        asyncio.run(llm.chat("a/../b", [{"role": "user", "content": "x"}], []))
+    finally:
+        llm._transport = old[0]
+        if old[1] is None:
+            os.environ.pop("TB_LLM_BASE_URL")
+    assert "/openai/deployments/a%2F..%2Fb/chat/completions" in seen[0]

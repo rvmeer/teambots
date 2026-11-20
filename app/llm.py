@@ -7,6 +7,7 @@ TB_MODELS (comma-separated) replaces the deployment list.
 import asyncio
 import os
 import time
+from urllib.parse import quote
 from dataclasses import dataclass
 from functools import lru_cache
 
@@ -77,7 +78,7 @@ async def chat(model: str, messages: list[dict], tools: list[dict]) -> dict:
         body["tools"] = tools
     key = "max_completion_tokens" if model_params(model).use_max_completion_tokens else "max_tokens"
     body[key] = MAX_COMPLETION_TOKENS
-    url = f"{base.rstrip('/')}/openai/deployments/{model}/chat/completions?api-version={API_VERSION}"
+    url = f"{base.rstrip('/')}/openai/deployments/{quote(model, safe='')}/chat/completions?api-version={API_VERSION}"
     async with _client() as client:
         r = await client.post(url, json=body, headers=headers)
     if r.status_code >= 400:
