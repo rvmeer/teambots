@@ -1,0 +1,132 @@
+"""Docker backend.
+
+`DockerDirectSandbox` runs inside sandboxd, the only process with the Docker socket: one container
+`tb-p<id>` with volume `tb-p<id>` per project. Image, limits, network and runtime come from sandboxd's
+own environment, never from a request.
+
+`DockerSandbox` is what the app uses: the same interface, forwarded to sandboxd over its Unix socket.
+"""
+import asyncio
+import base64
+import os
+import time
+
+import httpx
+
+from .base import ExecResult, FileEntry, SandboxBase
+
+RUNNING_CACHE_SECONDS = 10
+_running: dict[int, float] = {}  # project id -> when it was last seen running
+
+
+async def docker(args: list[str], stdin: bytes | None = None, timeout: float = 60) -> ExecResult:
+    proc = await asyncio.create_subprocess_exec(
+        "docker", *args, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.STDOUT)
+    try:
+        out, _ = await asyncio.wait_for(proc.communicate(stdin), timeout)
+    except asyncio.TimeoutError:
+        proc.kill()
+        out, _ = await proc.communicate()
+        return ExecResult(out.decode("utf-8", "surrogateescape"), -1, True)
+    return ExecResult(out.decode("utf-8", "surrogateescape"), proc.returncode)
+
+
+def _name(project_id: int) -> str:
+    project_id = int(project_id)
+    if project_id <= 0:
+        raise ValueError("ongeldig project")
+    return f"tb-p{project_id}"
+
+
+class DockerDirectSandbox(SandboxBase):
+    def workspace(self, project_id: int) -> str:
+        return "/workspace"
+
+    def _run_args(self, project_id: int) -> list[str]:
+        name = _name(project_id)
+        args = ["run", "-d", "--name", name, "--hostname", name, "--memory", "2g", "--cpus", "2",
+                "--pids-limit", "512", "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
+                "--network", os.environ.get("TB_SANDBOX_NETWORK", "tb-sandbox"),
+                "-v", f"{name}:/workspace", "--label", "teambots=1", "--restart", "no"]
+        runtime = os.environ.get("TB_SANDBOX_RUNTIME", "")
+        if runtime:
+            args += ["--runtime", runtime]
+        return args + [os.environ.get("TB_SANDBOX_IMAGE", "teambots-sandbox:latest"), "sleep", "infinity"]
+
+    async def ensure(self, project_id: int) -> None:
+        name = _name(project_id)
+        if time.monotonic() - _running.get(project_id, -1e9) < RUNNING_CACHE_SECONDS:
+            return
+        state = await docker(["inspect", "-f", "{{.State.Running}}", name], None, 30)
+        if state.exit_code != 0:
+            r = await docker(self._run_args(project_id), None, 120)
+            if r.exit_code != 0:
+                raise RuntimeError(f"kon de projectcomputer niet starten: {r.output.strip()}")
+        elif state.output.strip() != "true":
+            r = await docker(["start", name], None, 60)
+            if r.exit_code != 0:
+                raise RuntimeError(f"kon de projectcomputer niet starten: {r.output.strip()}")
+        _running[project_id] = time.monotonic()
+
+    async def stop(self, project_id: int) -> None:
+        _running.pop(project_id, None)
+        await docker(["stop", "-t", "5", _name(project_id)], None, 60)
+
+    async def _exec(self, project_id, argv, stdin, env, timeout) -> ExecResult:
+        args = ["exec", "-i", "-w", "/workspace"]
+        for k, v in env.items():
+            args += ["-e", f"{k}={v}"]
+        return await docker(args + [_name(project_id), *argv], stdin, timeout + 5)
+
+
+class DockerSandbox:
+    """The app's side: every call goes to sandboxd."""
+
+    def __init__(self, socket_path: str):
+        self.socket_path = socket_path
+
+    async def _post(self, path: str, body: dict, timeout: float = 120) -> dict:
+        transport = httpx.AsyncHTTPTransport(uds=self.socket_path)
+        async with httpx.AsyncClient(transport=transport, base_url="http://sandboxd", timeout=timeout) as c:
+            r = await c.post(path, json=body)
+        if r.status_code == 400:
+            raise ValueError(r.json().get("detail", "ongeldig pad"))
+        if r.status_code == 404:
+            raise FileNotFoundError(r.json().get("detail", "niet gevonden"))
+        r.raise_for_status()
+        return r.json()
+
+    async def ensure(self, project_id):
+        await self._post("/ensure", {"project_id": project_id})
+
+    async def stop(self, project_id):
+        await self._post("/stop", {"project_id": project_id})
+
+    async def interrupt(self, project_id, bot_id):
+        await self._post("/interrupt", {"project_id": project_id, "bot_id": bot_id})
+
+    async def exec_in_session(self, project_id, bot_id, command, env, timeout) -> ExecResult:
+        r = await self._post("/exec_session", {"project_id": project_id, "bot_id": bot_id, "command": command,
+                                               "env": env, "timeout": timeout}, timeout + 60)
+        return ExecResult(**r)
+
+    async def run(self, project_id, argv, stdin, env, timeout) -> ExecResult:
+        r = await self._post("/run", {"project_id": project_id, "argv": argv,
+                                      "stdin_b64": base64.b64encode(stdin or b"").decode(), "env": env,
+                                      "timeout": timeout}, timeout + 60)
+        return ExecResult(**r)
+
+    async def read_file(self, project_id, path) -> bytes:
+        return base64.b64decode((await self._post("/read", {"project_id": project_id, "path": path}))["data_b64"])
+
+    async def write_file(self, project_id, path, data) -> None:
+        await self._post("/write", {"project_id": project_id, "path": path,
+                                    "data_b64": base64.b64encode(data).decode()})
+
+    async def list_files(self, project_id, path) -> list[FileEntry]:
+        r = await self._post("/list", {"project_id": project_id, "path": path})
+        return [FileEntry(**e) for e in r["entries"]]
+
+    async def delete_file(self, project_id, path) -> None:
+        await self._post("/delete", {"project_id": project_id, "path": path})

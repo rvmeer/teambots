@@ -1,0 +1,12 @@
+# The project computer: one container per project, shared by the project's bots. Each bot has its own
+# tmux session in it. python3 is used by TeamBots for file operations; add what the bots need here.
+# No credentials are baked in; DevOps tokens are handed to single git commands only.
+FROM python:3.12-slim
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        git curl jq ca-certificates tmux nodejs npm less procps \
+    && rm -rf /var/lib/apt/lists/* \
+    && command -v tmux && command -v git
+RUN useradd -m -u 1000 bot && mkdir /workspace && chown bot:bot /workspace
+USER bot
+WORKDIR /workspace
+CMD ["sleep", "infinity"]
