@@ -1,20 +1,85 @@
-# Introduction 
-TODO: Give a short introduction of your project. Let this section explain the objectives or the motivation behind this project. 
+# TeamBots
 
-# Getting Started
-TODO: Guide users through getting your code up and running on their own system. In this section you can talk about:
-1.	Installation process
-2.	Software dependencies
-3.	Latest releases
-4.	API references
+TeamBots lets a small team work together with AI bots in shared projects. Each project has its own computer (a container), shared chats where people talk with each other and address bots with `@name`, and optionally a link to an Azure DevOps project. In DevOps a bot always acts on behalf of the person who addressed it.
 
-# Build and Test
-TODO: Describe and show how to build your code and run the tests. 
+The design is in `docs/superpowers/specs/2026-11-20-teambots-azure-design.md`, the build plan in `docs/superpowers/plans/`.
 
-# Contribute
-TODO: Explain how other users and developers can contribute to make your code better. 
+## What it does
 
-If you want to learn more about creating good readme files then refer the following [guidelines](https://docs.microsoft.com/en-us/azure/devops/repos/git/create-a-readme?view=azure-devops). You can also seek inspiration from the below readme files:
-- [ASP.NET Core](https://github.com/aspnet/Home)
-- [Visual Studio Code](https://github.com/Microsoft/vscode)
-- [Chakra Core](https://github.com/Microsoft/ChakraCore)
+- **Sign-in** with Entra ID (ICT tenant). Admins are a comma-separated list in Key Vault (`teambots-admins`).
+- **Projects** that anyone can create. Others join only through an invite link. Admins can archive and restore projects.
+- **Chats** per project that every member sees in full. A bot only responds to `@handle` in a message from a person.
+- **Bots** with their own instructions and a model from AI Foundry `tandi-openai`. Each bot has its own terminal session in the project computer. Commands and file writes need approval from the person who addressed the bot, unless the bot has "Commando's automatisch goedkeuren" turned on.
+- **Files** upload to `/workspace/uploads` (max 25 MB).
+- **Shared project instructions** in `AGENTS.md`.
+- **Azure DevOps** (per bot, "DevOps gebruiken"):
+  - the REST API (repos, pull requests, work items, pipelines);
+  - clone, fetch and push, using the delegated token of the person who addressed the bot;
+  - any write to DevOps always needs approval.
+
+## Running locally
+
+```bash
+python3.12 -m venv .venv && .venv/bin/pip install -r requirements.txt
+.venv/bin/uvicorn tests.mock_llm:app --port 8791 &          # scripted model
+TB_DEV_LOGIN=1 TB_SANDBOX=local TB_LLM_BASE_URL=http://127.0.0.1:8791 TB_LLM_API_KEY=test-key \
+TB_MODELS=gpt-4o TB_SECRET_TEAMBOTS_SECRET_KEY=dev TB_SECRET_TEAMBOTS_ADMINS=you@ict.nl \
+TB_SECRET_TEAMBOTS_ENTRA_CLIENT_SECRET=x TB_PUBLIC_URL=http://localhost:8090 \
+.venv/bin/uvicorn app.main:app --port 8090
+```
+
+Open http://localhost:8090 and sign in with the development login. A message like `@bot TOOL:{"name":"run_command","arguments":{"command":"ls"}}` makes the mock call a tool. `TB_SANDBOX=local` runs commands as plain processes on your machine. It is for development only and needs `tmux`.
+
+## Tests
+
+```bash
+.venv/bin/pytest
+```
+
+## Deploying to Azure
+
+```bash
+./scripts/deploy.sh
+```
+
+The script runs these steps in order, and is safe to run again:
+
+1. Creates `rg-teambots`.
+2. Deploys `infra/main.bicep`: VM, network, ACR, Key Vault, backup, and roles on `tandi-openai`.
+3. Creates the Entra app registration `TeamBots`.
+4. Sets the Key Vault secrets.
+5. Builds the images in ACR.
+6. Starts the app on the VM with docker compose.
+
+You need Owner on the subscription and the right to create app registrations. If users in the tenant may not consent to Azure DevOps themselves, an Entra admin must grant admin consent once for the `TeamBots` app.
+
+Change the admins:
+
+```bash
+az keyvault secret set --vault-name <kv-teambots-...> -n teambots-admins --value "a@ict.nl,b@ict.nl"
+```
+
+The app picks up the change within 5 minutes.
+
+Manage the VM with `az vm run-command invoke -g rg-teambots -n vm-teambots --command-id RunShellScript --scripts "..."`. SSH is closed in the NSG. For real SSH, temporarily add a rule for your own IP; the key is in `.deploy/`.
+
+## Configuration (environment)
+
+| Variable | Meaning |
+| --- | --- |
+| `TB_PUBLIC_URL` | Public address; the redirect URI is `{TB_PUBLIC_URL}/auth/callback` |
+| `TB_TENANT_ID`, `TB_CLIENT_ID` | Entra app registration |
+| `TB_KEYVAULT_URL` | Key Vault holding `teambots-admins`, `teambots-secret-key`, `teambots-entra-client-secret` |
+| `TB_FOUNDRY_ENDPOINT`, `TB_FOUNDRY_RESOURCE_ID` | AI Foundry for chat and for the list of deployments |
+| `TB_SANDBOX` | `docker` (production, via sandboxd) or `local` (development) |
+| `TB_IDLE_MINUTES` | Stop a project computer after this long without use (default 120) |
+| `TB_DEVOPS_ORG` | Default DevOps organisation (`ictnv`) |
+| `TB_DEV_LOGIN` | `1` enables the development login. Never on a server |
+
+## Roadmap
+
+- App on Azure Container Apps; project computers stay on the VM.
+- Migration to AKS: project computers as pods, Pod Sandboxing.
+- A Bitbucket provider (Atlassian) next to Azure DevOps; more than one DevOps project per TeamBots project.
+- An Azure DevOps pipeline for build and deploy.
+- Private chats, bots that decide for themselves whether to respond, a virtual screen with a browser, routines, MCP, a cost overview, an Overview bot, coding bots.
