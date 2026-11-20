@@ -1,0 +1,58 @@
+import os
+import tempfile
+
+# Settings are read at import time, so the test environment is set before any app module loads.
+_BASE = tempfile.mkdtemp(prefix="tb-tests-")
+os.environ.update({
+    "TB_DATA_DIR": _BASE,
+    "TB_DEV_LOGIN": "1",
+    "TB_SANDBOX": "local",
+    "TB_SECRET_TEAMBOTS_SECRET_KEY": "test-secret-key",
+    "TB_SECRET_TEAMBOTS_ADMINS": "admin@ict.nl",
+    "TB_SECRET_TEAMBOTS_ENTRA_CLIENT_SECRET": "test-client-secret",
+    "TB_TENANT_ID": "tenant-test",
+    "TB_CLIENT_ID": "client-test",
+    "TB_PUBLIC_URL": "http://testserver",
+    "TB_MODELS": "gpt-4o",
+})
+
+import pytest  # noqa: E402
+
+from app import config, db  # noqa: E402
+
+
+@pytest.fixture(autouse=True)
+def fresh_db(tmp_path, monkeypatch):
+    monkeypatch.setattr(config, "DATA_DIR", str(tmp_path))
+    db.configure(f"sqlite:///{tmp_path}/teambots.db")
+    db.init_db()
+    yield
+
+
+@pytest.fixture
+def client():
+    from fastapi.testclient import TestClient
+    from app.main import create_app
+    with TestClient(create_app()) as c:
+        yield c
+
+
+@pytest.fixture
+def login():
+    """login(email, name) -> a TestClient signed in through the dev login."""
+    from fastapi.testclient import TestClient
+    from app.main import create_app
+    app = create_app()
+    clients = []
+
+    def _login(email: str, name: str = "") -> TestClient:
+        c = TestClient(app)
+        c.__enter__()
+        clients.append(c)
+        r = c.post("/auth/dev-login", json={"email": email, "name": name or email.split("@")[0]})
+        assert r.status_code == 200, r.text
+        return c
+
+    yield _login
+    for c in clients:
+        c.__exit__(None, None, None)

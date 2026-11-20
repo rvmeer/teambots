@@ -1,0 +1,11 @@
+fastapi>=0.115
+uvicorn[standard]>=0.30
+sqlmodel>=0.0.22
+httpx>=0.27
+msal>=1.31
+azure-identity>=1.19
+azure-keyvault-secrets>=4.9
+cryptography>=42
+python-multipart>=0.0.9
+apscheduler>=3.10,<4
+pytest>=8

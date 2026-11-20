@@ -1,0 +1,152 @@
+"""Data model (SQLModel) and the database engine."""
+from datetime import datetime, timezone
+from typing import Optional
+
+from sqlalchemy import Column, JSON
+from sqlmodel import Field, Session, SQLModel, create_engine
+
+from . import config
+
+
+def now() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+class User(SQLModel, table=True):
+    id: Optional[int] = Field(default=None, primary_key=True)
+    oid: str = Field(index=True)
+    tid: str
+    email: str = Field(index=True)
+    name: str = ""
+    created_at: datetime = Field(default_factory=now)
+
+
+class LoginSession(SQLModel, table=True):
+    id: Optional[int] = Field(default=None, primary_key=True)
+    token_hash: str = Field(index=True, unique=True)
+    user_id: int = Field(foreign_key="user.id")
+    created_at: datetime = Field(default_factory=now)
+    expires_at: datetime
+
+
+class UserToken(SQLModel, table=True):
+    """A user's delegated refresh token for a source-control provider, encrypted at rest."""
+    id: Optional[int] = Field(default=None, primary_key=True)
+    user_id: int = Field(foreign_key="user.id", index=True)
+    provider: str  # "azure-devops"
+    refresh_token_enc: str
+    updated_at: datetime = Field(default_factory=now)
+
+
+class Project(SQLModel, table=True):
+    id: Optional[int] = Field(default=None, primary_key=True)
+    name: str
+    description: str = ""
+    owner_id: int = Field(foreign_key="user.id")
+    agents_md: str = ""
+    archived_at: Optional[datetime] = None
+    scm_provider: Optional[str] = None
+    scm_org: Optional[str] = None
+    scm_project: Optional[str] = None
+    last_used_at: Optional[datetime] = None
+    created_at: datetime = Field(default_factory=now)
+
+
+class Membership(SQLModel, table=True):
+    id: Optional[int] = Field(default=None, primary_key=True)
+    project_id: int = Field(foreign_key="project.id", index=True)
+    user_id: int = Field(foreign_key="user.id", index=True)
+    role: str = "member"  # "owner" | "member"
+    removed_at: Optional[datetime] = None
+
+
+class Invite(SQLModel, table=True):
+    id: Optional[int] = Field(default=None, primary_key=True)
+    code: str = Field(index=True, unique=True)
+    project_id: int = Field(foreign_key="project.id")
+    created_by: int = Field(foreign_key="user.id")
+    revoked_at: Optional[datetime] = None
+    created_at: datetime = Field(default_factory=now)
+
+
+class Bot(SQLModel, table=True):
+    id: Optional[int] = Field(default=None, primary_key=True)
+    project_id: int = Field(foreign_key="project.id", index=True)
+    name: str
+    handle: str
+    instructions: str = ""
+    model: str = ""
+    auto_approve: bool = False
+    scm_enabled: bool = False
+    deleted_at: Optional[datetime] = None
+    created_at: datetime = Field(default_factory=now)
+
+
+class Chat(SQLModel, table=True):
+    id: Optional[int] = Field(default=None, primary_key=True)
+    project_id: int = Field(foreign_key="project.id", index=True)
+    name: str
+    created_at: datetime = Field(default_factory=now)
+
+
+class Message(SQLModel, table=True):
+    id: Optional[int] = Field(default=None, primary_key=True)
+    chat_id: int = Field(foreign_key="chat.id", index=True)
+    author_user_id: Optional[int] = Field(default=None, foreign_key="user.id")
+    author_bot_id: Optional[int] = Field(default=None, foreign_key="bot.id")
+    turn_id: Optional[int] = Field(default=None, foreign_key="turn.id")
+    kind: str = "text"  # text | step | approval | error | relogin
+    content: str = ""
+    meta: dict = Field(default_factory=dict, sa_column=Column(JSON))
+    created_at: datetime = Field(default_factory=now)
+
+
+class Turn(SQLModel, table=True):
+    id: Optional[int] = Field(default=None, primary_key=True)
+    bot_id: int = Field(foreign_key="bot.id", index=True)
+    chat_id: int = Field(foreign_key="chat.id")
+    requested_by: int = Field(foreign_key="user.id")
+    trigger_message_id: Optional[int] = None
+    status: str = "queued"  # queued | running | done | stopped | error
+    created_at: datetime = Field(default_factory=now)
+    finished_at: Optional[datetime] = None
+
+
+class Approval(SQLModel, table=True):
+    id: Optional[int] = Field(default=None, primary_key=True)
+    turn_id: int = Field(foreign_key="turn.id")
+    message_id: Optional[int] = None
+    tool: str
+    args: dict = Field(default_factory=dict, sa_column=Column(JSON))
+    status: str = "pending"  # pending | allow_once | allow_always | deny
+    decided_by: Optional[int] = None
+
+
+class AlwaysAllow(SQLModel, table=True):
+    id: Optional[int] = Field(default=None, primary_key=True)
+    bot_id: int = Field(foreign_key="bot.id")
+    chat_id: int = Field(foreign_key="chat.id")
+    tool: str
+
+
+_engine = None
+
+
+def configure(url: str) -> None:
+    global _engine
+    _engine = create_engine(url, connect_args={"check_same_thread": False} if url.startswith("sqlite") else {})
+
+
+def get_engine():
+    if _engine is None:
+        configure(config.DB_URL)
+    return _engine
+
+
+def init_db() -> None:
+    SQLModel.metadata.create_all(get_engine())
+
+
+def get_session():
+    with Session(get_engine()) as session:
+        yield session
