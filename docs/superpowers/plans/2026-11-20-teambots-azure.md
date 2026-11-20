@@ -1,349 +1,316 @@
-# TeamBots op Azure (v1) Implementation Plan
+# TeamBots op Azure, bouwplan
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** TeamBots draait op ICT-Azure met Entra-login, projecten met rollen en invites, bots op Azure AI Foundry, een sandbox per project met Linux-users per mens en bot, en opdrachten die per repo een `git clone --shared` krijgen en via Azure DevOps met een 4-ogen-check naar een PR gaan.
+**Goal:** TeamBots (projecten met gedeelde chats, bots met een terminal in een projectcontainer en een DevOps-koppeling namens de aanspreker) bouwen en draaiend krijgen op een Azure-VM in `rg-teambots`, met Entra-login en modellen uit `tandi-openai`.
 
-**Architecture:** Nieuwe repo `teambots_devops`, gevuld met een selectie uit `../teambots` (Task 0). De app en `sandboxd` draaien met docker compose op een factory-VM in een private VNet, achter Application Gateway. Alle tokens (Foundry, ADO, Key Vault, Entra client-assertion) komen van de user-assigned managed identity `id-teambots`, alleen in de app-container. Sandboxen draaien onder gVisor zonder toegang tot IMDS.
+**Architecture:** FastAPI-app met SQLite en een UI zonder build-stap. Achter een Caddy-proxy op een VM met docker compose. Projectcontainers worden alleen door `sandboxd` beheerd (de enige met de Docker-socket, bereikbaar via een Unix-socket). Modellen, Key Vault en Azure DevOps worden aangeroepen met tokens: managed identity voor Azure, het gedelegeerde Entra-token van de aanspreker voor DevOps.
 
-**Tech Stack:** Python 3.12, FastAPI, SQLModel/SQLite, `msal`, `azure-identity`, `azure-keyvault-secrets`, httpx, pytest, vanilla JS, Docker + gVisor, Bicep.
+**Tech Stack:** Python 3.12, FastAPI, SQLModel/SQLite, httpx, msal, azure-identity, azure-keyvault-secrets, cryptography, pytest; vanilla JS/CSS; Docker, docker compose, Caddy 2, tmux; Bicep, az CLI.
 
-**Spec:** `docs/superpowers/specs/2026-11-20-teambots-azure-design.md`
+**Spec:** `docs/superpowers/specs/2026-11-20-teambots-azure-design.md` (lees die naast dit plan).
 
 ## Global Constraints
 
-- Geen API-key, client secret of PAT in code, config, database of sandbox voor Foundry, ADO, Entra of Key Vault. Alleen `azure_auth.get_token(scope)`.
-- `azure_auth.get_token` wordt alleen in de app-container aangeroepen, nooit in `sandboxd` of de sandbox. Tokens gaan naar `sandboxd` alleen als base64 in het request voor de `git-worker`, zoals de huidige push-token.
-- Bots pushen alleen naar `refs/heads/opdracht/<id>-<slug>`; nooit force.
-- Alleen project-admins maken, wijzigen of verwijderen bots, leden, rollen, invites en de ADO-koppeling. De server controleert dit, niet alleen de UI.
-- `TB_AUTH=dev` is alleen toegestaan als `TB_ENV != "production"`; anders weigert `main.py` te starten.
-- Elke route die nu bestaat maar buiten scope valt, is weg (404), niet verborgen.
-- Schrijfstijl in UI-teksten en docs: Nederlands, geen em dashes.
-- Elke task eindigt met `pytest -q` groen en een commit.
+- Repo: `/Users/rvmeer/git/teambots_devops`, branch `design/teambots-azure`. De map `~/git/teambots` is alleen referentie (UI-stijl, `tests/mock_llm.py`, `app/sandboxd.py`), niets kopieren zonder dat een taak het zegt.
+- Subscription `T&I Experimentation`, resource group `rg-teambots`, regio `westeurope`.
+- Foundry: `tandi-openai` in `tandi-openai-rg`, endpoint `https://tandi-openai.cognitiveservices.azure.com/`, Azure OpenAI API-versie `2024-10-21`.
+- Azure DevOps: resource `499b84ac-1321-427f-aa17-267ca6975798`, scope `499b84ac-1321-427f-aa17-267ca6975798/user_impersonation`, standaardorganisatie `ictnv`.
+- Key Vault-secrets: `teambots-admins` (beginwaarde `ralf.van.meer@ict.nl`), `teambots-secret-key`, `teambots-entra-client-secret`.
+- VM: `Standard_D4as_v5`, Ubuntu 24.04, OS-disk 64 GB, datadisk 128 GB Premium SSD; NSG inbound alleen 80 en 443.
+- Projectcontainer: 2 CPU, 2 GB, 512 processen, alle capabilities gedropt, gebruiker `bot`, workspace `/workspace`, naam `tb-p<id>`, volume `tb-p<id>`. Stil na 120 minuten zonder gebruik.
+- Limieten: max 40 tool-rondes per beurt, `run_command`-timeout standaard 60 s (max 600 s), upload max 25 MB, `AGENTS.md` max 12.000 tekens in de prompt, modellijst-cache 10 minuten, admins-cache 5 minuten, sessie 30 dagen.
+- UI-teksten in het Nederlands. Stijl (kleurvariabelen, donker/licht thema, sidebar, typografie) volgt `~/git/teambots/app/static/app.css`.
+- Geen geheimen in repo, images of projectcontainers. Geen em dashes in teksten.
+- Elke commit eindigt met `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`.
 
 ## Review Focus
 
-- **Rechten**: een member kan via de API geen bot maken of wijzigen, geen rol zetten, geen invite maken (Task 3, Task 5).
-- **Laatste admin**: kan niet worden gedegradeerd of verwijderd (Task 3).
-- **Invite-misbruik**: verlopen of ingetrokken invite, e-mail-invite met ander e-mailadres, gast zonder `TB_ALLOW_GUESTS` (Task 2, Task 3).
-- **IMDS en WireServer** onbereikbaar vanuit een sandbox; wel bereikbaar vanuit de app (Task 13, handmatige check in Task 14).
-- **Push**: andere branch, force, commit zonder trailer, push van andermans opdracht: allemaal geweigerd (Task 10).
-- **four-eyes**: requester-approve, approve door `id-teambots`, approve door een niet-lid of verkeerde rol: allemaal `pending` (Task 11).
-- **Mirror**: geen `gc --prune=now`; clone blijft geldig na een fetch waarbij een remote branch is verwijderd (Task 9).
+1. **Gelijktijdige aanspreking van dezelfde bot uit twee chats**: de tweede beurt wacht (status `queued`) en draait daarna; geen door elkaar lopende tmux-uitvoer. Test in Task 7.
+2. **Bericht met `@handle` van een verwijderde of onbekende bot, of meerdere handles in een bericht**: verwijderde/onbekende bots worden genegeerd; bij meerdere handles start per bot een beurt. Test in Task 7.
+3. **Verlopen of ontbrekend DevOps-refresh token** van de aanspreker: tool geeft een nette fout en de chat krijgt een kaart "Opnieuw inloggen voor DevOps"; geen crash van de beurt. Test in Task 10.
+4. **Uploads met gevaarlijke namen** (`../x`, absolute paden, lege naam, dubbele naam): naam wordt opgeschoond, blijft in `uploads/`, dubbele naam krijgt een volgnummer. Test in Task 8.
+5. **Toegang tot een gearchiveerd project via een oude URL, een SSE-stream of een uitnodigingslink**: geeft 404 voor niet-admins, ook voor de SSE-stream en het accepteren van een invite. Test in Task 4.
 
 ---
 
-### Task 0: Repo vullen vanuit `teambots` en afslanken
+## Bestandsstructuur
 
-**Files:**
-- Create: alles hieronder, gekopieerd uit `../teambots`
-- Delete (na kopiëren): `app/home.py`, `app/home_api.py`, `app/coding.py`, `app/claude_cli.py`, `app/copilot.py`, `app/llm_router.py`, `app/routines.py`, `app/mcp_client.py`, `app/mcp_oauth.py`, `app/oauth.py` en hun tests
-- Modify: `app/api.py`, `app/agent.py`, `app/prompt.py`, `app/main.py`, `app/static/app.js`, `requirements.txt`, `README.md`
-
-- [ ] **Step 1: Kopiëren**
-
-```bash
-cd ~/git/teambots_devops
-rsync -a --exclude .git --exclude .venv --exclude __pycache__ --exclude .pytest_cache \
-  --exclude data --exclude .env --exclude '.env.*' --exclude 'Claude outputs' \
-  --exclude 'docs/superpowers' ../teambots/ ./
+```
+app/
+  config.py        env-instellingen
+  secrets.py       Key Vault-secrets met env-fallback, encrypt/decrypt
+  db.py            SQLModel-modellen, engine, get_session
+  auth.py          Entra OIDC-login, sessies, current_user, DevOps-tokenopslag
+  admins.py        admin-lijst uit Key Vault met cache
+  access.py        alle toegangsregels
+  events.py        SSE-bus per project
+  llm.py           Azure OpenAI-client, modeltabel, deployments via ARM
+  agent.py         mentions, wachtrij per bot, agent-loop, goedkeuringen
+  tools.py         tooldefinities en uitvoering
+  scm/base.py      ScmProvider-interface
+  scm/azure_devops.py
+  sandbox/base.py  Sandbox-interface
+  sandbox/local.py lokale backend (dev/tests)
+  sandbox/docker.py backend via sandboxd
+  sandboxd.py      dienst met de Docker-socket
+  api/*.py         routes: projects, bots, chats, files, admin, scm, events
+  main.py          app, routers, statische bestanden, achtergrondtaken
+  static/          index.html, app.css, app.js, icon.svg
+sandbox/Dockerfile
+Dockerfile, docker-compose.yml, deploy/Caddyfile, deploy/sandbox-net.sh
+infra/main.bicep, infra/main.bicepparam
+scripts/deploy.sh, scripts/cloud-init.yaml
+tests/             conftest.py, mock_llm.py, mock_devops.py, test_*.py
 ```
 
-- [ ] **Step 2: Out-of-scope modules en hun tests verwijderen** (lijst hierboven; ook `tests/test_copilot.py`, `test_claude_cli.py`, `test_coding.py`, `test_router.py`, `test_mcp_*.py`, `test_ha_mcp.py`, `test_oauth.py`, `mock_copilot.py`, `fake_claude_code.py`, `mock_mcp.py`).
-- [ ] **Step 3: Imports en routes opruimen** tot `python -c "import app.main"` werkt. Weg: `/api/home*`, `/api/v1/home*`, `/v1/*` (voice), `/api/coding-bots*`, `/api/routines*`, `/api/oauth*`, `/api/mcp*`, `/api/tokens*`, router- en copilot-endpointroutes. Tools weg in `agent.py`: `add_mcp_server`, routine-tools, `git_push` (komt terug als `opdracht_push` in Task 10). In `app.js`: Overview, Coding bots, Routines, API-tokens, MCP-tab.
-- [ ] **Step 4: Sandbox-image afslanken**: `gh`, Claude Code en `GH_CONFIG_DIR`/`CLAUDE_CONFIG_DIR` uit `sandbox/Dockerfile`.
-- [ ] **Step 5: Test toevoegen** `tests/test_scope.py`:
-
-```python
-import pytest
-@pytest.mark.parametrize("path", ["/api/home/status", "/api/coding-bots", "/api/routines",
-                                  "/v1/models", "/api/oauth/github/start"])
-def test_removed_routes_are_gone(client, path):
-    assert client.get(path).status_code == 404
-```
-
-- [ ] **Step 6:** `pytest -q` groen (overgebleven tests aangepast waar ze verwijderde functies gebruikten). README: korte nieuwe intro, verwijzing naar de spec. Commit `Import TeamBots core and remove out-of-scope features`.
-
 ---
 
-### Task 1: `azure_auth` en config
+### Task 1: Projectskelet, config, secrets en datamodel
 
 **Files:**
-- Create: `app/azure_auth.py`, `tests/test_azure_auth.py`
-- Modify: `app/config.py`, `requirements.txt` (`azure-identity`, `msal`, `azure-keyvault-secrets`)
+- Create: `requirements.txt`, `pytest.ini`, `.gitignore`, `app/__init__.py`, `app/config.py`, `app/secrets.py`, `app/db.py`, `tests/conftest.py`, `tests/test_db.py`
 
 **Interfaces:**
-- `config`: `ENV` (`TB_ENV`, default `development`), `AUTH` (`TB_AUTH`: `entra`|`dev`), `ENTRA_TENANT_ID`, `ENTRA_CLIENT_ID`, `MI_CLIENT_ID` (`TB_MI_CLIENT_ID`), `ALLOW_GUESTS` (`TB_ALLOW_GUESTS=="1"`), `PLATFORM_ADMINS: set[str]` (oids, kommagescheiden), `KEYVAULT_URL`, `SECRETS_BACKEND` (`db`|`keyvault`), `PUBLIC_URL`.
-- `azure_auth.get_token(scope: str) -> str`: `ManagedIdentityCredential(client_id=config.MI_CLIENT_ID)`, cache per scope tot 5 minuten voor `expires_on`, `asyncio`-veilig (`async def aget_token`). Gooit `AzureAuthError` zonder token-inhoud in de melding.
-- `azure_auth.set_provider(fn)` voor tests.
-- Constanten: `SCOPE_FOUNDRY = "https://cognitiveservices.azure.com/.default"`, `SCOPE_ADO = "499b84ac-1321-427f-aa17-267ca6975798/.default"`, `SCOPE_KEYVAULT = "https://vault.azure.net/.default"`, `AUD_FIC = "api://AzureADTokenExchange/.default"`.
+- Produces:
+  - `app.config`: `DATA_DIR`, `DB_URL`, `PUBLIC_URL`, `TENANT_ID`, `CLIENT_ID`, `KEYVAULT_URL`, `FOUNDRY_ENDPOINT`, `FOUNDRY_RESOURCE_ID`, `SANDBOX_BACKEND` (`local`|`docker`), `SANDBOXD_SOCKET`, `IDLE_MINUTES=120`, `MAX_UPLOAD_MB=25`, `MAX_STEPS=40`, `DEVOPS_ORG="ictnv"`, `DEV_LOGIN` (bool, `TB_DEV_LOGIN=1`, alleen tests/lokaal), alle uit env `TB_*`.
+  - `app.secrets.get_secret(name: str) -> str`: env `TB_SECRET_<NAME_UPPER_UNDERSCORE>` heeft voorrang (bijv. `TB_SECRET_TEAMBOTS_ADMINS`), anders Key Vault via `DefaultAzureCredential`. `encrypt(value: str) -> str`, `decrypt(value: str) -> str` (Fernet, sleutel = sha256 van `teambots-secret-key`).
+  - `app.db`: modellen `User(id, oid, tid, email, name, created_at)`, `LoginSession(id, token_hash, user_id, created_at, expires_at)`, `UserToken(id, user_id, provider, refresh_token_enc, updated_at)`, `Project(id, name, description, owner_id, agents_md, archived_at, scm_provider, scm_org, scm_project, last_used_at, created_at)`, `Membership(id, project_id, user_id, role, removed_at)`, `Invite(id, code, project_id, created_by, revoked_at, created_at)`, `Bot(id, project_id, name, handle, instructions, model, auto_approve, scm_enabled, deleted_at, created_at)`, `Chat(id, project_id, name, created_at)`, `Message(id, chat_id, author_user_id, author_bot_id, turn_id, kind, content, meta, created_at)` met `kind` in `text|step|approval|error|relogin`, `Turn(id, bot_id, chat_id, requested_by, trigger_message_id, status, created_at, finished_at)` met `status` in `queued|running|done|stopped|error`, `Approval(id, turn_id, message_id, tool, args, status, decided_by)` met `status` in `pending|allow_once|allow_always|deny`, `AlwaysAllow(id, bot_id, chat_id, tool)`. `init_db() -> None`, `get_session()` (FastAPI dependency).
+  - `tests/conftest.py`: fixture `client` (TestClient met `TB_DATA_DIR` in tmp, `TB_DEV_LOGIN=1`, `TB_SANDBOX=local`, secrets via env), fixture `login(email, name) -> TestClient` die via de dev-login inlogt.
 
-- [ ] **Step 1: Failing tests**: cache (provider een keer aangeroepen voor twee calls), vernieuwen bij bijna-verlopen, foutmelding bevat geen token, `main.py` start niet met `TB_ENV=production` en `TB_AUTH=dev`.
-- [ ] **Step 2: Implementeren.**
-- [ ] **Step 3:** `pytest -q`, commit `Add managed identity token helper and Azure config`.
+- [ ] **Step 1:** `requirements.txt` met `fastapi>=0.115`, `uvicorn[standard]>=0.30`, `sqlmodel>=0.0.22`, `httpx>=0.27`, `msal>=1.31`, `azure-identity>=1.19`, `azure-keyvault-secrets>=4.9`, `cryptography>=42`, `python-multipart>=0.0.9`, `apscheduler>=3.10,<4`, `pytest>=8`. Venv aanmaken en installeren: `python3.12 -m venv .venv && .venv/bin/pip install -r requirements.txt`.
+- [ ] **Step 2: Failing test** `tests/test_db.py::test_models_roundtrip`: maak User, Project, Membership(role="owner"), Bot(handle="dev"), Chat, Message; lees terug; `assert bot.scm_enabled is False and bot.auto_approve is False`. En `test_secret_env_fallback`: met `TB_SECRET_TEAMBOTS_ADMINS="a@x.nl"` geeft `get_secret("teambots-admins") == "a@x.nl"`; `decrypt(encrypt("geheim")) == "geheim"`.
+- [ ] **Step 3:** Run `.venv/bin/pytest tests/test_db.py -v`, verwacht FAIL (import).
+- [ ] **Step 4:** Implementeer `config.py`, `secrets.py`, `db.py`, `conftest.py`.
+- [ ] **Step 5:** Run `.venv/bin/pytest -q`, verwacht PASS.
+- [ ] **Step 6:** Commit `feat: projectskelet, config, secrets en datamodel`.
 
----
-
-### Task 2: Inloggen met Entra ID
+### Task 2: Entra-login, sessies en DevOps-tokenopslag
 
 **Files:**
-- Create: `app/entra.py`, `tests/fake_entra.py`, `tests/test_entra.py`
-- Modify: `app/db.py` (`User`, `Identity` weg, `OAuthState` vervangen door `LoginState`), `app/api.py` (login-routes), `app/static/app.js` (loginscherm)
+- Create: `app/auth.py`, `app/main.py`, `tests/test_auth.py`
 
 **Interfaces:**
-- `User`: `id, entra_oid (unique), tenant_id, email, display_name, is_guest: bool, created_at, last_login_at`. Geen `password_hash`, `username` = deel voor `@` van e-mail, uniek gemaakt met een volgnummer (voor `@`-mentions en Linux-namen niet gebruikt).
-- `LoginState(state PK, flow_json, invite_code, created_at)`: MSAL auth-code-flow (met PKCE en nonce), 10 minuten geldig.
-- `entra.app()`: `msal.ConfidentialClientApplication(client_id, authority=f"https://login.microsoftonline.com/{tenant}", client_credential={"client_assertion": lambda: azure_auth.get_token(AUD_FIC)})`.
-- Routes:
-  - `GET /api/auth/login?invite=<code>` -> 302 naar Entra.
-  - `GET /api/auth/callback` -> valideert via `acquire_token_by_auth_code_flow`, controleert `tid == ENTRA_TENANT_ID`, maakt of vindt `User` op `oid`, verwerkt invite (Task 3), zet cookie, 302 naar `/`.
-  - `POST /api/auth/logout`.
-  - `GET /api/dev/login?name=<naam>` alleen bij `TB_AUTH=dev`.
-- Gast: claim `acct == 1` of `idtyp`/UPN met `#EXT#` -> `is_guest`. Zonder `ALLOW_GUESTS` of zonder geldige invite: 403-pagina "Geen toegang".
+- Consumes: `app.db`, `app.secrets`, `app.config`.
+- Produces:
+  - Routes: `GET /auth/login` (redirect naar Entra, scopes `openid profile email offline_access` + DevOps-scope, PKCE via `msal.ConfidentialClientApplication.initiate_auth_code_flow`, flow in een kortlevende signed cookie), `GET /auth/callback` (wissel code, upsert User op `oid`+`tid`, bewaar refresh token versleuteld in `UserToken(provider="azure-devops")`, zet cookie `tb_session`), `POST /auth/logout`, `GET /api/me` -> `{id, email, name, is_admin}`. Bij `DEV_LOGIN`: `POST /auth/dev-login {email, name}`.
+  - `current_user(request, session) -> User` (FastAPI dependency, 401 zonder geldige sessie).
+  - `get_devops_token(user_id: int) -> str` gooit `ReloginRequired` als er geen of een ongeldig refresh token is; gebruikt `acquire_token_by_refresh_token` en slaat een nieuw refresh token weer op.
+  - `class ReloginRequired(Exception)`.
+  - Cookie: HttpOnly, Secure (behalve bij `DEV_LOGIN`), SameSite=Lax, 30 dagen; in DB alleen sha256 van het token.
+  - Rate limit: max 10 `/auth/*`-verzoeken per IP per minuut (eenvoudige in-memory teller).
 
-- [ ] **Step 1: Failing tests** met `fake_entra` (MSAL-flow vervangen door een fake die claims teruggeeft): eerste login maakt user; tweede login met ander e-mailadres zelfde user (oid); andere tenant geweigerd; gast zonder invite geweigerd; state hergebruik geweigerd; dev-login 404 bij `TB_AUTH=entra`.
-- [ ] **Step 2: Implementeren**; bestaande `_register`-helpers in tests vervangen door een fixture die `dev`-login gebruikt.
-- [ ] **Step 3: UI**: loginscherm met een knop "Inloggen met Microsoft"; registratieformulier weg.
-- [ ] **Step 4:** `pytest -q`, commit `Sign in with Entra ID`.
+- [ ] **Step 1: Failing tests** in `tests/test_auth.py`: `test_me_requires_login` (401), `test_dev_login_then_me` (`email` terug, `is_admin` False), `test_callback_stores_encrypted_refresh_token` (monkeypatch msal-flow zodat `acquire_token_by_auth_code_flow` `{"id_token_claims": {"oid":"o1","tid":"t1","preferred_username":"A@ict.nl","name":"A"}, "refresh_token":"rt1"}` geeft; daarna staat in `UserToken.refresh_token_enc` niet `"rt1"` en `decrypt(...) == "rt1"`; e-mail opgeslagen in kleine letters), `test_get_devops_token_without_token_raises_relogin`, `test_logout_invalidates_session`.
+- [ ] **Step 2:** Run, verwacht FAIL.
+- [ ] **Step 3:** Implementeer `auth.py` en een minimale `main.py` (`create_app()` die routers koppelt, `init_db()` bij startup, `/healthz` zonder login, `docs_url`, `redoc_url` en `openapi_url` op `None`).
+- [ ] **Step 4:** Run `.venv/bin/pytest -q`, verwacht PASS.
+- [ ] **Step 5:** Commit `feat: Entra-login en sessies`.
 
----
-
-### Task 3: Projecten, leden, rollen en invites
+### Task 3: Admins uit Key Vault
 
 **Files:**
-- Modify: `app/db.py`, `app/access.py`, `app/api.py`, `app/static/app.js`
-- Create: `app/roles.py`, `app/roles_default/*.md`, `tests/test_members.py`
+- Create: `app/admins.py`, `tests/test_admins.py`
+- Modify: `app/auth.py` (`/api/me` vult `is_admin`)
 
 **Interfaces:**
-- `TeamMember`: `perm: str = "member"` (`admin`|`member`), `role: str = ""`.
-- `RoleDef(id, team_id, key, label, kind)`; `roles.seed(s, team)` maakt de standaardrollen en schrijft `roles/<key>.md` in de kennisbank (bron: `app/roles_default/<key>.md`) met auteur "TeamBots".
-- `Invite(id, team_id, code unique, created_by, perm, role, email: str = "", max_uses: int = 1, uses: int = 0, expires_at, revoked_at)`.
-- `access.is_admin(s, user_id, team_id) -> bool`.
-- Routes:
-  - `POST /api/teams` (maker wordt `admin`, rol uit body, default `software_engineer`), roept `roles.seed`.
-  - `GET /api/teams/{id}/members`; `PATCH /api/teams/{id}/members/{user_id}` `{perm?, role?}` (admin); `DELETE` (admin, of jezelf).
-  - `GET/POST /api/teams/{id}/roles` (admin voor POST), `DELETE /api/teams/{id}/roles/{key}` (alleen als niemand de rol heeft).
-  - `POST /api/teams/{id}/invites` `{perm, role, email?, max_uses?}` (admin) -> `{code, url}`; `GET` lijst; `DELETE` intrekken.
-  - Invite verwerken in de login-callback en via `POST /api/invites/{code}/accept` voor wie al is ingelogd.
-- Oude `Team.invite_code` en `TB_OPEN_REGISTRATION` weg.
+- Produces: `is_admin(email: str) -> bool` (lijst uit `get_secret("teambots-admins")`, gesplitst op komma, getrimd, kleine letters, cache 5 minuten; bij een fout van Key Vault blijft de vorige lijst gelden). `refresh_admins() -> None`.
 
-- [ ] **Step 1: Failing tests**: maker is admin; member kan geen invite maken (403); invite met e-mail werkt alleen voor dat e-mailadres; verlopen/ingetrokken/opgebruikte invite 410; laatste admin degraderen of verwijderen 409; onbekende rol 400; rol verwijderen terwijl in gebruik 409; accept geeft de vooraf gezette `perm` en `role`.
-- [ ] **Step 2: Implementeren.**
-- [ ] **Step 3: UI**: tab "Leden" per project (lijst met rol en toegang, wijzigbaar voor admins), dialoog "Uitnodigen" (rol, toegang, e-mail of link), tab "Rollen".
-- [ ] **Step 4:** `pytest -q`, commit `Project members, roles and invites`.
+- [ ] **Step 1: Failing tests**: `test_admin_list_parsing` (`" Ralf.van.Meer@ict.nl , b@ict.nl"` -> beide admin, `c@ict.nl` niet), `test_admin_cache_keeps_last_list_on_error`, `test_me_shows_is_admin`.
+- [ ] **Step 2:** Run, verwacht FAIL. **Step 3:** Implementeer. **Step 4:** Run `-q`, PASS.
+- [ ] **Step 5:** Commit `feat: admins uit Key Vault`.
 
----
-
-### Task 4: Foundry-verbindingen en deployments
+### Task 4: Projecten, leden, uitnodigingen, archiveren en SSE
 
 **Files:**
-- Modify: `app/db.py` (`Endpoint`, nieuw `Deployment`), `app/llm.py`, `app/usage.py`, `app/prices_seed.py`, `app/api.py`, `app/static/app.js`
-- Create: `tests/fake_foundry.py`, `tests/test_foundry.py`
+- Create: `app/access.py`, `app/events.py`, `app/api/projects.py`, `app/api/admin.py`, `app/api/events.py`, `tests/test_projects.py`
 
 **Interfaces:**
-- `Endpoint`: `team_id = 0`, `provider = "azure_foundry"`, `base_url`, `name`. Velden `api_key_enc`, `github_domain`, `rules_json`, `owner_id`, `shared` weg.
-- `Deployment(id, endpoint_id, name, vision: bool, tools: bool, price_in, price_cached_in, price_out, currency="EUR")`.
-- `llm.chat(...)`: bij `azure_foundry` header `Authorization: Bearer {await azure_auth.aget_token(SCOPE_FOUNDRY)}`; `model` = deployment-naam; base_url moet eindigen op `/openai/v1/` en host op `.openai.azure.com` of `.services.ai.azure.com` (anders 400 bij opslaan).
-- `usage`: prijs uit `Deployment`; `billing_mode="token"`.
-- Routes (alleen platform-admins): `GET/POST/PATCH/DELETE /api/platform/endpoints`, `.../{id}/deployments`, `POST .../{id}/test` (chat met tool-call, zoals de huidige test). Voor iedereen in een project: `GET /api/deployments` (naam, vision, tools).
+- Consumes: `current_user`, `is_admin`, `app.db`.
+- Produces:
+  - `access.member_project(session, user, project_id) -> Project` (404 als geen actief lid of project gearchiveerd), `access.owner_project(...) -> Project` (403 als lid maar geen eigenaar).
+  - `events.publish(project_id: int, event: dict) -> None`, `events.subscribe(project_id: int) -> AsyncIterator[dict]`.
+  - Routes: `GET/POST /api/projects` (aanmaken: maker wordt `owner`, chat `algemeen` wordt aangemaakt), `GET/PATCH /api/projects/{id}` (PATCH `name`, `description`, `agents_md`: elk lid), `GET /api/projects/{id}/members`, `DELETE /api/projects/{id}/members/{user_id}` (eigenaar; eigenaar zelf niet), `POST /api/projects/{id}/transfer {user_id}` (eigenaar), `GET/POST /api/projects/{id}/invites`, `DELETE /api/projects/{id}/invites/{invite_id}` (eigenaar), `POST /api/invites/{code}/accept`, `GET /api/projects/{id}/events` (SSE).
+  - Admin-routes (403 voor niet-admin): `GET /api/admin/projects` -> lijst `{id, name, owner_email, member_count, archived}` (geen inhoud), `POST /api/admin/projects/{id}/archive`, `POST /api/admin/projects/{id}/restore`. Archiveren roept `sandbox.stop(project_id)` aan (Task 5) via een hook die hier al als functie-aanroep in staat.
 
-- [ ] **Step 1: Failing tests**: `fake_foundry` weigert zonder juiste Bearer; chat met tool-call komt goed door `llm.chat`; kosten berekend uit `Deployment`; niet-platform-admin krijgt 403 op `/api/platform/*`; ongeldige base_url 400.
-- [ ] **Step 2: Implementeren.**
-- [ ] **Step 3: UI**: pagina "Platform" (alleen zichtbaar voor platform-admins) met verbindingen en deployments; connection test-knop.
-- [ ] **Step 4:** `pytest -q`, commit `Azure AI Foundry connections with managed identity`.
+- [ ] **Step 1: Failing tests** in `tests/test_projects.py`: `test_create_project_makes_owner_and_general_chat`, `test_non_member_gets_404`, `test_invite_flow_and_revoke` (geaccepteerd -> lid; ingetrokken code -> 404), `test_owner_can_remove_member_member_cannot`, `test_admin_list_has_no_content_fields`, `test_archived_project_404_for_members_and_events_and_invites` (Review Focus 5: ook `/events` en `/api/invites/{code}/accept` geven 404), `test_restore_makes_project_visible`, `test_admin_without_membership_cannot_read_chats`.
+- [ ] **Step 2:** Run, FAIL. **Step 3:** Implementeer. **Step 4:** Run `-q`, PASS.
+- [ ] **Step 5:** Commit `feat: projecten, leden, uitnodigingen en archiveren`.
 
----
-
-### Task 5: Bots alleen door admins, met rol
+### Task 5: Sandbox-interface, lokale backend en terminal-sessie per bot
 
 **Files:**
-- Modify: `app/db.py` (`Bot`), `app/api.py`, `app/access.py`, `app/agent.py`, `app/static/app.js`
-- Create: `app/roles_default/bot_*.md`, `tests/test_bots_admin.py`
+- Create: `app/sandbox/__init__.py`, `app/sandbox/base.py`, `app/sandbox/local.py`, `tests/test_sandbox_local.py`
 
 **Interfaces:**
-- `Bot`: `role: str`, `tools_json: str` (lijst toegestane toolnamen, leeg = default van de rol), `deployment_id: int`. `is_team = True`, `published = True` altijd. Velden `is_home`, `local_only`, `runner`, `workdir`, `access` weg; `BotAccess` weg (iedereen in het project kan elke bot gebruiken).
-- `roles.default_tools(bot_role) -> list[str]`: `analyst`/`product`-achtig: kennisbank, `http_request`, geen shell; `developer`/`tester`: plus `run_command`, bestanden, `opdracht_*`; `reviewer`: lezen, geen `opdracht_push`.
-- `agent` biedt alleen tools uit `tools_json` (of de default) aan.
-- Routes `POST/PATCH/DELETE /api/teams/{id}/bots...`: alleen admin (403 voor members). Bij aanmaken: instructies vooringevuld met `app/roles_default/bot_<rol>.md`.
+- Produces:
+  - `class Sandbox(Protocol)`: `async ensure(project_id: int) -> None`, `async stop(project_id: int) -> None`, `async exec_in_session(project_id: int, bot_id: int, command: str, env: dict[str, str], timeout: float) -> ExecResult`, `async run(project_id: int, argv: list[str], stdin: bytes | None, env: dict[str, str], timeout: float) -> ExecResult` (los proces, voor git met credentials), `async read_file(project_id, path: str) -> bytes`, `async write_file(project_id, path: str, data: bytes) -> None`, `async list_files(project_id, path: str) -> list[FileEntry]`, `async delete_file(project_id, path: str) -> None`.
+  - `ExecResult(output: str, exit_code: int, timed_out: bool)`, `FileEntry(path: str, size: int, is_dir: bool)`.
+  - `get_sandbox() -> Sandbox` op basis van `config.SANDBOX_BACKEND`.
+  - Paden zijn relatief aan `/workspace`; `..`, absolute paden en symlinks naar buiten geven `ValueError`.
+  - Sessie per bot: tmux-sessie `bot<id>`. Een commando wordt uitgevoerd door in de sessie een wrapper te sturen die output naar `/tmp/tb/<bot>/<run>.out` en de exitcode naar `.rc` schrijft, en daarop te wachten (poll elke 0,2 s tot timeout). Bij timeout: `C-c` naar de sessie, `timed_out=True`. Output ingekort tot de laatste 16.000 tekens.
+  - Lokale backend: workspace `DATA_DIR/workspaces/p<id>`, tmux lokaal met socket per project (`tmux -L tb-p<id>`). Alleen voor dev en tests.
 
-- [ ] **Step 1: Failing tests**: member 403 op aanmaken/wijzigen/verwijderen; admin kan; tools van de bot beperkt tot `tools_json`; bot zonder geldige deployment 400.
-- [ ] **Step 2: Implementeren.**
-- [ ] **Step 3: UI**: botformulier met rol, deployment (combobox), toegestane tools (vinkjes), computer use; alleen admins zien de knoppen.
-- [ ] **Step 4:** `pytest -q`, commit `Admin-only bots with roles and tool lists`.
+- [ ] **Step 1: Failing tests** (skip als `tmux` ontbreekt): `test_session_keeps_cwd_between_commands` (`cd sub` daarna `pwd` eindigt op `/sub`), `test_exit_code_and_timeout` (`exit 3` -> 3; `sleep 5` met timeout 1 -> `timed_out`), `test_sessions_are_per_bot` (cwd bot 1 en 2 verschillen), `test_path_escape_rejected` (`../x`, `/etc/passwd`).
+- [ ] **Step 2:** Run, FAIL. **Step 3:** Implementeer. **Step 4:** Run `-q`, PASS.
+- [ ] **Step 5:** Commit `feat: sandbox-interface en terminal-sessie per bot`.
 
----
-
-### Task 6: Rolbewuste prompt
+### Task 6: LLM-client en modellijst
 
 **Files:**
-- Modify: `app/prompt.py`, `app/agent.py` (berichtvoorvoegsel in channels)
-- Modify: `app/roles_default/software_engineer.md`, `domain_expert.md`, `product_owner.md`
-- Test: `tests/test_prompt.py`
+- Create: `app/llm.py`, `app/api/models.py`, `tests/mock_llm.py`, `tests/test_llm.py`
 
 **Interfaces:**
-- `prompt.build` voegt sectie `who` toe (laag `context`):
-  - dm: `## Wie je spreekt\n<naam>, rol: <label>\n\n<roles/<rol>.md, max 1500>`;
-  - channel: `## Rollen in dit gesprek` met regels `- <naam>: <label>` en daarna de rolteksten van de voorkomende rollen (samen max 3000).
-- Channel-berichten in de historie: `"<naam> (<label>): <tekst>"`.
-- Een mens zonder rol: label "onbekend", geen roltekst.
+- Produces:
+  - `async chat(model: str, messages: list[dict], tools: list[dict]) -> dict` (één assistant-bericht met optioneel `tool_calls`). POST `{FOUNDRY_ENDPOINT}openai/deployments/{model}/chat/completions?api-version=2024-10-21`, `Authorization: Bearer` van `DefaultAzureCredential` scope `https://cognitiveservices.azure.com/.default`. Env `TB_LLM_BASE_URL` overschrijft endpoint en auth (tests: mock met vaste key `test-key` als `api-key`-header).
+  - `model_params(model_name: str) -> ModelParams(context_tokens: int, use_max_completion_tokens: bool, supports_temperature: bool)`: tabel op prefix (`gpt-4o`: 128000, True, True; `gpt-4.1`: 1000000, True, True; `o`-reeks en `gpt-5`: 200000/400000, True, False); onbekend: 128000, True, False.
+  - `async list_deployments() -> list[ModelInfo(name: str, model: str)]`: ARM `GET https://management.azure.com{FOUNDRY_RESOURCE_ID}/deployments?api-version=2024-10-01`, alleen `properties.capabilities.chatCompletion == "true"`, cache 10 minuten. Env `TB_MODELS` (kommagescheiden) overschrijft voor tests.
+  - Route `GET /api/models` (ingelogd) -> `[{name, model}]`.
+  - `tests/mock_llm.py`: FastAPI-app naar het voorbeeld van `~/git/teambots/tests/mock_llm.py`, met: `TOOL:{json}` -> die tool call; laatste bericht is tool-resultaat -> `RESULT: <tekst>`; `SLOW n` -> wacht n s; anders `ECHO[<deployment>]: <laatste user-tekst>`.
 
-- [ ] **Step 1: Failing tests**: dm met domeinexpert bevat de domeinexpert-tekst en niet die van de engineer; channel met beide bevat beide en de lijst; wijziging van `roles/domain_expert.md` in de kennisbank komt in de volgende prompt; limiet wordt gerespecteerd met "ingekort"-melding.
-- [ ] **Step 2: Implementeren**; standaardteksten schrijven (kort, concreet, uit de spec).
-- [ ] **Step 3:** `pytest -q`, commit `Role-aware prompts`.
+- [ ] **Step 1: Failing tests**: `test_chat_against_mock` (antwoord begint met `ECHO[gpt-4o]`), `test_tool_call_from_mock`, `test_model_params_reasoning_has_no_temperature`, `test_list_deployments_filters_non_chat` (gemockte ARM-respons met een embeddings-deployment zonder `chatCompletion` -> niet in lijst).
+- [ ] **Step 2:** Run, FAIL. **Step 3:** Implementeer. **Step 4:** Run `-q`, PASS.
+- [ ] **Step 5:** Commit `feat: Azure OpenAI-client en modellijst`.
 
----
-
-### Task 7: Geheimen in Key Vault
+### Task 7: Bots, chats, agent-loop en goedkeuringen
 
 **Files:**
-- Create: `app/secret_store.py`, `tests/fake_keyvault.py`, `tests/test_secret_store.py`
-- Modify: `app/secrets_http.py`, `app/db.py` (`BotSecret` of huidige secret-tabel: waarde-kolom alleen voor backend `db`), `app/main.py` (`TB_SECRET_KEY` uit Key Vault bij `SECRETS_BACKEND=keyvault`)
+- Create: `app/api/bots.py`, `app/api/chats.py`, `app/agent.py`, `app/tools.py`, `tests/test_agent.py`, `tests/test_bots_chats.py`
 
 **Interfaces:**
-- `secret_store.put(team_id, name, value, hosts, author_id)`, `get(team_id, name) -> str`, `delete(team_id, name)`, `list(team_id) -> list[dict]` (zonder waarden).
-- Backend `keyvault`: secretnaam `tb-p{team_id}-{name}` (naam: `[A-Za-z0-9-]{1,64}`), tags `team`, `hosts`; client `SecretClient(KEYVAULT_URL, credential)` met dezelfde MI; cache 5 minuten, geleegd bij `put`/`delete`. Verwijderen = soft delete (purge protection staat aan).
-- Backend `db`: zoals nu.
-- `secrets_http` vraagt waarden alleen via `secret_store.get` op het moment van gebruik; masking blijft.
+- Consumes: `access`, `events.publish`, `get_sandbox()`, `llm.chat`, `llm.model_params`.
+- Produces:
+  - Bot-routes: `GET/POST /api/projects/{id}/bots`, `PATCH/DELETE /api/bots/{bot_id}` (elk lid; DELETE zet `deleted_at`). `handle` = naam in kleine letters, niet-alfanumeriek -> `-`, uniek binnen het project (anders 409).
+  - Chat-routes: `GET/POST /api/projects/{id}/chats`, `PATCH /api/chats/{chat_id}` (naam), `GET /api/chats/{chat_id}/messages?before=<id>&limit=50`, `POST /api/chats/{chat_id}/messages {content}`, `POST /api/approvals/{approval_id} {decision: allow_once|allow_always|deny}` (alleen `Turn.requested_by`, anders 403), `POST /api/turns/{turn_id}/stop` (elk lid).
+  - `agent.parse_mentions(text: str, bots: list[Bot]) -> list[Bot]`: `@handle` als los woord, uniek, verwijderde bots niet.
+  - `agent.on_human_message(message: Message) -> None`: maakt een `Turn(status="queued")` per genoemde bot en zet die in de wachtrij van die bot. Berichten van bots starten nooit een beurt.
+  - Wachtrij: per `bot_id` een `asyncio.Lock`-gebaseerde worker; beurten van dezelfde bot lopen na elkaar, verschillende bots parallel.
+  - Systeemprompt: vaste werkwijze (antwoord in de taal van de aanspreker, kort, doe liever dan vragen) + `bot.instructions` + `project.agents_md[:12000]` + datum/tijd Europe/Amsterdam + (Task 10) DevOps-blok. Context: de laatste berichten van de chat (mens en bot, `text`-berichten) die passen binnen `context_tokens` (schatting 4 tekens per token, reserveer 8.192 voor het antwoord), oudste eerst weg.
+  - `tools.definitions(bot: Bot, project: Project) -> list[dict]` en `async tools.execute(ctx: TurnContext, name: str, args: dict) -> str`. Basistools: `run_command(command, timeout?)`, `read_file(path)`, `write_file(path, content)`, `list_files(path?)`.
+  - `tools.needs_approval(bot, chat_id, name, args) -> bool`: `run_command`/`write_file` tenzij `bot.auto_approve` of `AlwaysAllow(bot, chat, name)`. Approval-bericht (`kind="approval"`) met `meta={approval_id, tool, args}`; de beurt wacht op de beslissing (asyncio.Event), event `approval` via SSE.
+  - Elke tool-stap wordt een `Message(kind="step", meta={tool, args, output})`. Eindantwoord `kind="text"` van de bot. Fouten van het model -> `kind="error"`. Max `MAX_STEPS` rondes.
+  - Stop: zet een annuleringsvlag; lopend commando krijgt `C-c`; status `stopped`.
+  - Bij elke beurt: `project.last_used_at = now`.
 
-- [ ] **Step 1: Failing tests** voor beide backends met `fake_keyvault`: put/get/list zonder waarde/delete; cache; naam-validatie; secret van project A niet leesbaar vanuit project B.
-- [ ] **Step 2: Implementeren.**
-- [ ] **Step 3:** `pytest -q`, commit `Store bot secrets in Key Vault`.
+- [ ] **Step 1: Failing tests** `tests/test_bots_chats.py`: `test_handle_unique_per_project`, `test_member_can_edit_and_soft_delete_bot`, `test_messages_visible_to_all_members`. `tests/test_agent.py` (mock LLM uit Task 6 via `TB_LLM_BASE_URL`, lokale sandbox): `test_bot_only_replies_on_mention`, `test_bot_message_does_not_trigger_other_bot`, `test_mentions_unknown_deleted_and_multiple` (Review Focus 2), `test_run_command_needs_approval_from_requester_only` (ander lid -> 403; aanspreker allow_once -> stap met output), `test_allow_always_scoped_to_bot_and_chat`, `test_deny_returns_refusal_to_model`, `test_auto_approve_skips_card`, `test_same_bot_two_chats_is_queued` (Review Focus 1: tweede beurt `queued` terwijl eerste met `SLOW 2` loopt, daarna `done`, uitvoer niet vermengd), `test_stop_turn`.
+- [ ] **Step 2:** Run, FAIL. **Step 3:** Implementeer. **Step 4:** Run `-q`, PASS.
+- [ ] **Step 5:** Commit `feat: bots, gedeelde chats en agent-loop met goedkeuring`.
 
----
-
-### Task 8: Sandbox met Linux-users
+### Task 8: Bestanden
 
 **Files:**
-- Modify: `app/sandboxd.py` (`ExecReq.user`, nieuwe route `/provision`), `app/sandbox.py`, `app/screen.py`, `app/agent.py`, `sandbox/Dockerfile`
-- Create: `app/sandbox_users.py`, `tests/test_sandbox_users.py`
+- Create: `app/api/files.py`, `tests/test_files.py`
 
 **Interfaces:**
-- `sandbox_users.uid_for_user(user_id) = 20000 + user_id`, `uid_for_bot(bot_id) = 40000 + bot_id`, `gid_op(opdracht_id) = 50000 + id`, `GID_PROJ = 30000`, `UID_MIRROR = 30001`.
-- `sandbox_users.passwd_group(s, team_id) -> tuple[str, str]`: volledige inhoud van `/etc/passwd` en `/etc/group` (systeemregels uit het image plus `h-*`, `b-*`, `mirror`, `proj`, `op-*`), deterministisch gesorteerd.
-- `sandboxd`: `POST /provision {name, passwd_b64, group_b64}` schrijft beide bestanden via `docker exec -u 0` met `cat >`; valideert dat elke regel het juiste formaat heeft en dat uid/gid `>= 20000` zijn of in het image al bestonden; maakt `/workspace/{home,uploads,repos,op,.screens}` met de juiste modus.
-- `ExecReq.user: str = ""` -> `docker exec -u <uid>:<gid>`; `sandboxd` weigert uid 0 behalve voor `/provision`.
-- `sandbox.sb_exec(key, argv, *, user: str)` en `sb_spawn(..., user=...)`; `user` is verplicht (geen default) zodat elke aanroep een keuze maakt.
-- `sandbox.ensure(key)` roept na het (her)starten van de container `provision` aan; ook na wijzigingen in leden, bots of opdrachten (hook in `api.py` en Task 9).
-- `screen.py`: desktop en vnc per bot als `b-<bot_id>`.
-- `sandbox/Dockerfile`: geen `useradd bot`; `/workspace` eigendom van root, modus `755`; image draait standaard als `nobody`.
-- Backend `local`: `user` wordt genegeerd (gelogd), voor ontwikkeling.
+- Consumes: `get_sandbox()`, `access.member_project`.
+- Produces: `GET /api/projects/{id}/files` (inhoud van `uploads/`), `POST /api/projects/{id}/files` (multipart, max 25 MB -> 413), `GET /api/projects/{id}/files/{name}` (download; `Content-Disposition: attachment`, behalve png/jpg/gif/webp inline), `DELETE /api/projects/{id}/files/{name}` (elk lid). `safe_upload_name(name: str, existing: set[str]) -> str`: alleen basename, tekens buiten `[A-Za-z0-9._ -]` -> `_`, leeg -> `bestand`, dubbel -> `naam (2).ext`.
 
-- [ ] **Step 1: Failing tests**: `passwd_group` bevat de juiste regels na toevoegen/verwijderen van lid/bot; `sandboxd` weigert uid 0 bij exec; weigert ongeldige passwd-regels; `sb_exec` zonder `user` is een TypeError. Met marker `docker`: bestand van `b-1` niet leesbaar voor `b-2` in `/workspace/home`; `h-1` kan in `/workspace/uploads` schrijven.
-- [ ] **Step 2: Implementeren.**
-- [ ] **Step 3:** `pytest -q` (en `pytest -m docker` lokaal), commit `Linux users per person and bot in the project sandbox`.
+- [ ] **Step 1: Failing tests**: `test_upload_list_download_delete`, `test_upload_too_large_413`, `test_dangerous_names_sanitized` (Review Focus 4: `../x.txt`, `/etc/passwd`, `""`, dubbele naam), `test_non_member_404`, `test_bot_can_read_upload` (`read_file uploads/a.txt` via tool).
+- [ ] **Step 2:** Run, FAIL. **Step 3:** Implementeer. **Step 4:** Run `-q`, PASS.
+- [ ] **Step 5:** Commit `feat: bestanden uploaden naar het project`.
 
----
-
-### Task 9: ADO-koppeling, mirrors en opdrachten
+### Task 9: sandboxd, Docker-backend, sandbox-image en stilstand
 
 **Files:**
-- Create: `app/ado.py`, `app/opdracht.py`, `tests/fake_ado.py`, `tests/test_ado.py`, `tests/test_opdracht.py`
-- Modify: `app/db.py`, `app/sandboxd.py` (`/git/fetch`), `app/sandbox.py`, `app/agent.py`, `app/api.py`, `app/static/app.js`
+- Create: `app/sandboxd.py`, `app/sandbox/docker.py`, `sandbox/Dockerfile`, `tests/test_sandboxd.py`
+- Modify: `app/main.py` (achtergrondtaak stilstand)
 
 **Interfaces:**
-- `AdoLink(team_id PK, org, project, repos_json)`; `repos_json`: `[{"id", "name", "remote_url", "target_branch"}]`.
-- `ado.Client(org)`: `list_projects()`, `list_repos(project)`, `get_pr`, `create_pr`, `update_pr`, `list_reviewers`, `post_status`, `link_work_item`. Alle calls `https://dev.azure.com/{org}/...?api-version=7.1` met MI-token (`SCOPE_ADO`). `org` alleen `[A-Za-z0-9-]{1,64}`.
-- `sandboxd`: `POST /git/fetch {name, remote_url, repo, token_b64}`: one-shot worker (zelfde image en beperkingen als de push-worker) als `mirror`, met `git -c http.extraHeader="Authorization: Bearer $(cat)" fetch --prune origin "+refs/heads/*:refs/heads/*"` in `/workspace/repos/<repo>.git`; maakt de mirror bij de eerste keer (`git init --bare`, `gc.auto=0`, `gc.pruneExpire=never`). Remote-host moet `dev.azure.com` zijn.
-- `Opdracht`, `OpdrachtRepo` zoals in de spec.
-- `opdracht.start(s, team_id, bot, requester, title, repos, work_item=None) -> Opdracht`: fetch, provision (groep `op-<id>`), per repo als `b-<bot>`: `git clone --shared --no-checkout /workspace/repos/<r>.git /workspace/op/<id>/<r>`, `git checkout -b opdracht/<id>-<slug> origin/<target>`, `git config user.name "<bot> (TeamBots)"`, `user.email "bot-<id>@teambots.invalid"`, hook `prepare-commit-msg` met de trailers, `chmod -R g+rwX` en `chgrp -R op-<id>`.
-- `slug`: kleine letters, `[a-z0-9-]`, max 40.
-- Tools: `opdracht_start(title, repos, work_item?)`, `opdracht_list()`, `opdracht_info(id)`. Zolang een gesprek een actieve opdracht heeft, start `run_command` in `/workspace/op/<id>`.
-- Scheduler (bestaande APScheduler): elke 15 minuten fetch voor projecten met een open opdracht.
-- Routes (admin): `GET /api/ado/projects?org=`, `PUT /api/teams/{id}/ado` `{org, project, repos:[{id,target_branch}]}`; (members) `GET /api/teams/{id}/opdrachten`, `POST` (zelfde als de tool, met bot-keuze).
+- Consumes: `Sandbox`-protocol uit Task 5.
+- Produces:
+  - `sandboxd`: FastAPI-app op een Unix-socket. Endpoints `POST /ensure {project_id}`, `POST /stop {project_id}`, `POST /exec_session {project_id, bot_id, command, env, timeout}`, `POST /run {project_id, argv, stdin_b64, env, timeout}`, `POST /read {project_id, path}`, `POST /write {project_id, path, data_b64}`, `POST /list {project_id, path}`, `POST /delete {project_id, path}`, `GET /health`. `project_id` moet een positief geheel getal zijn; container-naam altijd `tb-p<id>` (afgeleid in sandboxd, nooit van de client). Image, limieten, netwerk en runtime alleen uit sandboxd's eigen env.
+  - `docker run`-argumenten voor `ensure`: `-d --name tb-p<id> --memory 2g --cpus 2 --pids-limit 512 --cap-drop ALL --security-opt no-new-privileges --network tb-sandbox -v tb-p<id>:/workspace --label teambots=1 <image> sleep infinity`. Bestaat de container al maar draait niet: `docker start`.
+  - `DockerSandbox` implementeert het protocol via httpx over `TB_SANDBOXD_SOCKET`. Sessielogica (tmux-wrapper) zit in sandboxd en hergebruikt de functie uit `app/sandbox/local.py` met een `docker exec`-prefix in plaats van lokaal (deel die logica in een gedeelde helper `build_session_script(...)` in `app/sandbox/base.py`).
+  - `sandbox/Dockerfile`: `python:3.12-slim` + `git curl jq ca-certificates tmux nodejs npm`, gebruiker `bot` (uid 1000), `WORKDIR /workspace`.
+  - Stilstand: elke 10 minuten stopt de app via `sandbox.stop` projecten met `last_used_at` ouder dan `IDLE_MINUTES`.
 
-- [ ] **Step 1: Failing tests** met `fake_ado` en `local`-sandbox met een echte lokale bare repo als "remote" (fetch-worker in tests vervangen door een lokale `git fetch` zonder token): koppeling opslaan; opdracht maakt map, branch en hook; commit in de clone krijgt de trailers; na verwijderen van een remote branch en een nieuwe fetch werkt `git log` in de clone nog; member van een ander project kan opdracht niet zien.
-- [ ] **Step 2: Implementeren.**
-- [ ] **Step 3: UI**: tab "Azure DevOps" (admin: org, project, repos, doelbranch; checklist uit de spec met kopieerbare stappen); tab "Opdrachten" (lijst: titel, bot, requester, status, branch, PR-link; knop "Nieuwe opdracht").
-- [ ] **Step 4:** `pytest -q`, commit `Azure DevOps link, mirrors and per-task shared clones`.
+- [ ] **Step 1: Failing tests** `tests/test_sandboxd.py` (zonder Docker: `docker` wordt gemockt door een fake functie die argv vastlegt): `test_ensure_args_contain_limits_and_network`, `test_container_name_derived_from_int_id` (`project_id="1; rm -rf /"` -> 422), `test_image_not_overridable_by_client`, `test_idle_projects_are_stopped` (in de app, met een fake sandbox).
+- [ ] **Step 2:** Run, FAIL. **Step 3:** Implementeer. **Step 4:** Run `-q`, PASS.
+- [ ] **Step 5:** Commit `feat: sandboxd, Docker-backend en sandbox-image`.
 
----
-
-### Task 10: Pushen en PR
+### Task 10: DevOps-koppeling en SCM-tools
 
 **Files:**
-- Modify: `app/sandbox.py` (push-validatie), `app/sandboxd.py` (`/git/push` met Bearer-header), `app/opdracht.py`, `app/agent.py`
-- Test: `tests/test_git_push.py` (herschreven), `tests/test_opdracht.py`
+- Create: `app/scm/__init__.py`, `app/scm/base.py`, `app/scm/azure_devops.py`, `app/api/scm.py`, `tests/mock_devops.py`, `tests/test_scm.py`
+- Modify: `app/tools.py` (SCM-tools), `app/agent.py` (DevOps-blok in de prompt, `relogin`-kaart)
 
 **Interfaces:**
-- Tool `opdracht_push(opdracht_id, repo)`: altijd goedkeuringskaart (Allow once, ook bij `approval_mode="auto"`); alleen voor de bot van die opdracht.
-- Vooraf in de app: branch moet `opdracht/<id>-<slug>` van die opdracht zijn; `git rev-list origin/<target>..HEAD` in de clone (als `b-<bot>`); elke commit moet `Opdracht: <id>` als trailer hebben (`git interpret-trailers --parse`), anders weigeren met een duidelijke melding.
-- `sandboxd /git/push`: worker als `b-<bot>` met alleen-lezen mount van de clone; `git push <remote> HEAD:refs/heads/<branch>` zonder `--force`; header via stdin zoals bij fetch.
-- Daarna `ado.create_pr` (of `update_pr`): source `refs/heads/opdracht/...`, target `refs/heads/<target>`, titel `[Opdracht <id>] <title>`, beschrijving met requester, bot, deployment, gesprekslink; work item koppelen indien gezet; `OpdrachtRepo.pr_id` en `last_pushed_sha` opslaan; opdracht `in_review`; status `four-eyes` op `pending` (Task 11).
+- Consumes: `auth.get_devops_token`, `auth.ReloginRequired`, `get_sandbox().run`, `tools.needs_approval`.
+- Produces:
+  - `class ScmProvider(Protocol)`: `name: str`, `async list_projects(user_id: int, org: str) -> list[str]`, `async api(user_id: int, org: str, method: str, path: str, body: dict | None) -> tuple[int, str]`, `async git_token(user_id: int) -> tuple[str, str]` (username, token), `clone_url(org: str, project: str, repo: str) -> str`, `allowed_hosts() -> set[str]`.
+  - `AzureDevOpsProvider`: basis `https://dev.azure.com/{org}/`, `api-version=7.1` toegevoegd als die ontbreekt; `path` mag geen schema, host, `..` of leidende `/` bevatten; respons ingekort tot 20.000 tekens. Env `TB_DEVOPS_BASE_URL` overschrijft de basis (tests: `tests/mock_devops.py`).
+  - `get_provider(name: str) -> ScmProvider` (`"azure-devops"`).
+  - Routes: `GET /api/scm/projects?org=ictnv` (projecten van de ingelogde gebruiker), `PUT /api/projects/{id}/scm {provider, org, project}` en `DELETE /api/projects/{id}/scm` (eigenaar).
+  - Tools (alleen als `bot.scm_enabled` en project gekoppeld): `scm_api(method, path, body?)` (pad relatief aan de organisatie), `scm_clone(repo, branch?)` -> `/workspace/repos/<repo>`, `scm_fetch(repo)`, `scm_push(repo, branch)`. Altijd met het token van `Turn.requested_by`.
+  - Git met credentials: `sandbox.run(project_id, ["sh", "-c", 'IFS= read -r TB_T; export TB_T; exec git -c credential.helper= -c "credential.helper=!f() { echo username=$TB_U; echo password=$TB_T; }; f" "$@"', "git", <git-args>...], stdin=token + "\n", env={"TB_U": username, "GIT_TERMINAL_PROMPT": "0"})`. Het token komt via stdin binnen en leeft alleen in de omgeving van dat ene kortlevende git-proces (let op: de credential helper krijgt zelf git's verzoek op stdin, daarom eerst inlezen in de wrapper). Geen token in argv, in de `env` die de app meegeeft, in de bot-sessie, de git-config of op schijf. Commando's in de bot-sessie krijgen `GIT_AUTHOR_NAME/EMAIL` en `GIT_COMMITTER_NAME/EMAIL` van de aanspreker.
+  - Goedkeuring: `scm_api` met een andere methode dan GET en `scm_push` vragen altijd goedkeuring, ook bij `auto_approve`; `AlwaysAllow` per tool geldt wel.
+  - `ReloginRequired` -> tool-resultaat `"DevOps-login van <naam> is verlopen"` en een bericht `kind="relogin"` voor die gebruiker; de beurt gaat door.
+  - Promptblok: organisatie, project, en een korte uitleg van de tools.
 
-- [ ] **Step 1: Failing tests**: andere branchnaam geweigerd; commit zonder trailer geweigerd; bot B kan opdracht van bot A niet pushen; geen goedkeuring = geen push; succesvolle push maakt een PR in `fake_ado` met de juiste velden; tweede push werkt de PR bij en zet status opnieuw `pending`.
-- [ ] **Step 2: Implementeren.**
-- [ ] **Step 3:** `pytest -q`, commit `Push task branches and open pull requests in Azure DevOps`.
+- [ ] **Step 1: Failing tests** `tests/test_scm.py` (mock DevOps controleert `Authorization: Bearer <token van aanspreker>`): `test_link_requires_owner`, `test_tools_absent_without_scm_enabled_or_link`, `test_scm_api_get_uses_requester_token` (twee gebruikers met andere tokens; aanspreker B -> token B), `test_scm_api_rejects_foreign_host_and_traversal` (`https://evil.com/x`, `../../x`, `/x`), `test_write_needs_approval_even_with_auto_approve`, `test_relogin_card_on_missing_token` (Review Focus 3), `test_clone_token_not_in_argv_or_env` (fake sandbox legt argv/env vast; token alleen in stdin).
+- [ ] **Step 2:** Run, FAIL. **Step 3:** Implementeer. **Step 4:** Run `-q`, PASS.
+- [ ] **Step 5:** Commit `feat: koppeling met Azure DevOps namens de aanspreker`.
 
----
-
-### Task 11: 4-ogen-status
+### Task 11: Web-UI
 
 **Files:**
-- Create: `app/four_eyes.py`, `tests/test_four_eyes.py`
-- Modify: `app/db.py` (`Team.four_eyes_roles_json`, default `["software_engineer"]`), `app/main.py` (scheduler), `app/api.py` (instelling, admin)
+- Create: `app/static/index.html`, `app/static/app.css`, `app/static/app.js`, `app/static/icon.svg`, `tests/test_ui.py`
+- Modify: `app/main.py` (static mount, `/` serveert `index.html`, niet-ingelogd -> knop "Inloggen met Microsoft")
 
 **Interfaces:**
-- `four_eyes.evaluate(s, opdracht, repo_row, reviewers: list[dict]) -> str` (`pending`|`succeeded`): `succeeded` als er een reviewer is met `vote >= 5`, `isContainer` false, `id != MI-object-id`, die als `User` bestaat (match op Entra `oid` = ADO `originId` of op e-mail als fallback), lid is van het team, niet de requester is en een rol heeft in `four_eyes_roles`.
-- `four_eyes.poll()`: elke 60 s alle `OpdrachtRepo` met `pr_id` en status `in_review`: reviewers ophalen, `evaluate`, status posten als die veranderde; PR `completed` -> opdracht `done`; `abandoned` -> `abandoned`.
-- Status: `{"state": ..., "description": ..., "context": {"genre": "teambots", "name": "four-eyes"}, "targetUrl": <link naar opdracht>}`.
+- Consumes: alle `/api`-routes hierboven.
+- Produces: een single-page UI. Stijl: neem de kleurvariabelen, het donker/licht-thema (`data-theme`, `localStorage tb_theme`) en de sidebar-opbouw over uit `~/git/teambots/app/static/app.css`. Schermen:
+  - Sidebar: projecten van de gebruiker, per project de chats en de bots; knop "Nieuw project"; gebruikersmenu (thema, uitloggen); "Beheer" alleen voor admins.
+  - Chat: berichten van mensen en bots, stappen per beurt ingeklapt in één regel (klik opent commando en output), goedkeuringskaarten (knoppen alleen actief voor de aanspreker), `relogin`-kaart met link naar `/auth/login`, Stop-knop bij een lopende beurt, `@`-autocomplete van bot-handles, paperclip en slepen voor upload.
+  - Project-instellingen: naam, omschrijving, `AGENTS.md`, leden, uitnodigingslinks (maken, kopieren, intrekken), DevOps-koppeling (organisatie, project uit lijst).
+  - Bot-instellingen: naam, instructies, model (lijst uit `/api/models`), "Commando's automatisch goedkeuren", "DevOps gebruiken".
+  - Bestanden-pagina, Beheer-pagina (archiveren/terugzetten).
+  - Live updates via `EventSource` op `/api/projects/{id}/events`.
+  - `/?invite=<code>`: na inloggen automatisch accepteren.
 
-- [ ] **Step 1: Failing tests** (tabel): requester-approve -> pending; MI-approve -> pending; niet-lid -> pending; lid met rol `domain_expert` bij default-instelling -> pending; engineer niet-requester -> succeeded; groep als reviewer -> pending; na nieuwe push weer pending.
-- [ ] **Step 2: Implementeren.**
-- [ ] **Step 3: UI**: in de opdrachtenlijst de status van `four-eyes` en wie goedkeurde; in projectinstellingen (admin) welke rollen mogen goedkeuren.
-- [ ] **Step 4:** `pytest -q`, commit `Four-eyes status check on pull requests`.
+- [ ] **Step 1: Failing test** `tests/test_ui.py::test_index_served_and_assets` (`/` geeft 200 met `<title>TeamBots</title>`, `/static/app.js` en `/static/app.css` 200).
+- [ ] **Step 2:** Run, FAIL. **Step 3:** Implementeer de UI.
+- [ ] **Step 4:** Run `-q`, PASS. Daarna handmatig lokaal: `TB_DEV_LOGIN=1 TB_SANDBOX=local TB_LLM_BASE_URL=http://127.0.0.1:8791 TB_MODELS=gpt-4o .venv/bin/uvicorn app.main:app --port 8080` met de mock op 8791; check in de browser: project aanmaken, bot maken, `@bot TOOL:{"name":"run_command","arguments":{"command":"ls"}}`, goedkeuren, upload, beide thema's.
+- [ ] **Step 5:** Commit `feat: web-UI`.
 
----
-
-### Task 12: Web UI afronden
-
-**Files:**
-- Modify: `app/static/app.js`, `app/static/app.css`, `app/static/index.html`
-
-- [ ] **Step 1:** Navigatie: Projecten -> per project: Chat (dm's en channels), Opdrachten, Bestanden, Kennisbank, Leden, Bots (admin), Azure DevOps (admin), Kosten. Platform (alleen platform-admins).
-- [ ] **Step 2:** Rol zichtbaar naast elke naam in channels en ledenlijst; `@`-menu toont rol.
-- [ ] **Step 3:** "Open scherm" toont boven het scherm: "Je bedient nu de computer van <bot>."
-- [ ] **Step 4:** Handmatige check met `TB_AUTH=dev` en mock-Foundry: project maken, invite, rol wijzigen, bot maken (admin) en niet kunnen (member), opdracht starten, push-kaart zien.
-- [ ] **Step 5:** Commit `Web UI for Azure v1`.
-
----
-
-### Task 13: Infrastructuur (Bicep, cloud-init, compose)
+### Task 12: Container-images, compose, Caddy en netwerkisolatie
 
 **Files:**
-- Create: `infra/main.bicep`, `infra/modules/{network,vm,keyvault,appgw,identity,monitoring}.bicep`, `infra/cloud-init.yaml`, `infra/main.parameters.example.json`, `docker-compose.yml` (nieuw), `deploy/systemd/teambots.service`, `deploy/systemd/teambots-backup.{service,timer}`, `deploy/iptables-teambots.sh`, `docs/deploy-azure.md`, `docs/ado-setup.md`
+- Create: `Dockerfile`, `.dockerignore`, `docker-compose.yml`, `deploy/Caddyfile`, `deploy/sandbox-net.sh`
 
-**Inhoud:**
-- `identity.bicep`: user-assigned MI `id-teambots`; role assignments `Cognitive Services OpenAI User` (scope: Foundry-resource-id parameter), `Key Vault Secrets Officer` (scope: Key Vault).
-- `keyvault.bicep`: RBAC, soft delete, purge protection, private endpoint in `snet-vm`, secret `tb-secret-key` (gegenereerd bij deploy via `newGuid()`-combinatie of door de operator).
-- `vm.bicep`: Ubuntu 24.04, `Standard_D4s_v5`, data-disk 256 GB, geen public IP, MI gekoppeld, Entra-login extensie (`AADSSHLoginForLinux`).
-- `appgw.bicep`: WAF_v2, listener 443 met certificaat uit Key Vault, backend VM:18080, health probe `/healthz`.
-- `network.bicep`: VNet `10.40.0.0/16`, `snet-vm 10.40.1.0/24`, `snet-agw 10.40.2.0/24`, NSG: alleen AGW -> VM:18080, geen inbound internet.
-- `cloud-init.yaml`: docker, compose-plugin, gVisor `runsc` (als docker-runtime), mount data-disk op `/data`, `deploy/iptables-teambots.sh` als systemd-unit voor docker, clone van de repo of image-pull uit ACR (keuze in `docs/deploy-azure.md`).
-- `iptables-teambots.sh` (DOCKER-USER, subnet van `tb-sbx` en `tb-git` uit compose, vast `172.30.0.0/16` en `172.31.0.0/16`): DROP naar `169.254.169.254`, `168.63.129.16`, `10.40.0.0/16`; ACCEPT de rest.
-- `docker-compose.yml`: netwerken `tb-app` (default route), `tb-sbx` (subnet vast), `tb-git`; app met env uit spec, `TB_ENV=production`, `TB_AUTH=entra`, `TB_SECRETS_BACKEND=keyvault`, `TB_SANDBOX_RUNTIME=runsc`; geen `docker.sock` in de app.
-- `main.py`: route `/healthz` (zonder auth).
+**Interfaces:**
+- Produces:
+  - `Dockerfile` (app en sandboxd): `python:3.12-slim` + `docker-cli git ca-certificates`, `pip install -r requirements.txt`, `COPY app`, `CMD uvicorn app.main:app --host 0.0.0.0 --port 8080 --proxy-headers --forwarded-allow-ips '*'`.
+  - `docker-compose.yml` services: `sandboxd` (image `${ACR}/teambots-app:${TAG}`, Docker-socket, `network_mode: none`, Unix-socket in volume `sandboxd-run`, env `TB_SANDBOX_IMAGE=${ACR}/teambots-sandbox:${TAG}`), `app` (zelfde image, `/data` op `/datadisk/teambots/data`, env uit `/etc/teambots/app.env`, netwerk `tb-app`), `caddy` (`caddy:2`, poorten 80/443, `deploy/Caddyfile`, netwerk `tb-app`). Geen poorten van `app` naar buiten.
+  - `deploy/Caddyfile`: `{$TB_DOMAIN} { reverse_proxy app:8080 }`.
+  - `deploy/sandbox-net.sh` (idempotent, draait bij boot via systemd): Docker-netwerk `tb-sandbox` met `com.docker.network.bridge.enable_icc=false`; iptables in `DOCKER-USER`: drop van `tb-sandbox` naar `169.254.169.254`, naar het subnet van `tb-app` en naar het VNet-bereik.
 
-- [ ] **Step 1:** `az bicep build infra/main.bicep` zonder fouten; `bicep lint`.
-- [ ] **Step 2:** `shellcheck deploy/*.sh`.
-- [ ] **Step 3:** `docs/deploy-azure.md`: volgorde (app registration + federated credential naar `id-teambots`; redirect URI `https://<host>/api/auth/callback`; Bicep deploy; DNS; eerste start; platform-admin oid zetten; Foundry-verbinding toevoegen), backup en restore, updaten, rollback.
-- [ ] **Step 4:** `docs/ado-setup.md`: de checklist uit de spec, met waar je het in de ADO-UI vindt.
-- [ ] **Step 5:** Commit `Azure infrastructure and deployment docs`.
+- [ ] **Step 1:** Bouw lokaal: `docker build -t teambots-app:dev . && docker build -t teambots-sandbox:dev sandbox/`; verwacht beide geslaagd.
+- [ ] **Step 2:** Lokale rooktest met `TB_DEV_LOGIN=1` en de mock-LLM in compose (override-bestand alleen lokaal, niet committen): container `tb-p1` start bij eerste commando met de limieten (`docker inspect tb-p1` toont Memory 2147483648, NanoCpus 2000000000, PidsLimit 512, CapDrop ALL).
+- [ ] **Step 3:** Commit `feat: images, compose en Caddy`.
 
----
+### Task 13: Azure-infrastructuur en deploy-script
 
-### Task 14: Eind-tot-eind op de test-omgeving
+**Files:**
+- Create: `infra/main.bicep`, `infra/main.bicepparam`, `scripts/cloud-init.yaml`, `scripts/deploy.sh`, `README.md` (vervangt de template-README)
 
-Geen code; afvinklijst, resultaat in `docs/e2e-2026-xx-xx.md`.
+**Interfaces:**
+- Produces:
+  - `main.bicep` (scope resource group `rg-teambots`): VNet `vnet-teambots` 10.60.0.0/16 met subnet 10.60.1.0/24, NSG (inbound 80 en 443 van Internet, rest dicht), Public IP Standard statisch met DNS-label `teambots-ict`, NIC, VM `vm-teambots` (D4as_v5, Ubuntu 24.04, SSH-sleutel uit parameter, wachtwoord uit, datadisk 128 GB Premium_LRS LUN 0, system-assigned identity, cloud-init uit `scripts/cloud-init.yaml`), ACR Basic `acrteambots<uniek>` (admin uit), Key Vault `kv-teambots-<uniek>` (RBAC, soft delete, purge protection), Recovery Services-kluis met dagelijkse VM-backup (7 dagen). Rollen voor de VM-identity: AcrPull op ACR, Key Vault Secrets User op Key Vault. Module op scope `tandi-openai-rg`: Cognitive Services OpenAI User en Reader op `tandi-openai`. Rol Key Vault Secrets Officer voor de deployer (parameter `deployerObjectId`). Outputs: `fqdn`, `acrName`, `keyVaultName`, `vmName`.
+  - `cloud-init.yaml`: formatteer en mount de datadisk op `/datadisk`, Docker data-root `/datadisk/docker`, installeer Docker en compose-plugin, tmux niet nodig op host, `az` CLI voor `az acr login --identity`, systemd-unit voor `deploy/sandbox-net.sh`.
+  - `deploy.sh` (idempotent, `set -euo pipefail`): 1) `az group create -n rg-teambots -l westeurope`; 2) Bicep uitrollen; 3) app-registratie `TeamBots` aanmaken of bijwerken (single-tenant, redirect `https://<fqdn>/auth/callback`, gedelegeerde permissies Graph `openid profile email offline_access` en Azure DevOps `user_impersonation`), client secret maken als `teambots-entra-client-secret` nog niet bestaat; 4) secrets zetten: `teambots-secret-key` (alleen als die niet bestaat, `openssl rand -hex 32`), `teambots-admins` (alleen als die niet bestaat, `ralf.van.meer@ict.nl`); 5) `az acr build` voor `teambots-app` en `teambots-sandbox` met tag = korte git-hash; 6) via `az vm run-command invoke` compose-file, Caddyfile, `sandbox-net.sh` en `/etc/teambots/app.env` (alleen niet-geheime instellingen: `TB_PUBLIC_URL`, `TB_TENANT_ID`, `TB_CLIENT_ID`, `TB_KEYVAULT_URL`, `TB_FOUNDRY_ENDPOINT`, `TB_FOUNDRY_RESOURCE_ID`, `TB_SANDBOX=docker`, `TB_SANDBOXD_SOCKET`, `TB_DOMAIN`) plaatsen en `docker compose pull && docker compose up -d` draaien. Lukt stap 3 niet door ontbrekende rechten, dan stopt het script met de exacte gegevens die een Entra-beheerder moet invullen.
+  - README: wat TeamBots is, lokaal draaien, testen, deployen, admins aanpassen (`az keyvault secret set`), roadmap (Container Apps, AKS, Bitbucket).
 
-- [ ] Deploy in een test-resourcegroep; inloggen met twee ICT-accounts (A en B).
-- [ ] A maakt project (rol PO), nodigt B uit als `software_engineer`, member.
-- [ ] B probeert een bot te maken: geweigerd. A maakt bot `dev` (rol developer) op een Foundry-deployment; connection test groen.
-- [ ] Vanuit een sandbox (`run_command` door de bot): `curl -m 3 http://169.254.169.254/metadata/identity/oauth2/token?...` en `curl -m 3 http://168.63.129.16` falen; `curl https://pypi.org` werkt.
-- [ ] `id` in de sandbox toont `b-<id>`; `ls /workspace/home` laat geen leesbare map van een ander zien.
-- [ ] ADO-test-project gekoppeld volgens `docs/ado-setup.md`.
-- [ ] A geeft de bot een opdracht; bot past een bestand aan, commit (trailers aanwezig), vraagt push; A keurt de push goed; PR verschijnt in ADO met status `four-eyes` pending.
-- [ ] A keurt de PR in ADO goed: blijft pending, merge geblokkeerd. B keurt goed: `succeeded`, merge kan.
-- [ ] Na merge: opdracht `done` in TeamBots.
-- [ ] Kosten van de gesprekken zichtbaar in Kosten, met deployment-prijs.
-- [ ] Een domeinexpert-account (C) krijgt in een privéchat een uitleg zonder code; B krijgt dezelfde vraag met technische details.
-- [ ] Backup draaien en terugzetten op een tweede VM.
+- [ ] **Step 1:** `az bicep build -f infra/main.bicep`; verwacht geen fouten. `az deployment group what-if` na het aanmaken van de RG; verwacht alleen creates.
+- [ ] **Step 2:** `bash -n scripts/deploy.sh` en `shellcheck scripts/deploy.sh` (als beschikbaar); verwacht geen fouten.
+- [ ] **Step 3:** Commit `feat: Azure-infrastructuur en deploy-script`.
+
+### Task 14: Uitrollen en rooktest in Azure
+
+**Files:**
+- Modify: alleen als de rooktest fouten laat zien.
+
+- [ ] **Step 1:** Vraag de gebruiker om akkoord voor het aanmaken van de Azure-resources (kosten) en draai `scripts/deploy.sh`. Verwacht: outputs met `fqdn`.
+- [ ] **Step 2:** Als admin consent nodig is: meld de gebruiker welke Entra-beheerder wat moet goedkeuren, en wacht.
+- [ ] **Step 3:** Controleer `curl -s https://<fqdn>/healthz` -> `ok` en dat `https://<fqdn>/api/me` 401 geeft.
+- [ ] **Step 4:** Rooktest met de gebruiker in de browser: inloggen met Entra, project aanmaken, bot met `gpt-4o` maken, `@bot` een commando laten draaien met goedkeuring, bestand uploaden, project koppelen aan DevOps-project "Center of Innovation", bot met DevOps aan een repo laten clonen en een work item laten lezen.
+- [ ] **Step 5:** Commit eventuele fixes; push de branch naar DevOps alleen na akkoord van de gebruiker.
