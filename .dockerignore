@@ -11,3 +11,6 @@ tests
 sandbox
 deploy
 Claude outputs
+.deploy
+.env
+*.log

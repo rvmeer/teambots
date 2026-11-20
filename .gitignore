@@ -8,3 +8,4 @@ data/
 .superpowers/
 Claude outputs/
 .deploy/
+.venv
