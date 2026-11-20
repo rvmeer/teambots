@@ -42,22 +42,30 @@ FQDN="$(out fqdn)"; ACR="$(out acrName)"; ACR_SERVER="$(out acrLoginServer)"
 KV="$(out keyVaultName)"; KV_URL="$(out keyVaultUrl)"; VM="$(out vmName)"; FOUNDRY_ID="$(out foundryResourceId)"
 echo "  $FQDN, $ACR, $KV, $VM"
 
-log "Entra app-registratie $APP_NAME"
-APP_ID="$(az ad app list --display-name "$APP_NAME" --query "[0].appId" -o tsv)"
+log "Entra app-registratie"
+# Never pick an app by display name alone: that could be someone else's registration. Use, in order,
+# TB_CLIENT_ID, the id saved by an earlier run, or one of your own apps with this name; otherwise create it.
+APP_ID="${TB_CLIENT_ID:-$(cat "$STATE/app-id" 2>/dev/null || true)}"
+[ -n "$APP_ID" ] || APP_ID="$(az ad app list --show-mine --display-name "$APP_NAME" --query "[0].appId" -o tsv)"
 if [ -z "$APP_ID" ]; then
   if ! APP_ID="$(az ad app create --display-name "$APP_NAME" --sign-in-audience AzureADMyOrg --query appId -o tsv)"; then
-    cat <<EOF
-Kon de app-registratie niet aanmaken (rechten). Vraag een Entra-beheerder om:
-  - een app-registratie '$APP_NAME' (single tenant) met redirect URI https://$FQDN/auth/callback
-  - gedelegeerde permissies: Microsoft Graph openid, profile, email, offline_access; Azure DevOps user_impersonation
-  - een client secret, op te slaan in Key Vault $KV als teambots-entra-client-secret
-Zet daarna TB_APP_NAME op die naam en draai dit script opnieuw.
-EOF
+    cat <<MSG
+
+Je mag in deze tenant geen app-registratie aanmaken. Vraag een Entra-beheerder om:
+  1. App-registratie '$APP_NAME', alleen deze organisatie (single tenant)
+  2. Redirect URI (Web): https://$FQDN/auth/callback
+  3. Gedelegeerde API-permissies: Microsoft Graph openid, profile, email, offline_access;
+     Azure DevOps user_impersonation; en admin consent daarvoor
+  4. Een client secret
+  5. Jou als eigenaar van de app-registratie (optioneel; dan kan dit script hem bijwerken)
+Draai daarna:  TB_CLIENT_ID=<application id> TB_CLIENT_SECRET=<secret> ./scripts/deploy.sh
+MSG
     exit 1
   fi
 fi
+echo "$APP_ID" > "$STATE/app-id"
 scope_id() { az ad sp show --id "$1" --query "oauth2PermissionScopes[?value=='$2'].id | [0]" -o tsv; }
-cat > "$STATE/permissions.json" <<EOF
+cat > "$STATE/permissions.json" <<JSON
 [
   {"resourceAppId": "$GRAPH_API", "resourceAccess": [
     {"id": "$(scope_id $GRAPH_API openid)", "type": "Scope"},
@@ -67,17 +75,28 @@ cat > "$STATE/permissions.json" <<EOF
   {"resourceAppId": "$DEVOPS_API", "resourceAccess": [
     {"id": "$(scope_id $DEVOPS_API user_impersonation)", "type": "Scope"}]}
 ]
-EOF
-az ad app update --id "$APP_ID" --web-redirect-uris "https://$FQDN/auth/callback" \
-  --required-resource-accesses "@$STATE/permissions.json"
-az ad sp show --id "$APP_ID" -o none 2>/dev/null || az ad sp create --id "$APP_ID" -o none
+JSON
+if az ad app update --id "$APP_ID" --web-redirect-uris "https://$FQDN/auth/callback" \
+     --required-resource-accesses "@$STATE/permissions.json" 2>/dev/null; then
+  OWN_APP=1
+  az ad sp show --id "$APP_ID" -o none 2>/dev/null || az ad sp create --id "$APP_ID" -o none
+else
+  OWN_APP=0
+  echo "  Let op: kan app $APP_ID niet bijwerken (geen eigenaar). Controleer redirect URI en permissies zelf."
+fi
 echo "  client id $APP_ID"
 
 log "Key Vault-secrets (rol van de deployer kan even duren)"
 kv_has() { az keyvault secret show --vault-name "$KV" -n "$1" --query id -o tsv >/dev/null 2>&1; }
 kv_set() { az keyvault secret set --vault-name "$KV" -n "$1" --value "$2" -o none; }
 retry az keyvault secret list --vault-name "$KV" -o none
-if ! kv_has teambots-entra-client-secret; then
+if [ -n "${TB_CLIENT_SECRET:-}" ]; then
+  retry kv_set teambots-entra-client-secret "$TB_CLIENT_SECRET"
+elif ! kv_has teambots-entra-client-secret; then
+  if [ "$OWN_APP" != 1 ]; then
+    echo "Geen client secret in Key Vault. Draai opnieuw met TB_CLIENT_SECRET=<secret van de beheerder>."
+    exit 1
+  fi
   SECRET="$(az ad app credential reset --id "$APP_ID" --append --display-name teambots --years 2 --query password -o tsv)"
   retry kv_set teambots-entra-client-secret "$SECRET"
   unset SECRET
