@@ -1,0 +1,112 @@
+"""Project chats: people talk with each other and address bots with @handle."""
+from fastapi import APIRouter, Depends, HTTPException
+from pydantic import BaseModel
+from sqlmodel import Session, select
+
+from .. import access, agent, db, events
+from ..auth import current_user
+
+router = APIRouter(prefix="/api")
+
+
+class ChatIn(BaseModel):
+    name: str
+
+
+class MessageIn(BaseModel):
+    content: str
+
+
+class DecisionIn(BaseModel):
+    decision: str
+
+
+@router.get("/projects/{project_id}/chats")
+def list_chats(project_id: int, user: db.User = Depends(current_user), session: Session = Depends(db.get_session)):
+    p = access.member_project(session, user, project_id)
+    rows = session.exec(select(db.Chat).where(db.Chat.project_id == p.id).order_by(db.Chat.id)).all()
+    return [{"id": c.id, "name": c.name} for c in rows]
+
+
+@router.post("/projects/{project_id}/chats")
+def create_chat(project_id: int, body: ChatIn, user: db.User = Depends(current_user),
+                session: Session = Depends(db.get_session)):
+    p = access.member_project(session, user, project_id)
+    if not body.name.strip():
+        raise HTTPException(400, "Naam is verplicht")
+    c = db.Chat(project_id=p.id, name=body.name.strip())
+    session.add(c)
+    session.commit()
+    session.refresh(c)
+    events.publish(p.id, {"type": "chats"})
+    return {"id": c.id, "name": c.name}
+
+
+@router.patch("/chats/{chat_id}")
+def rename_chat(chat_id: int, body: ChatIn, user: db.User = Depends(current_user),
+                session: Session = Depends(db.get_session)):
+    c, p = access.member_chat(session, user, chat_id)
+    if not body.name.strip():
+        raise HTTPException(400, "Naam is verplicht")
+    c.name = body.name.strip()
+    session.add(c)
+    session.commit()
+    events.publish(p.id, {"type": "chats"})
+    return {"id": c.id, "name": c.name}
+
+
+@router.get("/chats/{chat_id}/messages")
+def list_messages(chat_id: int, before: int | None = None, limit: int = 50, user: db.User = Depends(current_user),
+                  session: Session = Depends(db.get_session)):
+    c, _ = access.member_chat(session, user, chat_id)
+    q = select(db.Message).where(db.Message.chat_id == c.id)
+    if before:
+        q = q.where(db.Message.id < before)
+    rows = session.exec(q.order_by(db.Message.id.desc()).limit(max(1, min(limit, 200)))).all()
+    return [agent.message_out(session, m) for m in reversed(rows)]
+
+
+@router.post("/chats/{chat_id}/messages")
+async def post_message(chat_id: int, body: MessageIn, user: db.User = Depends(current_user),
+                       session: Session = Depends(db.get_session)):
+    c, p = access.member_chat(session, user, chat_id)
+    if not body.content.strip():
+        raise HTTPException(400, "Leeg bericht")
+    m = agent.add_message(session, p.id, chat_id=c.id, author_user_id=user.id, kind="text", content=body.content)
+    agent.on_human_message(session, p, m)
+    return agent.message_out(session, m)
+
+
+@router.get("/chats/{chat_id}/turns")
+def list_turns(chat_id: int, user: db.User = Depends(current_user), session: Session = Depends(db.get_session)):
+    c, _ = access.member_chat(session, user, chat_id)
+    rows = session.exec(select(db.Turn).where(db.Turn.chat_id == c.id).order_by(db.Turn.id.desc()).limit(50)).all()
+    return [agent.turn_out(t) for t in rows]
+
+
+@router.post("/approvals/{approval_id}")
+def decide(approval_id: int, body: DecisionIn, user: db.User = Depends(current_user),
+           session: Session = Depends(db.get_session)):
+    if body.decision not in ("allow_once", "allow_always", "deny"):
+        raise HTTPException(400, "Ongeldige keuze")
+    approval = session.get(db.Approval, approval_id)
+    turn = session.get(db.Turn, approval.turn_id) if approval else None
+    if turn is None:
+        raise HTTPException(404, "Goedkeuring niet gevonden")
+    access.member_chat(session, user, turn.chat_id)
+    if turn.requested_by != user.id:
+        raise HTTPException(403, "Alleen wie de bot aansprak kan dit goedkeuren")
+    if approval.status != "pending":
+        raise HTTPException(409, "Al beslist")
+    agent.decide(session, approval, body.decision, user)
+    return {"ok": True}
+
+
+@router.post("/turns/{turn_id}/stop")
+async def stop_turn(turn_id: int, user: db.User = Depends(current_user), session: Session = Depends(db.get_session)):
+    turn = session.get(db.Turn, turn_id)
+    if turn is None:
+        raise HTTPException(404, "Beurt niet gevonden")
+    access.member_chat(session, user, turn.chat_id)
+    await agent.stop(session, turn)
+    return {"ok": True}

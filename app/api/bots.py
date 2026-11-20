@@ -1,0 +1,95 @@
+"""Bots of a project. Every member may create, change and delete them."""
+import re
+
+from fastapi import APIRouter, Depends, HTTPException
+from pydantic import BaseModel
+from sqlmodel import Session, select
+
+from .. import access, db, events
+from ..auth import current_user
+
+router = APIRouter(prefix="/api")
+
+
+class BotIn(BaseModel):
+    name: str
+    model: str
+    instructions: str = ""
+    auto_approve: bool = False
+    scm_enabled: bool = False
+
+
+class BotPatch(BaseModel):
+    name: str | None = None
+    model: str | None = None
+    instructions: str | None = None
+    auto_approve: bool | None = None
+    scm_enabled: bool | None = None
+
+
+def handle_for(name: str) -> str:
+    return re.sub(r"[^a-z0-9]+", "-", name.strip().lower()).strip("-")
+
+
+def bot_out(b: db.Bot) -> dict:
+    return {"id": b.id, "project_id": b.project_id, "name": b.name, "handle": b.handle, "model": b.model,
+            "instructions": b.instructions, "auto_approve": b.auto_approve, "scm_enabled": b.scm_enabled}
+
+
+def _check_handle(session: Session, project_id: int, handle: str, bot_id: int | None = None) -> None:
+    if not handle:
+        raise HTTPException(400, "Naam is verplicht (letters of cijfers)")
+    clash = session.exec(select(db.Bot).where(db.Bot.project_id == project_id, db.Bot.handle == handle,
+                                              db.Bot.deleted_at == None)).first()  # noqa: E711
+    if clash and clash.id != bot_id:
+        raise HTTPException(409, f"Er is al een bot met @{handle} in dit project")
+
+
+@router.get("/projects/{project_id}/bots")
+def list_bots(project_id: int, user: db.User = Depends(current_user), session: Session = Depends(db.get_session)):
+    p = access.member_project(session, user, project_id)
+    rows = session.exec(select(db.Bot).where(db.Bot.project_id == p.id, db.Bot.deleted_at == None)  # noqa: E711
+                        .order_by(db.Bot.name)).all()
+    return [bot_out(b) for b in rows]
+
+
+@router.post("/projects/{project_id}/bots")
+def create_bot(project_id: int, body: BotIn, user: db.User = Depends(current_user),
+               session: Session = Depends(db.get_session)):
+    p = access.member_project(session, user, project_id)
+    handle = handle_for(body.name)
+    _check_handle(session, p.id, handle)
+    b = db.Bot(project_id=p.id, name=body.name.strip(), handle=handle, model=body.model,
+               instructions=body.instructions, auto_approve=body.auto_approve, scm_enabled=body.scm_enabled)
+    session.add(b)
+    session.commit()
+    session.refresh(b)
+    events.publish(p.id, {"type": "bots"})
+    return bot_out(b)
+
+
+@router.patch("/bots/{bot_id}")
+def patch_bot(bot_id: int, body: BotPatch, user: db.User = Depends(current_user),
+              session: Session = Depends(db.get_session)):
+    b, p = access.member_bot(session, user, bot_id)
+    data = body.model_dump(exclude_none=True)
+    if "name" in data:
+        handle = handle_for(data["name"])
+        _check_handle(session, p.id, handle, b.id)
+        b.name, b.handle = data.pop("name").strip(), handle
+    for field, value in data.items():
+        setattr(b, field, value)
+    session.add(b)
+    session.commit()
+    events.publish(p.id, {"type": "bots"})
+    return bot_out(b)
+
+
+@router.delete("/bots/{bot_id}")
+def delete_bot(bot_id: int, user: db.User = Depends(current_user), session: Session = Depends(db.get_session)):
+    b, p = access.member_bot(session, user, bot_id)
+    b.deleted_at = db.now()
+    session.add(b)
+    session.commit()
+    events.publish(p.id, {"type": "bots"})
+    return {"ok": True}

@@ -1,0 +1,315 @@
+"""Bots in a project chat: who is addressed, one turn at a time per bot, the tool loop and approvals.
+
+A bot reacts only to a person's message that names it as `@handle`; bot messages never start a turn.
+Turns of the same bot run one after another (its terminal is shared across chats); different bots
+run side by side.
+"""
+import asyncio
+import json
+import logging
+import re
+from collections import defaultdict
+from datetime import datetime
+from zoneinfo import ZoneInfo
+
+from sqlmodel import Session, select
+
+from . import config, db, events, llm, tools
+from .sandbox import get_sandbox
+
+AGENTS_MD_LIMIT = 12_000
+REPLY_RESERVE_TOKENS = 8192
+_MENTION = re.compile(r"(?<![\w@.])@([a-z0-9][a-z0-9-]*)", re.IGNORECASE)
+
+_bot_locks: dict[int, asyncio.Lock] = defaultdict(asyncio.Lock)
+_tasks: set[asyncio.Task] = set()
+_cancelled: dict[int, asyncio.Event] = {}          # turn id -> set when Stop is pressed
+_decisions: dict[int, asyncio.Event] = {}          # approval id -> set when decided
+
+WORKING_RULES = """You are {name}, an AI teammate in the project "{project}" of TeamBots. People and bots talk in \
+shared project chats; everything in a chat is visible to every project member. You were addressed by {requester} \
+with @{handle}.
+
+How you work:
+- Reply in the language of the person who addressed you. Keep replies short and concrete.
+- Prefer acting over asking: use your tools to look things up and do the work, then report what you did.
+- Your terminal and files are on the project's shared computer (folder /workspace); other bots of this project use \
+the same computer. Uploaded files are in /workspace/uploads.
+- Some actions wait for approval by {requester}; if they deny it, accept that and continue or explain."""
+
+
+def parse_mentions(text: str, bots: list) -> list:
+    by_handle = {b.handle: b for b in bots if b.deleted_at is None}
+    found = []
+    for handle in _MENTION.findall(text or ""):
+        bot = by_handle.get(handle.lower())
+        if bot is not None and bot not in found:
+            found.append(bot)
+    return found
+
+
+def message_out(session: Session, m: db.Message) -> dict:
+    if m.author_bot_id:
+        bot = session.get(db.Bot, m.author_bot_id)
+        author = {"type": "bot", "id": m.author_bot_id, "name": bot.name if bot else "?"}
+    else:
+        user = session.get(db.User, m.author_user_id) if m.author_user_id else None
+        author = {"type": "user", "id": m.author_user_id, "name": user.name if user else "?"}
+    return {"id": m.id, "chat_id": m.chat_id, "kind": m.kind, "content": m.content, "meta": m.meta or {},
+            "turn_id": m.turn_id, "author": author, "created_at": m.created_at.isoformat()}
+
+
+def turn_out(t: db.Turn) -> dict:
+    return {"id": t.id, "bot_id": t.bot_id, "chat_id": t.chat_id, "requested_by": t.requested_by,
+            "status": t.status}
+
+
+def _publish_message(session: Session, project_id: int, m: db.Message, type_: str = "message") -> None:
+    events.publish(project_id, {"type": type_, "chat_id": m.chat_id, "message": message_out(session, m)})
+
+
+def _publish_turn(project_id: int, t: db.Turn) -> None:
+    events.publish(project_id, {"type": "turn", "chat_id": t.chat_id, "turn": turn_out(t)})
+
+
+def add_message(session: Session, project_id: int, **fields) -> db.Message:
+    m = db.Message(**fields)
+    session.add(m)
+    session.commit()
+    session.refresh(m)
+    _publish_message(session, project_id, m)
+    return m
+
+
+def on_human_message(session: Session, project: db.Project, message: db.Message) -> list[db.Turn]:
+    """Start a queued turn for every bot named in a person's message. Must run on the event loop."""
+    bots = session.exec(select(db.Bot).where(db.Bot.project_id == project.id)).all()
+    turns = []
+    for bot in parse_mentions(message.content, bots):
+        turn = db.Turn(bot_id=bot.id, chat_id=message.chat_id, requested_by=message.author_user_id,
+                       trigger_message_id=message.id)
+        session.add(turn)
+        session.commit()
+        session.refresh(turn)
+        _cancelled[turn.id] = asyncio.Event()
+        _publish_turn(project.id, turn)
+        task = asyncio.get_running_loop().create_task(_run_turn(turn.id))
+        _tasks.add(task)
+        task.add_done_callback(_tasks.discard)
+        turns.append(turn)
+    return turns
+
+
+def _system_prompt(bot: db.Bot, project: db.Project, requester: db.User) -> str:
+    parts = [WORKING_RULES.format(name=bot.name, project=project.name, requester=requester.name or requester.email,
+                                  handle=bot.handle)]
+    if bot.instructions.strip():
+        parts.append("## Your instructions\n" + bot.instructions.strip())
+    if project.agents_md.strip():
+        md = project.agents_md.strip()
+        if len(md) > AGENTS_MD_LIMIT:
+            md = md[:AGENTS_MD_LIMIT] + f"\n... (AGENTS.md ingekort, {len(project.agents_md)} tekens)"
+        parts.append("## Project instructions (AGENTS.md)\n" + md)
+    from .scm.tools import scm_prompt
+    scm = scm_prompt(bot, project)
+    if scm:
+        parts.append(scm)
+    now = datetime.now(ZoneInfo(config.TIMEZONE))
+    parts.append(f"Current date and time: {now:%A %d %B %Y %H:%M} ({config.TIMEZONE}).")
+    return "\n\n".join(parts)
+
+
+def _history(session: Session, bot: db.Bot, chat_id: int, upto_id: int, budget_tokens: int) -> list[dict]:
+    """Recent text messages of the chat up to the trigger, newest kept first when the budget runs out."""
+    rows = session.exec(select(db.Message).where(db.Message.chat_id == chat_id, db.Message.kind == "text",
+                                                 db.Message.id <= upto_id).order_by(db.Message.id.desc())
+                        .limit(200)).all()
+    out, used = [], 0
+    for m in rows:
+        if m.author_bot_id == bot.id:
+            entry = {"role": "assistant", "content": m.content}
+        elif m.author_bot_id:
+            other = session.get(db.Bot, m.author_bot_id)
+            entry = {"role": "user", "content": f"{other.name if other else 'bot'} (bot): {m.content}"}
+        else:
+            user = session.get(db.User, m.author_user_id)
+            entry = {"role": "user", "content": f"{user.name if user else '?'}: {m.content}"}
+        cost = len(entry["content"]) // 4 + 4
+        if out and used + cost > budget_tokens:
+            break
+        out.append(entry)
+        used += cost
+    return list(reversed(out))
+
+
+async def _wait_for_decision(approval_id: int, cancel: asyncio.Event) -> None:
+    decided = _decisions.setdefault(approval_id, asyncio.Event())
+    waiters = [asyncio.ensure_future(decided.wait()), asyncio.ensure_future(cancel.wait())]
+    _, pending = await asyncio.wait(waiters, return_when=asyncio.FIRST_COMPLETED)
+    for w in pending:
+        w.cancel()
+
+
+async def _ask_approval(session: Session, ctx: tools.TurnContext, name: str, args: dict,
+                        cancel: asyncio.Event) -> str:
+    """Returns allow_once | allow_always | deny | cancelled."""
+    approval = db.Approval(turn_id=ctx.turn.id, tool=name, args=args)
+    session.add(approval)
+    session.commit()
+    session.refresh(approval)
+    msg = add_message(session, ctx.project.id, chat_id=ctx.chat.id, author_bot_id=ctx.bot.id, turn_id=ctx.turn.id,
+                      kind="approval", content=f"{ctx.bot.name} wil {name} uitvoeren",
+                      meta={"approval_id": approval.id, "tool": name, "args": args, "status": "pending",
+                            "requested_by": ctx.requester.id})
+    approval.message_id = msg.id
+    session.add(approval)
+    session.commit()
+    await _wait_for_decision(approval.id, cancel)
+    _decisions.pop(approval.id, None)
+    session.refresh(approval)
+    if approval.status == "pending":  # stopped while waiting
+        approval.status = "deny"
+        session.add(approval)
+        session.commit()
+        return "cancelled"
+    return approval.status
+
+
+def decide(session: Session, approval: db.Approval, decision: str, user: db.User) -> None:
+    """Record a person's answer on an approval card and wake the waiting turn."""
+    approval.status, approval.decided_by = decision, user.id
+    session.add(approval)
+    turn = session.get(db.Turn, approval.turn_id)
+    if decision == "allow_always":
+        session.add(db.AlwaysAllow(bot_id=turn.bot_id, chat_id=turn.chat_id, tool=approval.tool))
+    msg = session.get(db.Message, approval.message_id)
+    if msg:
+        msg.meta = {**(msg.meta or {}), "status": decision, "decided_by": user.id}
+        session.add(msg)
+    session.commit()
+    if msg:
+        chat = session.get(db.Chat, msg.chat_id)
+        _publish_message(session, chat.project_id, msg, "message_update")
+    event = _decisions.get(approval.id)
+    if event:
+        event.set()
+
+
+async def stop(session: Session, turn: db.Turn) -> None:
+    if turn.status not in ("queued", "running"):
+        return
+    cancel = _cancelled.get(turn.id)
+    if cancel:
+        cancel.set()
+    bot = session.get(db.Bot, turn.bot_id)
+    if turn.status == "running" and bot:
+        try:
+            await get_sandbox().interrupt(bot.project_id, bot.id)
+        except Exception:
+            logging.exception("interrupt failed")
+    if turn.status == "queued":
+        _finish(session, turn, "stopped")
+
+
+def _finish(session: Session, turn: db.Turn, status: str) -> None:
+    turn.status, turn.finished_at = status, db.now()
+    session.add(turn)
+    session.commit()
+    chat = session.get(db.Chat, turn.chat_id)
+    _publish_turn(chat.project_id, turn)
+    _cancelled.pop(turn.id, None)
+
+
+async def _run_turn(turn_id: int) -> None:
+    with Session(db.get_engine()) as session:
+        turn = session.get(db.Turn, turn_id)
+        lock = _bot_locks[turn.bot_id]
+        async with lock:
+            session.refresh(turn)
+            if turn.status != "queued":
+                return
+            cancel = _cancelled.setdefault(turn.id, asyncio.Event())
+            turn.status = "running"
+            session.add(turn)
+            session.commit()
+            bot, chat = session.get(db.Bot, turn.bot_id), session.get(db.Chat, turn.chat_id)
+            project, requester = session.get(db.Project, chat.project_id), session.get(db.User, turn.requested_by)
+            project.last_used_at = db.now()
+            session.add(project)
+            session.commit()
+            _publish_turn(project.id, turn)
+            try:
+                status = await _loop(session, tools.TurnContext(turn, bot, chat, project, requester, get_sandbox()),
+                                     cancel)
+            except Exception as e:
+                logging.exception("turn %s failed", turn_id)
+                add_message(session, project.id, chat_id=chat.id, author_bot_id=bot.id, turn_id=turn.id,
+                            kind="error", content=f"Er ging iets mis: {e}")
+                status = "error"
+            _finish(session, turn, status)
+
+
+async def _loop(session: Session, ctx: tools.TurnContext, cancel: asyncio.Event) -> str:
+    params = llm.model_params(ctx.bot.model)
+    system = _system_prompt(ctx.bot, ctx.project, ctx.requester)
+    budget = params.context_tokens - REPLY_RESERVE_TOKENS - len(system) // 4
+    messages = [{"role": "system", "content": system}] + _history(
+        session, ctx.bot, ctx.chat.id, ctx.turn.trigger_message_id, budget)
+    tool_defs = tools.definitions(ctx.bot, ctx.project)
+    for _ in range(config.MAX_STEPS):
+        if cancel.is_set():
+            return "stopped"
+        reply_task = asyncio.ensure_future(llm.chat(ctx.bot.model, messages, tool_defs))
+        cancel_task = asyncio.ensure_future(cancel.wait())
+        done, _ = await asyncio.wait([reply_task, cancel_task], return_when=asyncio.FIRST_COMPLETED)
+        if reply_task not in done:
+            reply_task.cancel()
+            return "stopped"
+        cancel_task.cancel()
+        reply = reply_task.result()
+        calls = reply.get("tool_calls") or []
+        if not calls:
+            add_message(session, ctx.project.id, chat_id=ctx.chat.id, author_bot_id=ctx.bot.id, turn_id=ctx.turn.id,
+                        kind="text", content=reply.get("content") or "")
+            return "done"
+        messages.append({"role": "assistant", "content": reply.get("content"), "tool_calls": calls})
+        for call in calls:
+            name = call["function"]["name"]
+            try:
+                args = json.loads(call["function"].get("arguments") or "{}")
+            except json.JSONDecodeError:
+                args = {}
+            if tools.needs_approval(session, ctx.bot, ctx.chat.id, name, args):
+                decision = await _ask_approval(session, ctx, name, args, cancel)
+                if decision == "cancelled":
+                    return "stopped"
+                if decision == "deny":
+                    result = f"Geweigerd door {ctx.requester.name or ctx.requester.email}; voer dit niet uit."
+                else:
+                    result = await tools.execute(ctx, name, args)
+            else:
+                result = await tools.execute(ctx, name, args)
+            if cancel.is_set():
+                return "stopped"
+            add_message(session, ctx.project.id, chat_id=ctx.chat.id, author_bot_id=ctx.bot.id, turn_id=ctx.turn.id,
+                        kind="step", content=f"{name}: {_summary(args)}",
+                        meta={"tool": name, "args": args, "output": result})
+            messages.append({"role": "tool", "tool_call_id": call["id"], "content": result})
+    add_message(session, ctx.project.id, chat_id=ctx.chat.id, author_bot_id=ctx.bot.id, turn_id=ctx.turn.id,
+                kind="text", content=f"Gestopt na {config.MAX_STEPS} stappen zonder eindantwoord.")
+    return "done"
+
+
+def _summary(args: dict) -> str:
+    first = next(iter(args.values()), "") if args else ""
+    text = first if isinstance(first, str) else json.dumps(first)
+    return text if len(text) <= 120 else text[:117] + "..."
+
+
+def abandon_unfinished_turns() -> None:
+    """At startup: turns that were queued or running when the app stopped can never finish."""
+    with Session(db.get_engine()) as session:
+        for t in session.exec(select(db.Turn).where(db.Turn.status.in_(["queued", "running"]))).all():
+            t.status, t.finished_at = "error", db.now()
+            session.add(t)
+        session.commit()

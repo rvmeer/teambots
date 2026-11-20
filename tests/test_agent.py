@@ -1,0 +1,161 @@
+import shutil
+
+import pytest
+
+from app import agent
+from tests.helpers import agent_env, bot_texts, make_bot, messages, setup_project, tool, wait_for  # noqa: F401
+
+needs_tmux = pytest.mark.skipif(shutil.which("tmux") is None, reason="tmux missing")
+
+
+def _post(c, chat, text):
+    r = c.post(f"/api/chats/{chat}/messages", json={"content": text})
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
+def _approval(c, chat):
+    return wait_for(lambda: next((m for m in messages(c, chat) if m["kind"] == "approval"
+                                  and m["meta"]["status"] == "pending"), None))
+
+
+def test_bot_only_replies_on_mention(login, agent_env):
+    (a,), pid, chat = setup_project(login, "a@ict.nl")
+    make_bot(a, pid)
+    _post(a, chat, "gewoon praten")
+    _post(a, chat, "@dev hoi")
+    reply = wait_for(lambda: bot_texts(a, chat))
+    assert reply[0].startswith("ECHO[gpt-4o]:") and "hoi" in reply[0]
+    assert len(bot_texts(a, chat)) == 1
+
+
+def test_bot_message_does_not_trigger_bots(login, agent_env):
+    (a,), pid, chat = setup_project(login, "a@ict.nl")
+    make_bot(a, pid, "Dev")
+    _post(a, chat, "@dev hoi")  # the mock echoes this, so the bot's own reply names @dev again
+    reply = wait_for(lambda: bot_texts(a, chat))
+    assert "@dev" in reply[0]
+    import time
+    time.sleep(0.5)
+    assert len(bot_texts(a, chat)) == 1
+    assert len(a.get(f"/api/chats/{chat}/turns").json()) == 1
+
+
+def test_mentions_unknown_deleted_and_multiple(login, agent_env):
+    (a,), pid, chat = setup_project(login, "a@ict.nl")
+    make_bot(a, pid, "Dev")
+    make_bot(a, pid, "Ops")
+    gone = make_bot(a, pid, "Oud")
+    a.delete(f"/api/bots/{gone['id']}")
+    _post(a, chat, "@dev en @ops en @oud en @niemand, mail@dev.nl")
+    wait_for(lambda: len(bot_texts(a, chat)) == 2)
+    authors = sorted(m["author"]["name"] for m in messages(a, chat) if m["author"]["type"] == "bot")
+    assert authors == ["Dev", "Ops"]
+
+
+def test_parse_mentions_ignores_emails():
+    class B:
+        def __init__(self, h): self.handle, self.deleted_at = h, None
+    bots = [B("dev"), B("ops")]
+    assert [b.handle for b in agent.parse_mentions("@dev @dev @Ops, a@dev.nl @devx", bots)] == ["dev", "ops"]
+
+
+@needs_tmux
+def test_run_command_needs_approval_from_requester_only(login, agent_env):
+    (a, b), pid, chat = setup_project(login, "a@ict.nl", "b@ict.nl")
+    make_bot(a, pid)
+    _post(a, chat, "@dev " + tool("run_command", command="echo hallo"))
+    card = _approval(a, chat)
+    assert card["meta"]["tool"] == "run_command" and card["meta"]["args"]["command"] == "echo hallo"
+    assert b.post(f"/api/approvals/{card['meta']['approval_id']}", json={"decision": "allow_once"}).status_code == 403
+    assert a.post(f"/api/approvals/{card['meta']['approval_id']}", json={"decision": "allow_once"}).status_code == 200
+    reply = wait_for(lambda: bot_texts(a, chat))
+    assert reply[0].startswith("RESULT:") and "hallo" in reply[0]
+    steps = [m for m in messages(b, chat) if m["kind"] == "step"]
+    assert steps and "hallo" in steps[0]["meta"]["output"]
+
+
+@needs_tmux
+def test_allow_always_scoped_to_bot_and_chat(login, agent_env):
+    (a,), pid, chat = setup_project(login, "a@ict.nl")
+    other_chat = a.post(f"/api/projects/{pid}/chats", json={"name": "twee"}).json()["id"]
+    make_bot(a, pid)
+    _post(a, chat, "@dev " + tool("run_command", command="echo een"))
+    card = _approval(a, chat)
+    a.post(f"/api/approvals/{card['meta']['approval_id']}", json={"decision": "allow_always"})
+    wait_for(lambda: bot_texts(a, chat))
+    _post(a, chat, "@dev " + tool("run_command", command="echo twee"))
+    wait_for(lambda: len(bot_texts(a, chat)) == 2)
+    assert len([m for m in messages(a, chat) if m["kind"] == "approval"]) == 1
+    _post(a, other_chat, "@dev " + tool("run_command", command="echo drie"))
+    assert _approval(a, other_chat)
+
+
+@needs_tmux
+def test_deny_returns_refusal_to_model(login, agent_env):
+    (a,), pid, chat = setup_project(login, "a@ict.nl")
+    make_bot(a, pid)
+    _post(a, chat, "@dev " + tool("run_command", command="echo nee"))
+    card = _approval(a, chat)
+    a.post(f"/api/approvals/{card['meta']['approval_id']}", json={"decision": "deny"})
+    reply = wait_for(lambda: bot_texts(a, chat))
+    assert "Geweigerd" in reply[0]
+
+
+@needs_tmux
+def test_auto_approve_skips_card(login, agent_env):
+    (a,), pid, chat = setup_project(login, "a@ict.nl")
+    make_bot(a, pid, auto_approve=True)
+    _post(a, chat, "@dev " + tool("run_command", command="echo auto"))
+    reply = wait_for(lambda: bot_texts(a, chat))
+    assert "auto" in reply[0]
+    assert not [m for m in messages(a, chat) if m["kind"] == "approval"]
+
+
+def test_read_file_needs_no_approval(login, agent_env):
+    (a,), pid, chat = setup_project(login, "a@ict.nl")
+    make_bot(a, pid)
+    _post(a, chat, "@dev " + tool("list_files", path="."))
+    assert wait_for(lambda: bot_texts(a, chat))[0].startswith("RESULT:")
+
+
+def test_same_bot_two_chats_is_queued(login, agent_env):
+    (a,), pid, chat = setup_project(login, "a@ict.nl")
+    chat2 = a.post(f"/api/projects/{pid}/chats", json={"name": "twee"}).json()["id"]
+    make_bot(a, pid)
+    _post(a, chat, "@dev SLOW 1.5 eerste")
+    wait_for(lambda: [t for t in a.get(f"/api/chats/{chat}/turns").json() if t["status"] == "running"])
+    _post(a, chat2, "@dev tweede")
+    turns2 = a.get(f"/api/chats/{chat2}/turns").json()
+    assert [t["status"] for t in turns2] == ["queued"]
+    r1 = wait_for(lambda: bot_texts(a, chat), timeout=15)
+    r2 = wait_for(lambda: bot_texts(a, chat2), timeout=15)
+    assert "eerste" in r1[0] and "tweede" not in r1[0]
+    assert "tweede" in r2[0] and "eerste" not in r2[0]
+    assert [t["status"] for t in a.get(f"/api/chats/{chat2}/turns").json()] == ["done"]
+
+
+def test_stop_turn(login, agent_env):
+    (a, b), pid, chat = setup_project(login, "a@ict.nl", "b@ict.nl")
+    make_bot(a, pid)
+    _post(a, chat, "@dev SLOW 3 lang")
+    turn = wait_for(lambda: [t for t in a.get(f"/api/chats/{chat}/turns").json() if t["status"] == "running"])[0]
+    assert b.post(f"/api/turns/{turn['id']}/stop").status_code == 200
+    wait_for(lambda: a.get(f"/api/chats/{chat}/turns").json()[0]["status"] == "stopped")
+    import time
+    time.sleep(3.5)
+    assert bot_texts(a, chat) == []
+
+
+def test_history_and_agents_md_in_prompt(login, agent_env):
+    from tests import mock_llm
+    (a, b), pid, chat = setup_project(login, "a@ict.nl", "b@ict.nl")
+    a.patch(f"/api/projects/{pid}", json={"agents_md": "PROJECTREGEL-42"})
+    make_bot(a, pid, instructions="BOTREGEL-7")
+    _post(b, chat, "eerdere opmerking van b")
+    _post(a, chat, "@dev wat zei b?")
+    wait_for(lambda: bot_texts(a, chat))
+    body = mock_llm.SEEN["requests"][-1]
+    system = body["messages"][0]["content"]
+    assert "PROJECTREGEL-42" in system and "BOTREGEL-7" in system
+    assert any("eerdere opmerking van b" in (m.get("content") or "") for m in body["messages"][1:])
