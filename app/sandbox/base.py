@@ -1,0 +1,153 @@
+"""The project computer. Every backend runs commands inside a project's workspace; the session and
+file logic here is shared, so a backend only has to run one argv (`_exec`).
+
+Each bot has one lasting shell in the project's computer: tmux session `bot<id>`. A command is
+sourced in that shell, so the working directory and exported variables stay between commands.
+"""
+import json
+import secrets
+import shlex
+from dataclasses import dataclass
+from typing import Protocol
+
+OUTPUT_LIMIT = 16_000
+POLL_SECONDS = 0.2
+
+
+@dataclass
+class ExecResult:
+    output: str
+    exit_code: int
+    timed_out: bool = False
+
+
+@dataclass
+class FileEntry:
+    path: str
+    size: int
+    is_dir: bool
+
+
+class Sandbox(Protocol):
+    async def ensure(self, project_id: int) -> None: ...
+    async def stop(self, project_id: int) -> None: ...
+    async def exec_in_session(self, project_id: int, bot_id: int, command: str, env: dict[str, str],
+                              timeout: float) -> ExecResult: ...
+    async def run(self, project_id: int, argv: list[str], stdin: bytes | None, env: dict[str, str],
+                  timeout: float) -> ExecResult: ...
+    async def read_file(self, project_id: int, path: str) -> bytes: ...
+    async def write_file(self, project_id: int, path: str, data: bytes) -> None: ...
+    async def list_files(self, project_id: int, path: str) -> list[FileEntry]: ...
+    async def delete_file(self, project_id: int, path: str) -> None: ...
+
+
+def clean_path(path: str) -> str:
+    """A path relative to the workspace; refuses absolute paths and `..`."""
+    path = (path or ".").strip()
+    if path.startswith("/") or "\\" in path or "\0" in path:
+        raise ValueError(f"pad moet relatief zijn aan /workspace: {path}")
+    parts = [p for p in path.split("/") if p not in ("", ".")]
+    if any(p == ".." for p in parts):
+        raise ValueError(f"pad mag niet buiten /workspace gaan: {path}")
+    return "/".join(parts) or "."
+
+
+# Runs inside the project computer: resolves a path (following symlinks) and refuses anything
+# outside the workspace. argv: op, workspace, path. Data for "write" comes on stdin.
+_FILE_OP = r'''
+import json, os, shutil, sys
+op, ws, rel = sys.argv[1], os.path.realpath(sys.argv[2]), sys.argv[3]
+target = os.path.realpath(os.path.join(ws, rel))
+if target != ws and not target.startswith(ws + os.sep):
+    print("OUTSIDE"); sys.exit(3)
+if op == "read":
+    sys.stdout.buffer.write(open(target, "rb").read())
+elif op == "write":
+    os.makedirs(os.path.dirname(target), exist_ok=True)
+    open(target, "wb").write(sys.stdin.buffer.read())
+elif op == "list":
+    out = []
+    if os.path.isdir(target):
+        for name in sorted(os.listdir(target)):
+            full = os.path.join(target, name)
+            out.append([os.path.relpath(full, ws), os.path.getsize(full) if os.path.isfile(full) else 0,
+                        os.path.isdir(full)])
+    print(json.dumps(out))
+elif op == "delete":
+    shutil.rmtree(target) if os.path.isdir(target) and not os.path.islink(target) else os.remove(target)
+'''
+
+
+class SandboxBase:
+    """Shared session and file logic. Subclasses implement `_exec`, `workspace`, `ensure`, `stop`."""
+
+    def workspace(self, project_id: int) -> str:
+        raise NotImplementedError
+
+    async def _exec(self, project_id: int, argv: list[str], stdin: bytes | None, env: dict[str, str],
+                    timeout: float) -> ExecResult:
+        raise NotImplementedError
+
+    def _tmux(self, project_id: int) -> str:
+        return f"tmux -L tb-p{project_id}"
+
+    async def _sh(self, project_id: int, script: str, stdin: bytes | None = None, timeout: float = 30) -> ExecResult:
+        return await self._exec(project_id, ["bash", "-c", script], stdin, {}, timeout)
+
+    async def run(self, project_id, argv, stdin, env, timeout) -> ExecResult:
+        await self.ensure(project_id)
+        return await self._exec(project_id, argv, stdin, env, timeout)
+
+    async def exec_in_session(self, project_id, bot_id, command, env, timeout) -> ExecResult:
+        await self.ensure(project_id)
+        tmux, ws, session = self._tmux(project_id), self.workspace(project_id), f"bot{bot_id}"
+        run_dir = f"/tmp/tb-p{project_id}/{session}"
+        run = f"{run_dir}/{secrets.token_hex(6)}"
+        exports = "".join(f"export {k}={shlex.quote(v)}\n" for k, v in env.items())
+        # The command file arrives on stdin, so no quoting of the command itself is needed.
+        start = (
+            f"mkdir -p {run_dir} && cat > {run}.sh && "
+            f"({tmux} has-session -t {session} 2>/dev/null || "
+            f"{tmux} new-session -d -s {session} -x 200 -y 50 -c {shlex.quote(ws)} 'bash --noprofile --norc') && "
+            # An `exit` in the command ends the shell; the EXIT trap still records its code.
+            f"{tmux} send-keys -t {session} "
+            + shlex.quote(f"trap 'echo $? > {run}.rc' EXIT; . {run}.sh > {run}.out 2>&1 < /dev/null; "
+                          f"echo $? > {run}.rc; trap - EXIT")
+            + " Enter"
+        )
+        started = await self._sh(project_id, start, (exports + command + "\n").encode())
+        if started.exit_code != 0:
+            return ExecResult(f"kon de terminal niet starten: {started.output}", started.exit_code)
+        polls = max(1, int(timeout / POLL_SECONDS))
+        wait = (f"for i in $(seq {polls}); do [ -s {run}.rc ] && break; sleep {POLL_SECONDS}; done; "
+                f"if [ -s {run}.rc ]; then echo \"RC=$(cat {run}.rc)\"; else {tmux} send-keys -t {session} C-c; "
+                f"sleep 0.3; echo RC=timeout; fi; tail -c {OUTPUT_LIMIT} {run}.out 2>/dev/null; rm -f {run}.*")
+        done = await self._sh(project_id, wait, None, timeout + 15)
+        head, _, output = done.output.partition("\n")
+        code = head.removeprefix("RC=")
+        if code == "timeout":
+            return ExecResult(output, -1, True)
+        return ExecResult(output, int(code) if code.lstrip("-").isdigit() else -1)
+
+    async def _file_op(self, project_id: int, op: str, path: str, data: bytes | None = None) -> ExecResult:
+        await self.ensure(project_id)
+        r = await self._exec(project_id, ["python3", "-c", _FILE_OP, op, self.workspace(project_id),
+                                          clean_path(path)], data, {}, 60)
+        if r.exit_code == 3 and r.output.startswith("OUTSIDE"):
+            raise ValueError(f"pad mag niet buiten /workspace gaan: {path}")
+        if r.exit_code != 0:
+            raise FileNotFoundError(r.output.strip().splitlines()[-1] if r.output.strip() else path)
+        return r
+
+    async def read_file(self, project_id, path) -> bytes:
+        return (await self._file_op(project_id, "read", path)).output.encode("utf-8", "surrogateescape")
+
+    async def write_file(self, project_id, path, data) -> None:
+        await self._file_op(project_id, "write", path, data)
+
+    async def list_files(self, project_id, path) -> list[FileEntry]:
+        rows = json.loads((await self._file_op(project_id, "list", path)).output)
+        return [FileEntry(p, s, d) for p, s, d in rows]
+
+    async def delete_file(self, project_id, path) -> None:
+        await self._file_op(project_id, "delete", path)
