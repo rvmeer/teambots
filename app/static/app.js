@@ -1,0 +1,647 @@
+/* TeamBots web UI: projects with shared chats, bots addressed with @handle, approvals, files,
+   project settings with the DevOps link, and admin. No build step. */
+'use strict';
+
+const S = {
+  me: null, config: {}, projects: [], project: null, bots: [], chatId: null, messages: [], turns: [],
+  view: 'empty', models: null, es: null,
+};
+
+// ---------------------------------------------------------------- helpers
+const $ = (sel, el = document) => el.querySelector(sel);
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const h = (html) => { const t = document.createElement('template'); t.innerHTML = html.trim(); return t.content.firstElementChild; };
+const initials = (name) => esc((name || '?').trim().slice(0, 1));
+const timeOf = (iso) => { try { return new Date(iso.endsWith('Z') || iso.includes('+') ? iso : iso + 'Z').toLocaleTimeString('nl-NL', { hour: '2-digit', minute: '2-digit' }); } catch (e) { return ''; } };
+
+async function api(path, opts = {}) {
+  const init = { method: opts.method || 'GET', headers: {}, credentials: 'same-origin' };
+  if (opts.body instanceof FormData) init.body = opts.body;
+  else if (opts.body !== undefined) { init.body = JSON.stringify(opts.body); init.headers['Content-Type'] = 'application/json'; }
+  const r = await fetch(path, init);
+  if (r.status === 401 && !opts.allow401) { S.me = null; render(); throw new Error('Niet ingelogd'); }
+  let data = null;
+  try { data = await r.json(); } catch (e) { data = null; }
+  if (!r.ok) {
+    const msg = data && data.detail ? (typeof data.detail === 'string' ? data.detail : JSON.stringify(data.detail)) : `HTTP ${r.status}`;
+    const err = new Error(msg); err.status = r.status; throw err;
+  }
+  return data;
+}
+
+function toast(text, bad = false) {
+  const el = h(`<div class="toast ${bad ? 'bad' : ''}">${esc(text)}</div>`);
+  $('#toasts').append(el);
+  setTimeout(() => el.remove(), bad ? 6000 : 3000);
+}
+
+const guard = (fn) => async (...args) => { try { await fn(...args); } catch (e) { if (e.message !== 'Niet ingelogd') toast(e.message, true); } };
+
+function dialog(title, bodyHtml, { ok = 'Opslaan', onOk, danger = false } = {}) {
+  const d = h(`<dialog class="dlg"><form method="dialog" class="pad"><h2>${esc(title)}</h2>${bodyHtml}
+    <div class="dfoot"><button type="button" class="btn" data-x>Annuleren</button>
+    ${onOk ? `<button class="btn primary ${danger ? 'danger' : ''}" data-ok>${esc(ok)}</button>` : ''}</div></form></dialog>`);
+  document.body.append(d);
+  d.querySelector('[data-x]').onclick = () => d.close();
+  d.addEventListener('close', () => d.remove());
+  d.querySelector('form').onsubmit = async (ev) => {
+    ev.preventDefault();
+    try { if (onOk) await onOk(d); d.close(); } catch (e) { toast(e.message, true); }
+  };
+  d.showModal();
+  return d;
+}
+
+function popMenu(anchor, items) {
+  document.querySelectorAll('.pop').forEach((p) => p.remove());
+  const r = anchor.getBoundingClientRect();
+  const el = h(`<div class="pop"></div>`);
+  for (const [label, fn] of items) {
+    const b = h(`<button class="popitem"><span>${esc(label)}</span></button>`);
+    b.onclick = () => { el.remove(); fn(); };
+    el.append(b);
+  }
+  document.body.append(el);
+  el.style.left = `${Math.max(8, Math.min(r.left, innerWidth - el.offsetWidth - 8))}px`;
+  el.style.top = `${r.top - el.offsetHeight - 6 > 0 ? r.top - el.offsetHeight - 6 : r.bottom + 6}px`;
+  setTimeout(() => document.addEventListener('click', () => el.remove(), { once: true }), 0);
+}
+
+function setTheme(t) {
+  if (t) document.documentElement.dataset.theme = t; else delete document.documentElement.dataset.theme;
+  try { t ? localStorage.setItem('tb_theme', t) : localStorage.removeItem('tb_theme'); } catch (e) {}
+}
+
+// Minimal markdown: fenced code, inline code, bold, links, @mentions, paragraphs.
+function md(text) {
+  const parts = String(text || '').split(/```(\w*)\n?([\s\S]*?)```/g);
+  let out = '';
+  for (let i = 0; i < parts.length; i++) {
+    if (i % 3 === 1) continue;
+    if (i % 3 === 2) { out += `<pre><code>${esc(parts[i])}</code></pre>`; continue; }
+    const paras = parts[i].split(/\n{2,}/).filter((p) => p.trim());
+    for (const p of paras) out += `<p>${inline(p)}</p>`;
+  }
+  return out;
+}
+function inline(s) {
+  return esc(s)
+    .replace(/`([^`]+)`/g, '<code>$1</code>')
+    .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
+    .replace(/\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)/g, '<a href="$2" target="_blank" rel="noopener">$1</a>')
+    .replace(/(^|[\s(])(@[a-z0-9][a-z0-9-]*)/gi, '$1<span class="mention">$2</span>');
+}
+
+// ---------------------------------------------------------------- data
+async function loadProjects() { S.projects = await api('/api/projects'); }
+
+async function openProject(id, chatId = null) {
+  S.project = await api(`/api/projects/${id}`);
+  S.bots = await api(`/api/projects/${id}/bots`);
+  try { localStorage.setItem('tb_project', id); } catch (e) {}
+  connectEvents(id);
+  if (chatId || S.view === 'chat' || S.view === 'empty' || !S.chatId) {
+    await openChat(chatId || (S.project.chats[0] && S.project.chats[0].id));
+  } else render();
+}
+
+async function refreshProject() {
+  if (!S.project) return;
+  S.project = await api(`/api/projects/${S.project.id}`);
+  S.bots = await api(`/api/projects/${S.project.id}/bots`);
+  render();
+}
+
+async function openChat(chatId) {
+  if (!chatId) { S.view = 'empty'; render(); return; }
+  S.chatId = chatId; S.view = 'chat';
+  [S.messages, S.turns] = await Promise.all([api(`/api/chats/${chatId}/messages?limit=200`), api(`/api/chats/${chatId}/turns`)]);
+  render();
+  scrollDown();
+}
+
+function connectEvents(projectId) {
+  if (S.es) S.es.close();
+  S.es = new EventSource(`/api/projects/${projectId}/events`);
+  S.es.onmessage = (ev) => {
+    let e; try { e = JSON.parse(ev.data); } catch (x) { return; }
+    onEvent(e);
+  };
+}
+
+function onEvent(e) {
+  if (e.type === 'message' && e.chat_id === S.chatId) {
+    if (!S.messages.some((m) => m.id === e.message.id)) {
+      const near = nearBottom();
+      S.messages.push(e.message);
+      if (S.view === 'chat') { renderMessages(); if (near) scrollDown(); }
+    }
+  } else if (e.type === 'message_update' && e.chat_id === S.chatId) {
+    S.messages = S.messages.map((m) => (m.id === e.message.id ? e.message : m));
+    if (S.view === 'chat') renderMessages();
+  } else if (e.type === 'turn' && e.chat_id === S.chatId) {
+    const i = S.turns.findIndex((t) => t.id === e.turn.id);
+    if (i >= 0) S.turns[i] = e.turn; else S.turns.unshift(e.turn);
+    if (S.view === 'chat') renderRunning();
+  } else if (['bots', 'chats', 'project', 'members'].includes(e.type)) {
+    guard(refreshProject)();
+  } else if (e.type === 'files' && S.view === 'files') {
+    guard(showFiles)();
+  }
+}
+
+// ---------------------------------------------------------------- render: shell
+function render() {
+  const root = $('#root');
+  if (!S.me) { root.replaceChildren(renderAuth()); return; }
+  if (!$('#app')) {
+    root.replaceChildren(h(`<div id="app">
+      <aside id="side"></aside>
+      <main id="main"><div id="top"></div><div id="view"><div id="col"></div></div><div id="dock"></div></main>
+    </div>`));
+  }
+  renderSide(); renderTop(); renderView();
+}
+
+function renderAuth() {
+  const invite = new URLSearchParams(location.search).get('invite');
+  const next = invite ? `/?invite=${encodeURIComponent(invite)}` : '/';
+  const el = h(`<div id="auth"><div class="authbox">
+    <img class="logo" src="/static/icon.svg" alt="">
+    <h1>TeamBots</h1>
+    <p>${invite ? 'Je bent uitgenodigd voor een project. Log in om mee te doen.' : 'Werk samen met AI-bots in gedeelde projecten.'}</p>
+    <a class="btn primary" href="/auth/login?next=${encodeURIComponent(next)}">Inloggen met Microsoft</a>
+    ${S.config.dev_login ? `<div class="authsep">ontwikkeling</div>
+      <form id="devlogin"><label class="field"><span>E-mail</span><input name="email" type="email" required></label>
+      <button class="btn">Inloggen zonder wachtwoord</button></form>` : ''}
+  </div></div>`);
+  const f = el.querySelector('#devlogin');
+  if (f) f.onsubmit = guard(async (ev) => {
+    ev.preventDefault();
+    await api('/auth/dev-login', { method: 'POST', body: { email: f.email.value, name: f.email.value.split('@')[0] } });
+    await start();
+  });
+  return el;
+}
+
+function renderSide() {
+  const side = $('#side');
+  const p = S.project;
+  side.innerHTML = `
+    <div class="brand"><img class="logo" src="/static/icon.svg" alt=""><strong>TeamBots</strong>
+      <button class="ib" id="newProject" title="Nieuw project">+</button></div>
+    <div class="scroll" id="sideScroll"></div>
+    <button class="me" id="meBtn"><span class="av">${initials(S.me.name || S.me.email)}</span>
+      <span class="grow">${esc(S.me.name || S.me.email)}</span></button>`;
+  const sc = $('#sideScroll');
+  if (!S.projects.length) sc.append(h(`<div class="emptyhint">Nog geen projecten. Maak er een met +, of open een uitnodigingslink.</div>`));
+  for (const pr of S.projects) {
+    const on = p && p.id === pr.id;
+    const b = h(`<button class="project ${on ? 'on' : ''}"><span class="pname"><b>${esc(pr.name)}</b>
+      <small>${pr.role === 'owner' ? 'eigenaar' : 'lid'}${pr.scm ? ' · DevOps' : ''}</small></span></button>`);
+    b.onclick = guard(() => { closeSide(); return openProject(pr.id); });
+    sc.append(b);
+    if (!on) continue;
+    sc.append(h(`<div class="sec">Chats <button class="ib" id="newChat" title="Nieuwe chat">+</button></div>`));
+    for (const c of p.chats) {
+      const it = h(`<div class="item ${S.view === 'chat' && S.chatId === c.id ? 'on' : ''}"><span class="lead">#</span><span class="grow">${esc(c.name)}</span></div>`);
+      it.onclick = guard(() => { closeSide(); return openChat(c.id); });
+      sc.append(it);
+    }
+    sc.append(h(`<div class="sec">Bots <button class="ib" id="newBot" title="Nieuwe bot">+</button></div>`));
+    if (!S.bots.length) sc.append(h(`<div class="emptyhint">Nog geen bots.</div>`));
+    for (const bot of S.bots) {
+      const it = h(`<div class="item"><span class="av bot" style="width:20px;height:20px;font-size:10px">${initials(bot.name)}</span>
+        <span class="grow">${esc(bot.name)} <span class="muted">@${esc(bot.handle)}</span></span></div>`);
+      it.onclick = () => botDialog(bot);
+      sc.append(it);
+    }
+    sc.append(h(`<div class="sec">Project</div>`));
+    const files = h(`<div class="item ${S.view === 'files' ? 'on' : ''}"><span class="lead">▤</span><span class="grow">Bestanden</span></div>`);
+    files.onclick = guard(() => { closeSide(); return showFiles(); });
+    const settings = h(`<div class="item ${S.view === 'settings' ? 'on' : ''}"><span class="lead">⚙</span><span class="grow">Instellingen</span></div>`);
+    settings.onclick = () => { closeSide(); S.view = 'settings'; render(); };
+    sc.append(files, settings);
+  }
+  if (S.me.is_admin) {
+    const adm = h(`<div class="item ${S.view === 'admin' ? 'on' : ''}" style="margin-top:14px"><span class="lead">★</span><span class="grow">Beheer</span></div>`);
+    adm.onclick = guard(() => { closeSide(); return showAdmin(); });
+    sc.append(adm);
+  }
+  $('#newProject').onclick = newProjectDialog;
+  const nc = $('#newChat'); if (nc) nc.onclick = newChatDialog;
+  const nb = $('#newBot'); if (nb) nb.onclick = () => botDialog(null);
+  $('#meBtn').onclick = (ev) => {
+    ev.stopPropagation();
+    const cur = document.documentElement.dataset.theme || (matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark');
+    popMenu($('#meBtn'), [
+      [cur === 'light' ? 'Donker thema' : 'Licht thema', () => setTheme(cur === 'light' ? 'dark' : 'light')],
+      ['Thema van systeem', () => setTheme(null)],
+      ['Uitloggen', guard(async () => { await api('/auth/logout', { method: 'POST' }); location.href = '/'; })],
+    ]);
+  };
+}
+
+function closeSide() { const a = $('#app'); if (a) a.classList.remove('sideopen'); }
+
+function renderTop() {
+  const top = $('#top');
+  const chat = S.project && S.project.chats.find((c) => c.id === S.chatId);
+  const titles = { chat: chat ? `# ${chat.name}` : '', files: 'Bestanden', settings: 'Instellingen', admin: 'Beheer', empty: '' };
+  top.innerHTML = `<button class="ib" id="menuBtn" title="Menu">☰</button>
+    <span class="title">${esc(titles[S.view] || '')}</span>
+    <span class="sub grow">${S.project && S.view !== 'admin' ? esc(S.project.name) : ''}</span>
+    ${S.view === 'chat' && chat ? '<button class="btn sm" id="renameChat">Hernoemen</button>' : ''}`;
+  $('#menuBtn').onclick = () => $('#app').classList.toggle('sideopen');
+  const rn = $('#renameChat');
+  if (rn) rn.onclick = () => dialog('Chat hernoemen', `<label class="field"><span>Naam</span><input name="name" required value="${esc(chat.name)}"></label>`, {
+    onOk: async (d) => { await api(`/api/chats/${chat.id}`, { method: 'PATCH', body: { name: d.querySelector('[name=name]').value } }); await refreshProject(); },
+  });
+}
+
+function renderView() {
+  const col = $('#col'); const dock = $('#dock');
+  dock.replaceChildren();
+  if (S.view === 'chat') { renderMessages(); renderComposer(); return; }
+  if (S.view === 'files') return; // filled by showFiles
+  if (S.view === 'admin') return; // filled by showAdmin
+  if (S.view === 'settings') { renderSettings(); return; }
+  col.innerHTML = `<div class="empty"><img class="logo" src="/static/icon.svg" alt="" style="width:52px;height:52px">
+    <h1>${S.projects.length ? 'Kies een project' : 'Welkom bij TeamBots'}</h1>
+    <p>${S.projects.length ? 'Open links een project en een chat.' : 'Maak een eigen project, of vraag een eigenaar om een uitnodigingslink.'}</p>
+    <p><button class="btn primary" id="emptyNew">Nieuw project</button></p></div>`;
+  $('#emptyNew').onclick = newProjectDialog;
+}
+
+// ---------------------------------------------------------------- chat
+function nearBottom() { const v = $('#view'); return v && v.scrollHeight - v.scrollTop - v.clientHeight < 120; }
+function scrollDown() { const v = $('#view'); if (v) v.scrollTop = v.scrollHeight; }
+
+function renderMessages() {
+  const col = $('#col');
+  col.replaceChildren();
+  if (!S.messages.length) {
+    col.append(h(`<div class="empty"><p>Nog geen berichten. Spreek een bot aan met <span class="mention">@naam</span>.</p></div>`));
+  }
+  // Steps and approvals of a turn are folded into one line under the bot's name.
+  let work = null; let workTurn = null;
+  for (const m of S.messages) {
+    if (m.kind === 'step' || m.kind === 'approval' || m.kind === 'relogin') {
+      if (workTurn !== m.turn_id || !work) {
+        const wrap = h(`<div class="msg bot"><div class="who"><span class="av bot">${initials(m.author.name)}</span>${esc(m.author.name)}<time>${timeOf(m.created_at)}</time></div><div class="body"></div></div>`);
+        work = h(`<details class="work"><summary><span class="tn">Stappen</span><span class="muted" data-n></span></summary><div class="steps"></div></details>`);
+        wrap.querySelector('.body').append(work);
+        col.append(wrap);
+        workTurn = m.turn_id;
+        work._n = 0;
+      }
+      if (m.kind === 'step') {
+        work._n++;
+        work.querySelector('[data-n]').textContent = `${work._n} ${work._n === 1 ? 'stap' : 'stappen'}`;
+        work.querySelector('.steps').append(renderStep(m));
+      } else {
+        // Approval and re-login cards always show, outside the folded steps.
+        work.parentElement.append(m.kind === 'approval' ? renderApproval(m) : renderRelogin(m));
+      }
+      continue;
+    }
+    work = null; workTurn = null;
+    col.append(renderMessage(m));
+  }
+  renderRunning();
+}
+
+function renderStep(m) {
+  const out = (m.meta && m.meta.output) || '';
+  const el = h(`<details class="step"><summary><span class="tn">${esc(m.meta.tool)}</span><span class="targ">${esc(m.content.split(': ').slice(1).join(': '))}</span></summary>
+    <div class="in"><div class="lbl">Invoer</div><pre></pre><div class="lbl">Uitvoer</div><pre></pre></div></details>`);
+  const [inp, outp] = el.querySelectorAll('pre');
+  inp.textContent = JSON.stringify(m.meta.args, null, 2);
+  outp.textContent = out;
+  return el;
+}
+
+function renderApproval(m) {
+  const meta = m.meta || {};
+  const pending = meta.status === 'pending';
+  const mine = meta.requested_by === S.me.id;
+  const labels = { allow_once: 'Eenmalig toegestaan', allow_always: 'Altijd toegestaan in deze chat', deny: 'Geweigerd' };
+  const el = h(`<div class="askbox ${pending ? '' : 'done'}"><span class="t">${esc(m.content)}${pending && !mine ? ' <span class="muted">(wacht op wie de bot aansprak)</span>' : ''}${!pending ? ` · <b>${esc(labels[meta.status] || meta.status)}</b>` : ''}</span>
+    ${pending ? `<button class="btn sm" data-d="allow_once" ${mine ? '' : 'disabled'}>Eenmalig toestaan</button>
+    <button class="btn sm" data-d="allow_always" ${mine ? '' : 'disabled'}>Altijd toestaan</button>
+    <button class="btn sm danger" data-d="deny" ${mine ? '' : 'disabled'}>Weigeren</button>` : ''}<pre></pre></div>`);
+  el.querySelector('pre').textContent = meta.tool === 'run_command' ? meta.args.command : JSON.stringify(meta.args, null, 2);
+  el.querySelectorAll('[data-d]').forEach((b) => {
+    b.onclick = guard(async () => { await api(`/api/approvals/${meta.approval_id}`, { method: 'POST', body: { decision: b.dataset.d } }); });
+  });
+  return el;
+}
+
+function renderRelogin(m) {
+  const mine = m.meta && m.meta.user_id === S.me.id;
+  const next = `/?project=${S.project.id}&chat=${S.chatId}`;
+  return h(`<div class="askbox"><span class="t">${esc(m.content)}</span>${mine ? `<a class="btn sm primary" href="/auth/login?next=${encodeURIComponent(next)}">Opnieuw inloggen voor DevOps</a>` : ''}</div>`);
+}
+
+function renderMessage(m) {
+  const isBot = m.author.type === 'bot';
+  const mine = !isBot && m.author.id === S.me.id;
+  const el = h(`<div class="msg ${isBot ? 'bot' : 'user'} ${mine ? 'mine' : ''} ${m.kind === 'error' ? 'error' : ''}">
+    <div class="who"><span class="av ${isBot ? 'bot' : ''}">${initials(m.author.name)}</span>${esc(m.author.name)}<time>${timeOf(m.created_at)}</time></div>
+    <div class="body"></div></div>`);
+  el.querySelector('.body').innerHTML = isBot ? md(m.content) : inline(m.content);
+  return el;
+}
+
+function renderRunning() {
+  const dock = $('#dock'); if (!dock) return;
+  let bar = $('#runbar');
+  if (!bar) { bar = h(`<div id="runbar"></div>`); dock.prepend(bar); }
+  const active = S.turns.filter((t) => t.status === 'running' || t.status === 'queued');
+  bar.replaceChildren();
+  for (const t of active) {
+    const bot = S.bots.find((b) => b.id === t.bot_id);
+    const row = h(`<div class="running">${t.status === 'running' ? '<span class="spin"></span>' : ''}
+      <span class="grow">${esc(bot ? bot.name : 'Bot')} ${t.status === 'running' ? 'is bezig' : 'wacht op zijn beurt'}</span>
+      <button class="cbtn stop">Stop</button></div>`);
+    row.querySelector('button').onclick = guard(() => api(`/api/turns/${t.id}/stop`, { method: 'POST' }));
+    bar.append(row);
+  }
+}
+
+function renderComposer() {
+  const dock = $('#dock');
+  const el = h(`<form class="composer"><textarea rows="1" placeholder="Bericht aan het team, of @bot ..."></textarea>
+    <div class="crow"><button type="button" class="cbtn" title="Bestand toevoegen">📎</button>
+    <span class="hint">Enter verstuurt, Shift+Enter nieuwe regel. Bots reageren alleen op @naam.</span>
+    <button class="send" title="Versturen" disabled>↑</button></div>
+    <input type="file" hidden multiple></form>`);
+  dock.append(el);
+  renderRunning();
+  const ta = el.querySelector('textarea'); const send = el.querySelector('.send'); const file = el.querySelector('input[type=file]');
+  let menu = null; let sel = 0; let matches = [];
+  const grow = () => { ta.style.height = 'auto'; ta.style.height = `${Math.min(ta.scrollHeight, 220)}px`; send.disabled = !ta.value.trim(); };
+  const closeMenu = () => { if (menu) menu.remove(); menu = null; };
+  const mentionAt = () => { const m = /(^|\s)@([a-z0-9-]*)$/i.exec(ta.value.slice(0, ta.selectionStart)); return m ? m[2].toLowerCase() : null; };
+  const showMenu = () => {
+    const q = mentionAt(); closeMenu();
+    if (q === null) return;
+    matches = S.bots.filter((b) => b.handle.startsWith(q) || b.name.toLowerCase().includes(q));
+    if (!matches.length) return;
+    sel = Math.min(sel, matches.length - 1);
+    menu = h(`<div class="mmenu"></div>`);
+    matches.forEach((b, i) => {
+      const r = h(`<button type="button" class="mrow ${i === sel ? 'sel' : ''}"><span class="av bot" style="width:22px;height:22px;font-size:10px">${initials(b.name)}</span><b>@${esc(b.handle)}</b><span class="md">${esc(b.name)} · ${esc(b.model)}</span></button>`);
+      r.onmousedown = (ev) => { ev.preventDefault(); pick(b); };
+      menu.append(r);
+    });
+    el.append(menu);
+  };
+  const pick = (b) => {
+    const pos = ta.selectionStart; const before = ta.value.slice(0, pos).replace(/@([a-z0-9-]*)$/i, `@${b.handle} `);
+    ta.value = before + ta.value.slice(pos); ta.selectionStart = ta.selectionEnd = before.length; closeMenu(); grow(); ta.focus();
+  };
+  ta.oninput = () => { grow(); sel = 0; showMenu(); };
+  ta.onkeydown = (ev) => {
+    if (menu && ['ArrowDown', 'ArrowUp'].includes(ev.key)) { ev.preventDefault(); sel = (sel + (ev.key === 'ArrowDown' ? 1 : -1) + matches.length) % matches.length; showMenu(); return; }
+    if (menu && (ev.key === 'Enter' || ev.key === 'Tab')) { ev.preventDefault(); pick(matches[sel]); return; }
+    if (menu && ev.key === 'Escape') { closeMenu(); return; }
+    if (ev.key === 'Enter' && !ev.shiftKey && !ev.isComposing) { ev.preventDefault(); el.requestSubmit(); }
+  };
+  ta.onblur = () => setTimeout(closeMenu, 100);
+  el.onsubmit = guard(async (ev) => {
+    ev.preventDefault();
+    const text = ta.value.trim(); if (!text) return;
+    send.disabled = true;
+    const m = await api(`/api/chats/${S.chatId}/messages`, { method: 'POST', body: { content: text } });
+    ta.value = ''; grow();
+    if (!S.messages.some((x) => x.id === m.id)) { S.messages.push(m); renderMessages(); }
+    scrollDown();
+    S.turns = await api(`/api/chats/${S.chatId}/turns`); renderRunning();
+  });
+  const upload = guard(async (files) => {
+    for (const f of files) {
+      const fd = new FormData(); fd.append('file', f);
+      const r = await api(`/api/projects/${S.project.id}/files`, { method: 'POST', body: fd });
+      ta.value += `${ta.value && !ta.value.endsWith(' ') ? ' ' : ''}/workspace/${r.path} `;
+      toast(`${r.name} geupload`);
+    }
+    grow(); ta.focus();
+  });
+  el.querySelector('.cbtn').onclick = () => file.click();
+  file.onchange = () => { upload([...file.files]); file.value = ''; };
+  el.ondragover = (ev) => { ev.preventDefault(); el.classList.add('drop'); };
+  el.ondragleave = () => el.classList.remove('drop');
+  el.ondrop = (ev) => { ev.preventDefault(); el.classList.remove('drop'); upload([...ev.dataTransfer.files]); };
+  ta.focus();
+}
+
+// ---------------------------------------------------------------- dialogs
+function newProjectDialog() {
+  dialog('Nieuw project', `<label class="field"><span>Naam</span><input name="name" required autofocus></label>
+    <label class="field"><span>Omschrijving</span><textarea name="description" rows="2"></textarea></label>`, {
+    ok: 'Aanmaken',
+    onOk: async (d) => {
+      const p = await api('/api/projects', { method: 'POST', body: { name: d.querySelector('[name=name]').value, description: d.querySelector('[name=description]').value } });
+      await loadProjects(); await openProject(p.id);
+    },
+  });
+}
+
+function newChatDialog() {
+  dialog('Nieuwe chat', `<label class="field"><span>Naam</span><input name="name" required autofocus></label>`, {
+    ok: 'Aanmaken',
+    onOk: async (d) => {
+      const c = await api(`/api/projects/${S.project.id}/chats`, { method: 'POST', body: { name: d.querySelector('[name=name]').value } });
+      await refreshProject(); await openChat(c.id);
+    },
+  });
+}
+
+async function botDialog(bot) {
+  if (!S.models) { try { S.models = await api('/api/models'); } catch (e) { S.models = []; toast(e.message, true); } }
+  const models = S.models.map((m) => m.name);
+  if (bot && bot.model && !models.includes(bot.model)) models.unshift(bot.model);
+  const linked = !!S.project.scm;
+  const d = dialog(bot ? `Bot ${bot.name}` : 'Nieuwe bot', `
+    <label class="field"><span>Naam</span><input name="name" required value="${esc(bot ? bot.name : '')}"><small>Aanspreken met @${esc(bot ? bot.handle : 'naam')}</small></label>
+    <label class="field"><span>Model</span><select name="model">${models.map((m) => `<option ${bot && bot.model === m ? 'selected' : ''}>${esc(m)}</option>`).join('')}</select>
+      <small>Deployments in AI Foundry tandi-openai.</small></label>
+    <label class="field"><span>Instructies</span><textarea name="instructions" rows="5">${esc(bot ? bot.instructions : '')}</textarea></label>
+    <label class="check"><input type="checkbox" name="auto_approve" ${bot && bot.auto_approve ? 'checked' : ''}><span>Commando's automatisch goedkeuren
+      <small>Terminal-commando's en het schrijven van bestanden vragen dan geen goedkeuring. Schrijfacties in DevOps vragen altijd goedkeuring.</small></span></label>
+    <label class="check"><input type="checkbox" name="scm_enabled" ${bot && bot.scm_enabled ? 'checked' : ''}><span>DevOps gebruiken
+      <small>${linked ? `De bot werkt in ${esc(S.project.scm.org)} / ${esc(S.project.scm.project)}, altijd namens wie hem aanspreekt.` : 'Het project is nog niet gekoppeld aan DevOps (Instellingen).'}</small></span></label>
+    ${bot ? '<div class="rowbtns"><button type="button" class="btn sm danger" data-del>Bot verwijderen</button></div>' : ''}`, {
+    ok: bot ? 'Opslaan' : 'Aanmaken',
+    onOk: async (dl) => {
+      const body = {
+        name: dl.querySelector('[name=name]').value, model: dl.querySelector('[name=model]').value,
+        instructions: dl.querySelector('[name=instructions]').value,
+        auto_approve: dl.querySelector('[name=auto_approve]').checked, scm_enabled: dl.querySelector('[name=scm_enabled]').checked,
+      };
+      if (!body.model) throw new Error('Kies een model');
+      if (bot) await api(`/api/bots/${bot.id}`, { method: 'PATCH', body });
+      else await api(`/api/projects/${S.project.id}/bots`, { method: 'POST', body });
+      await refreshProject();
+    },
+  });
+  const del = d.querySelector('[data-del]');
+  if (del) del.onclick = guard(async () => {
+    if (!confirm(`Bot ${bot.name} verwijderen? Zijn berichten blijven staan.`)) return;
+    await api(`/api/bots/${bot.id}`, { method: 'DELETE' }); d.close(); await refreshProject();
+  });
+}
+
+// ---------------------------------------------------------------- pages
+async function showFiles() {
+  S.view = 'files'; render();
+  const files = await api(`/api/projects/${S.project.id}/files`);
+  const col = $('#col');
+  col.innerHTML = `<div class="page"><h1>Bestanden</h1><p class="muted">In /workspace/uploads op de projectcomputer. Iedereen en elke bot in het project kan ze lezen. Max 25 MB per bestand.</p>
+    <div class="rowbtns"><button class="btn primary" id="up">Uploaden</button><input type="file" id="upf" hidden multiple></div><h2>Bestanden</h2><div id="fl"></div></div>`;
+  const fl = $('#fl');
+  if (!files.length) fl.append(h(`<div class="none">Nog geen bestanden.</div>`));
+  for (const f of files) {
+    const url = `/api/projects/${S.project.id}/files/${encodeURIComponent(f.name)}`;
+    const row = h(`<div class="li"><div class="tx"><a href="${url}" target="_blank" rel="noopener">${esc(f.name)}</a><small>${(f.size / 1024).toFixed(1)} kB</small></div>
+      <div class="li-act"><button class="btn sm danger">Verwijderen</button></div></div>`);
+    row.querySelector('button').onclick = guard(async () => {
+      if (!confirm(`${f.name} verwijderen?`)) return;
+      await api(url, { method: 'DELETE' }); await showFiles();
+    });
+    fl.append(row);
+  }
+  $('#up').onclick = () => $('#upf').click();
+  $('#upf').onchange = guard(async () => {
+    for (const f of $('#upf').files) { const fd = new FormData(); fd.append('file', f); await api(`/api/projects/${S.project.id}/files`, { method: 'POST', body: fd }); }
+    await showFiles();
+  });
+}
+
+function renderSettings() {
+  const p = S.project; const owner = p.role === 'owner';
+  const col = $('#col');
+  col.innerHTML = `<div class="page"><h1>${esc(p.name)}</h1>
+    <form id="pform"><h2>Project</h2>
+      <label class="field"><span>Naam</span><input name="name" required value="${esc(p.name)}"></label>
+      <label class="field"><span>Omschrijving</span><textarea name="description" rows="2">${esc(p.description)}</textarea></label>
+      <label class="field"><span>AGENTS.md</span><textarea name="agents_md" rows="10" class="mono">${esc(p.agents_md)}</textarea>
+        <small>Gedeelde instructies voor alle bots in dit project. Elk lid kan dit aanpassen.</small></label>
+      <button class="btn primary">Opslaan</button></form>
+    <h2>Azure DevOps</h2><div id="scm"></div>
+    <h2>Leden</h2><div id="members"></div>
+    ${owner ? '<h2>Uitnodigingslinks</h2><div id="invites"></div><div class="rowbtns"><button class="btn" id="newInvite">Nieuwe link</button></div>' : ''}
+  </div>`;
+  $('#pform').onsubmit = guard(async (ev) => {
+    ev.preventDefault();
+    const f = ev.target;
+    await api(`/api/projects/${p.id}`, { method: 'PATCH', body: { name: f.name.value, description: f.description.value, agents_md: f.agents_md.value } });
+    await loadProjects(); await refreshProject(); toast('Opgeslagen');
+  });
+  renderScm(owner);
+  guard(renderMembers)(owner);
+  if (owner) { guard(renderInvites)(); $('#newInvite').onclick = guard(async () => { await api(`/api/projects/${p.id}/invites`, { method: 'POST' }); await renderInvites(); }); }
+}
+
+function renderScm(owner) {
+  const p = S.project; const box = $('#scm');
+  if (p.scm) {
+    box.innerHTML = `<div class="li"><div class="tx">${esc(p.scm.org)} / ${esc(p.scm.project)}<small>Bots met "DevOps gebruiken" werken hier namens wie ze aanspreekt.</small></div>
+      ${owner ? '<div class="li-act"><button class="btn sm danger" id="unlink">Ontkoppelen</button></div>' : ''}</div>`;
+    if (owner) $('#unlink').onclick = guard(async () => { await api(`/api/projects/${p.id}/scm`, { method: 'DELETE' }); await loadProjects(); await refreshProject(); });
+    return;
+  }
+  if (!owner) { box.innerHTML = '<div class="none">Niet gekoppeld. Alleen de eigenaar kan dit project koppelen.</div>'; return; }
+  box.innerHTML = `<form id="scmform"><label class="field"><span>Organisatie</span><input name="org" value="ictnv" required></label>
+    <label class="field"><span>Project</span><select name="project"><option value="">Laden ...</option></select></label>
+    <button class="btn primary">Koppelen</button></form>`;
+  const f = $('#scmform');
+  const load = async () => {
+    try {
+      const list = await api(`/api/scm/projects?org=${encodeURIComponent(f.org.value)}`, { allow401: true });
+      f.project.innerHTML = list.map((n) => `<option>${esc(n)}</option>`).join('') || '<option value="">Geen projecten gevonden</option>';
+    } catch (e) {
+      if (e.status === 401) f.project.innerHTML = '<option value="">Log opnieuw in voor DevOps</option>';
+      else f.project.innerHTML = `<option value="">${esc(e.message)}</option>`;
+    }
+  };
+  f.org.onchange = load; load();
+  f.onsubmit = guard(async (ev) => {
+    ev.preventDefault();
+    await api(`/api/projects/${p.id}/scm`, { method: 'PUT', body: { provider: 'azure-devops', org: f.org.value, project: f.project.value } });
+    await loadProjects(); await refreshProject(); toast('Gekoppeld');
+  });
+}
+
+async function renderMembers(owner) {
+  const p = S.project; const list = await api(`/api/projects/${p.id}/members`);
+  const box = $('#members'); if (!box) return;
+  box.replaceChildren();
+  for (const m of list) {
+    const row = h(`<div class="li"><span class="av">${initials(m.name || m.email)}</span><div class="tx">${esc(m.name || m.email)}<small>${esc(m.email)} · ${m.role === 'owner' ? 'eigenaar' : 'lid'}</small></div><div class="li-act"></div></div>`);
+    if (owner && m.role !== 'owner') {
+      const act = row.querySelector('.li-act');
+      const tr = h(`<button class="btn sm">Maak eigenaar</button>`);
+      tr.onclick = guard(async () => { if (!confirm(`${m.email} eigenaar maken? Jij wordt dan lid.`)) return; await api(`/api/projects/${p.id}/transfer`, { method: 'POST', body: { user_id: m.user_id } }); await loadProjects(); await refreshProject(); });
+      const rm = h(`<button class="btn sm danger">Verwijderen</button>`);
+      rm.onclick = guard(async () => { if (!confirm(`${m.email} uit het project verwijderen?`)) return; await api(`/api/projects/${p.id}/members/${m.user_id}`, { method: 'DELETE' }); await renderMembers(owner); });
+      act.append(tr, rm);
+    }
+    box.append(row);
+  }
+}
+
+async function renderInvites() {
+  const p = S.project; const list = await api(`/api/projects/${p.id}/invites`);
+  const box = $('#invites'); if (!box) return;
+  box.replaceChildren();
+  if (!list.length) box.append(h(`<div class="none">Geen actieve links.</div>`));
+  for (const inv of list) {
+    const row = h(`<div class="li"><div class="copyrow tx"><code>${esc(inv.url)}</code></div><div class="li-act"><button class="btn sm" data-c>Kopieren</button><button class="btn sm danger" data-r>Intrekken</button></div></div>`);
+    row.querySelector('[data-c]').onclick = () => { navigator.clipboard.writeText(inv.url).then(() => toast('Link gekopieerd')); };
+    row.querySelector('[data-r]').onclick = guard(async () => { await api(`/api/projects/${p.id}/invites/${inv.id}`, { method: 'DELETE' }); await renderInvites(); });
+    box.append(row);
+  }
+}
+
+async function showAdmin() {
+  S.view = 'admin'; render();
+  const rows = await api('/api/admin/projects');
+  const col = $('#col');
+  col.innerHTML = `<div class="page"><h1>Beheer</h1><p class="muted">Alle projecten. Je ziet geen inhoud van projecten waar je geen lid van bent. Een gearchiveerd project is voor niemand toegankelijk; de gegevens blijven bewaard.</p><h2>Projecten</h2><div id="adm"></div></div>`;
+  const box = $('#adm');
+  if (!rows.length) box.append(h(`<div class="none">Geen projecten.</div>`));
+  for (const r of rows) {
+    const row = h(`<div class="li"><div class="tx">${esc(r.name)} ${r.archived ? '<span class="tag warn">gearchiveerd</span>' : ''}<small>${esc(r.owner_email)} · ${r.member_count} ${r.member_count === 1 ? 'lid' : 'leden'}</small></div>
+      <div class="li-act"><button class="btn sm ${r.archived ? '' : 'danger'}">${r.archived ? 'Terugzetten' : 'Archiveren'}</button></div></div>`);
+    row.querySelector('button').onclick = guard(async () => {
+      if (!r.archived && !confirm(`${r.name} archiveren? Niemand kan er dan nog bij.`)) return;
+      await api(`/api/admin/projects/${r.id}/${r.archived ? 'restore' : 'archive'}`, { method: 'POST' });
+      await loadProjects();
+      if (S.project && S.project.id === r.id && !r.archived) { S.project = null; S.chatId = null; }
+      await showAdmin();
+    });
+    box.append(row);
+  }
+}
+
+// ---------------------------------------------------------------- start
+async function start() {
+  try { S.config = await api('/api/config', { allow401: true }); } catch (e) { S.config = {}; }
+  try { S.me = await api('/api/me', { allow401: true }); } catch (e) { S.me = null; }
+  if (!S.me) { render(); return; }
+  const qs = new URLSearchParams(location.search);
+  const invite = qs.get('invite');
+  let target = Number(qs.get('project')) || null; const chat = Number(qs.get('chat')) || null;
+  if (invite) {
+    try { target = (await api(`/api/invites/${encodeURIComponent(invite)}/accept`, { method: 'POST' })).project_id; toast('Je bent lid van het project'); } catch (e) { toast(e.message, true); }
+  }
+  if (invite || target) history.replaceState(null, '', '/');
+  await loadProjects();
+  if (!target) { try { target = Number(localStorage.getItem('tb_project')) || null; } catch (e) {} }
+  if (target && S.projects.some((p) => p.id === target)) await openProject(target, chat);
+  else render();
+}
+
+start();

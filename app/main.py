@@ -2,12 +2,16 @@
 import asyncio
 import logging
 from contextlib import asynccontextmanager
+from pathlib import Path
 
 from fastapi import FastAPI
+from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
 
-from . import agent, auth, db
+from . import agent, auth, config, db
 from .api import admin, bots, chats, events, files, models, projects, scm
 
+STATIC = Path(__file__).parent / "static"
 IDLE_CHECK_SECONDS = 600
 
 
@@ -51,6 +55,16 @@ def create_app() -> FastAPI:
     @app.get("/healthz")
     def healthz():
         return "ok"
+
+    @app.get("/api/config")
+    def public_config():
+        return {"dev_login": config.DEV_LOGIN}
+
+    @app.get("/", include_in_schema=False)
+    def index():
+        return FileResponse(STATIC / "index.html", headers={"Cache-Control": "no-cache"})
+
+    app.mount("/static", StaticFiles(directory=STATIC), name="static")
 
     return app
 
