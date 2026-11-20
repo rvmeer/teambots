@@ -1,0 +1,71 @@
+# TeamBots on the Azure VM. Placed in /opt/teambots by scripts/deploy.sh, with ACR and TAG in .env
+# and the app's non-secret settings in /etc/teambots/app.env (secrets come from Key Vault).
+#
+# Only sandboxd holds the Docker socket; it has no network and talks to the app over a Unix socket.
+# Project containers (tb-p<id>) run on the tb-sandbox network, which deploy/sandbox-net.sh isolates.
+services:
+  sandboxd:
+    image: ${ACR}/teambots-app:${TAG}
+    command: ["sh", "-c", "rm -f /run/teambots/sandboxd.sock && exec uvicorn app.sandboxd:app --uds /run/teambots/sandboxd.sock"]
+    environment:
+      TB_SANDBOX_IMAGE: ${ACR}/teambots-sandbox:${TAG}
+      TB_SANDBOX_NETWORK: tb-sandbox
+      TB_DATA_DIR: /tmp/sandboxd
+    volumes:
+      - sandboxd-run:/run/teambots
+      - /var/run/docker.sock:/var/run/docker.sock
+    network_mode: none
+    healthcheck:
+      test: ["CMD", "python", "-c", "import httpx; httpx.Client(transport=httpx.HTTPTransport(uds='/run/teambots/sandboxd.sock'), timeout=5).get('http://s/health').raise_for_status()"]
+      interval: 15s
+      timeout: 5s
+      retries: 10
+      start_period: 10s
+    restart: unless-stopped
+
+  app:
+    image: ${ACR}/teambots-app:${TAG}
+    depends_on:
+      sandboxd:
+        condition: service_healthy
+    env_file: /etc/teambots/app.env
+    environment:
+      TB_DATA_DIR: /data
+      TB_SANDBOX: docker
+      TB_SANDBOXD_SOCKET: /run/teambots/sandboxd.sock
+    volumes:
+      - /datadisk/teambots/data:/data
+      - sandboxd-run:/run/teambots
+    networks: [tb-app]
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/healthz', timeout=5)"]
+      interval: 15s
+      timeout: 5s
+      retries: 10
+      start_period: 20s
+    restart: unless-stopped
+
+  caddy:
+    image: caddy:2.8
+    depends_on: [app]
+    ports: ["80:80", "443:443"]
+    environment:
+      TB_DOMAIN: ${TB_DOMAIN}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+    networks: [tb-app]
+    restart: unless-stopped
+
+networks:
+  tb-app:
+    name: tb-app
+    ipam:
+      config:
+        - subnet: 172.31.0.0/16
+
+volumes:
+  sandboxd-run:
+  caddy-data:
+  caddy-config:
