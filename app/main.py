@@ -3,7 +3,7 @@ from fastapi import FastAPI
 
 from . import auth, db
 from . import agent
-from .api import admin, bots, chats, events, models, projects
+from .api import admin, bots, chats, events, files, models, projects
 
 
 def create_app() -> FastAPI:
@@ -12,7 +12,7 @@ def create_app() -> FastAPI:
     db.init_db()
     agent.abandon_unfinished_turns()
     app.include_router(auth.router)
-    for module in (projects, admin, events, models, bots, chats):
+    for module in (projects, admin, events, models, bots, chats, files):
         app.include_router(module.router)
 
     @app.get("/healthz")
