@@ -1,0 +1,175 @@
+"""Projects, members and invites."""
+import secrets
+
+from fastapi import APIRouter, Depends, HTTPException
+from pydantic import BaseModel
+from sqlmodel import Session, select
+
+from .. import access, config, db, events
+from ..auth import current_user
+
+router = APIRouter(prefix="/api")
+
+
+class ProjectIn(BaseModel):
+    name: str
+    description: str = ""
+
+
+class ProjectPatch(BaseModel):
+    name: str | None = None
+    description: str | None = None
+    agents_md: str | None = None
+
+
+class TransferIn(BaseModel):
+    user_id: int
+
+
+def _scm(p: db.Project) -> dict | None:
+    return {"provider": p.scm_provider, "org": p.scm_org, "project": p.scm_project} if p.scm_provider else None
+
+
+def project_out(session: Session, p: db.Project, user: db.User) -> dict:
+    chats = session.exec(select(db.Chat).where(db.Chat.project_id == p.id).order_by(db.Chat.id)).all()
+    return {"id": p.id, "name": p.name, "description": p.description, "agents_md": p.agents_md,
+            "owner_id": p.owner_id, "role": "owner" if p.owner_id == user.id else "member", "scm": _scm(p),
+            "chats": [{"id": c.id, "name": c.name} for c in chats]}
+
+
+@router.get("/projects")
+def list_projects(user: db.User = Depends(current_user), session: Session = Depends(db.get_session)):
+    rows = session.exec(select(db.Project).join(db.Membership, db.Membership.project_id == db.Project.id).where(
+        db.Membership.user_id == user.id, db.Membership.removed_at == None,  # noqa: E711
+        db.Project.archived_at == None).order_by(db.Project.name)).all()  # noqa: E711
+    return [{"id": p.id, "name": p.name, "description": p.description,
+             "role": "owner" if p.owner_id == user.id else "member", "scm": _scm(p)} for p in rows]
+
+
+@router.post("/projects")
+def create_project(body: ProjectIn, user: db.User = Depends(current_user), session: Session = Depends(db.get_session)):
+    name = body.name.strip()
+    if not name:
+        raise HTTPException(400, "Naam is verplicht")
+    p = db.Project(name=name, description=body.description.strip(), owner_id=user.id)
+    session.add(p)
+    session.commit()
+    session.refresh(p)
+    session.add(db.Membership(project_id=p.id, user_id=user.id, role="owner"))
+    session.add(db.Chat(project_id=p.id, name="algemeen"))
+    session.commit()
+    return project_out(session, p, user)
+
+
+@router.get("/projects/{project_id}")
+def get_project(project_id: int, user: db.User = Depends(current_user), session: Session = Depends(db.get_session)):
+    return project_out(session, access.member_project(session, user, project_id), user)
+
+
+@router.patch("/projects/{project_id}")
+def patch_project(project_id: int, body: ProjectPatch, user: db.User = Depends(current_user),
+                  session: Session = Depends(db.get_session)):
+    p = access.member_project(session, user, project_id)
+    for field, value in body.model_dump(exclude_none=True).items():
+        if field == "name" and not value.strip():
+            raise HTTPException(400, "Naam is verplicht")
+        setattr(p, field, value.strip() if field == "name" else value)
+    session.add(p)
+    session.commit()
+    events.publish(p.id, {"type": "project"})
+    return project_out(session, p, user)
+
+
+@router.get("/projects/{project_id}/members")
+def list_members(project_id: int, user: db.User = Depends(current_user), session: Session = Depends(db.get_session)):
+    p = access.member_project(session, user, project_id)
+    rows = session.exec(select(db.Membership, db.User).join(db.User, db.User.id == db.Membership.user_id).where(
+        db.Membership.project_id == p.id, db.Membership.removed_at == None)).all()  # noqa: E711
+    return [{"user_id": u.id, "email": u.email, "name": u.name, "role": "owner" if u.id == p.owner_id else "member"}
+            for m, u in rows]
+
+
+@router.delete("/projects/{project_id}/members/{user_id}")
+def remove_member(project_id: int, user_id: int, user: db.User = Depends(current_user),
+                  session: Session = Depends(db.get_session)):
+    p = access.owner_project(session, user, project_id)
+    if user_id == p.owner_id:
+        raise HTTPException(400, "De eigenaar kan niet verwijderd worden; draag eerst het eigenaarschap over")
+    m = session.exec(select(db.Membership).where(db.Membership.project_id == p.id, db.Membership.user_id == user_id,
+                                                 db.Membership.removed_at == None)).first()  # noqa: E711
+    if m is None:
+        raise HTTPException(404, "Lid niet gevonden")
+    m.removed_at = db.now()
+    session.add(m)
+    session.commit()
+    return {"ok": True}
+
+
+@router.post("/projects/{project_id}/transfer")
+def transfer(project_id: int, body: TransferIn, user: db.User = Depends(current_user),
+             session: Session = Depends(db.get_session)):
+    p = access.owner_project(session, user, project_id)
+    new_owner = session.get(db.User, body.user_id)
+    if new_owner is None or access.membership(session, new_owner, p.id) is None:
+        raise HTTPException(400, "De nieuwe eigenaar moet lid zijn van het project")
+    for m in session.exec(select(db.Membership).where(db.Membership.project_id == p.id)).all():
+        m.role = "owner" if m.user_id == new_owner.id else "member"
+        session.add(m)
+    p.owner_id = new_owner.id
+    session.add(p)
+    session.commit()
+    return {"ok": True}
+
+
+def _invite_out(inv: db.Invite) -> dict:
+    return {"id": inv.id, "code": inv.code, "url": f"{config.PUBLIC_URL}/?invite={inv.code}",
+            "created_at": inv.created_at.isoformat()}
+
+
+@router.get("/projects/{project_id}/invites")
+def list_invites(project_id: int, user: db.User = Depends(current_user), session: Session = Depends(db.get_session)):
+    p = access.owner_project(session, user, project_id)
+    rows = session.exec(select(db.Invite).where(db.Invite.project_id == p.id,
+                                                db.Invite.revoked_at == None)).all()  # noqa: E711
+    return [_invite_out(i) for i in rows]
+
+
+@router.post("/projects/{project_id}/invites")
+def create_invite(project_id: int, user: db.User = Depends(current_user), session: Session = Depends(db.get_session)):
+    p = access.owner_project(session, user, project_id)
+    inv = db.Invite(code=secrets.token_urlsafe(16), project_id=p.id, created_by=user.id)
+    session.add(inv)
+    session.commit()
+    session.refresh(inv)
+    return _invite_out(inv)
+
+
+@router.delete("/projects/{project_id}/invites/{invite_id}")
+def revoke_invite(project_id: int, invite_id: int, user: db.User = Depends(current_user),
+                  session: Session = Depends(db.get_session)):
+    p = access.owner_project(session, user, project_id)
+    inv = session.get(db.Invite, invite_id)
+    if inv is None or inv.project_id != p.id:
+        raise HTTPException(404, "Uitnodiging niet gevonden")
+    inv.revoked_at = db.now()
+    session.add(inv)
+    session.commit()
+    return {"ok": True}
+
+
+@router.post("/invites/{code}/accept")
+def accept_invite(code: str, user: db.User = Depends(current_user), session: Session = Depends(db.get_session)):
+    inv = session.exec(select(db.Invite).where(db.Invite.code == code)).first()
+    p = session.get(db.Project, inv.project_id) if inv else None
+    if inv is None or inv.revoked_at is not None or p is None or p.archived_at is not None:
+        raise HTTPException(404, "Uitnodiging ongeldig of ingetrokken")
+    m = session.exec(select(db.Membership).where(db.Membership.project_id == p.id,
+                                                 db.Membership.user_id == user.id)).first()
+    if m is None:
+        session.add(db.Membership(project_id=p.id, user_id=user.id, role="member"))
+    elif m.removed_at is not None:
+        m.removed_at = None
+        session.add(m)
+    session.commit()
+    events.publish(p.id, {"type": "members"})
+    return {"project_id": p.id}
