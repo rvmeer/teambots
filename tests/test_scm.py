@@ -258,3 +258,19 @@ def test_clone_refuses_existing_folder(git_origin):
     out = asyncio.run(tools.execute(ctx, "scm_clone", {"repo": "teambots"}))
     assert not out.startswith("exit 0") and "bestaat al" in out
     asyncio.run(sb.stop(1))
+
+
+def test_always_allow_for_devops_writes_is_per_addresser(login, devops, agent_env):
+    (a, b), pid, chat = setup_project(login, "a@ict.nl", "b@ict.nl")
+    _linked_bot(a, pid)
+    write = "@dev " + tool("scm_api", method="POST", path="Center of Innovation/_apis/wit/workitems/$Task",
+                           body=[{"op": "add", "path": "/fields/System.Title", "value": "Nieuw"}])
+    a.post(f"/api/chats/{chat}/messages", json={"content": write})
+    card = wait_for(lambda: next((m for m in messages(a, chat) if m["kind"] == "approval"), None))
+    a.post(f"/api/approvals/{card['meta']['approval_id']}", json={"decision": "allow_always"})
+    wait_for(lambda: len(bot_texts(a, chat)) == 1)
+    a.post(f"/api/chats/{chat}/messages", json={"content": write})  # A again: no new card
+    wait_for(lambda: len(bot_texts(a, chat)) == 2)
+    assert len([m for m in messages(a, chat) if m["kind"] == "approval"]) == 1
+    b.post(f"/api/chats/{chat}/messages", json={"content": write})  # B: needs B's own approval
+    wait_for(lambda: len([m for m in messages(a, chat) if m["kind"] == "approval"]) == 2)

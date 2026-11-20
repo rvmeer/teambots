@@ -199,7 +199,9 @@ def decide(session: Session, approval: db.Approval, decision: str, user: db.User
     session.add(approval)
     turn = session.get(db.Turn, approval.turn_id)
     if decision == "allow_always":
-        session.add(db.AlwaysAllow(bot_id=turn.bot_id, chat_id=turn.chat_id, tool=approval.tool))
+        per_person = tools.approval_policy(approval.tool, approval.args or {}) == "always"
+        session.add(db.AlwaysAllow(bot_id=turn.bot_id, chat_id=turn.chat_id, tool=approval.tool,
+                                   user_id=turn.requested_by if per_person else None))
     msg = session.get(db.Message, approval.message_id)
     if msg:
         msg.meta = {**(msg.meta or {}), "status": decision, "decided_by": user.id}
@@ -314,7 +316,7 @@ async def _loop(session: Session, ctx: tools.TurnContext, cancel: asyncio.Event)
                 args = json.loads(call["function"].get("arguments") or "{}")
             except json.JSONDecodeError:
                 args = {}
-            if tools.needs_approval(session, ctx.bot, ctx.chat.id, name, args):
+            if tools.needs_approval(session, ctx.bot, ctx.chat.id, name, args, ctx.requester.id):
                 decision = await _ask_approval(session, ctx, name, args, cancel)
                 if decision == "cancelled":
                     return "stopped"

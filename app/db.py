@@ -127,6 +127,8 @@ class AlwaysAllow(SQLModel, table=True):
     bot_id: int = Field(foreign_key="bot.id")
     chat_id: int = Field(foreign_key="chat.id")
     tool: str
+    # Set for DevOps writes: they act under a person's name, so "always" holds only for that person.
+    user_id: Optional[int] = Field(default=None, foreign_key="user.id")
 
 
 _engine = None

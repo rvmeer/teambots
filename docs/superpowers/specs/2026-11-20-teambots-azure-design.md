@@ -183,7 +183,7 @@ Alle bots van een project delen een container. Elke bot heeft daarin een eigen, 
 ### Goedkeuring
 
 - Lezen (`scm_api` met GET, `scm_clone`, `scm_fetch`) vraagt geen goedkeuring.
-- Schrijven (`scm_api` met POST/PUT/PATCH/DELETE, `scm_push`) vraagt goedkeuring van de aanspreker, ook als "commando's automatisch goedkeuren" aan staat. "Altijd toestaan" geldt ook hier per tool, per bot, per chat. *(Keuze van de ontwerper: schrijfacties in DevOps gebeuren onder de naam van een persoon.)*
+- Schrijven (`scm_api` met POST/PUT/PATCH/DELETE, `scm_push`) vraagt goedkeuring van de aanspreker, ook als "commando's automatisch goedkeuren" aan staat. "Altijd toestaan" geldt hier per tool, per bot, per chat en per aanspreker: een schrijfactie onder iemands naam vraagt altijd eerst diens eigen goedkeuring. (Aangepast na de code-review.) *(Keuze van de ontwerper: schrijfacties in DevOps gebeuren onder de naam van een persoon.)*
 
 ### Provider-interface
 

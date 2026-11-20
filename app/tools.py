@@ -51,14 +51,16 @@ def approval_policy(name: str, args: dict) -> str:
     return APPROVAL.get(name) or scm_approval_policy(name, args)
 
 
-def needs_approval(session, bot: db.Bot, chat_id: int, name: str, args: dict) -> bool:
+def needs_approval(session, bot: db.Bot, chat_id: int, name: str, args: dict, requester_id: int) -> bool:
     from sqlmodel import select
     policy = approval_policy(name, args)
     if policy == "never":
         return False
-    always = session.exec(select(db.AlwaysAllow).where(db.AlwaysAllow.bot_id == bot.id,
-                                                       db.AlwaysAllow.chat_id == chat_id,
-                                                       db.AlwaysAllow.tool == name)).first()
+    q = select(db.AlwaysAllow).where(db.AlwaysAllow.bot_id == bot.id, db.AlwaysAllow.chat_id == chat_id,
+                                     db.AlwaysAllow.tool == name)
+    if policy == "always":
+        q = q.where(db.AlwaysAllow.user_id == requester_id)
+    always = session.exec(q).first()
     if always:
         return False
     return policy == "always" or not bot.auto_approve
