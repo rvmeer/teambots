@@ -26,6 +26,8 @@ def fresh_db(tmp_path, monkeypatch):
     monkeypatch.setattr(config, "DATA_DIR", str(tmp_path))
     db.configure(f"sqlite:///{tmp_path}/teambots.db")
     db.init_db()
+    from app import auth
+    auth._token_cache.clear()  # user ids repeat across fresh databases
     yield
 
 

@@ -1,0 +1,206 @@
+"""Entra ID sign-in (OIDC, authorization code + PKCE through MSAL), login sessions and the
+delegated Azure DevOps refresh token per user."""
+import hashlib
+import json
+import secrets
+import time
+from collections import defaultdict, deque
+from datetime import timedelta
+from functools import lru_cache
+
+from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi.responses import JSONResponse, RedirectResponse
+from pydantic import BaseModel
+from sqlmodel import Session, select
+
+from . import config, db
+from .secrets import decrypt, encrypt, get_secret
+
+DEVOPS_RESOURCE = "499b84ac-1321-427f-aa17-267ca6975798"
+DEVOPS_SCOPE = f"{DEVOPS_RESOURCE}/user_impersonation"
+SESSION_COOKIE = "tb_session"
+FLOW_COOKIE = "tb_flow"
+SESSION_DAYS = 30
+AUTH_RATE_LIMIT = 10  # requests per IP per minute on /auth/*
+
+router = APIRouter()
+
+
+class ReloginRequired(Exception):
+    """The user's delegated DevOps token is missing, expired or revoked."""
+
+
+@lru_cache(maxsize=1)
+def _msal_app():
+    import msal
+    return msal.ConfidentialClientApplication(
+        config.CLIENT_ID, authority=f"https://login.microsoftonline.com/{config.TENANT_ID}",
+        client_credential=get_secret("teambots-entra-client-secret"))
+
+
+def _msal():
+    return _msal_app()
+
+
+def _hash(token: str) -> str:
+    return hashlib.sha256(token.encode()).hexdigest()
+
+
+def _secure() -> bool:
+    return config.PUBLIC_URL.startswith("https://")
+
+
+class RateLimiter:
+    def __init__(self, limit: int, window: float = 60.0):
+        self.limit, self.window, self.hits = limit, window, defaultdict(deque)
+
+    def check(self, key: str) -> None:
+        now, q = time.monotonic(), self.hits[key]
+        while q and now - q[0] > self.window:
+            q.popleft()
+        if len(q) >= self.limit:
+            raise HTTPException(429, "Te veel inlogpogingen, probeer het over een minuut opnieuw")
+        q.append(now)
+
+
+def rate_limited(request: Request) -> None:
+    request.app.state.auth_limiter.check(request.client.host if request.client else "?")
+
+
+def _start_session(session: Session, user: db.User) -> str:
+    token = secrets.token_urlsafe(32)
+    session.add(db.LoginSession(token_hash=_hash(token), user_id=user.id,
+                                expires_at=db.now() + timedelta(days=SESSION_DAYS)))
+    session.commit()
+    return token
+
+
+def _set_session_cookie(response, token: str) -> None:
+    response.set_cookie(SESSION_COOKIE, token, max_age=SESSION_DAYS * 86400, httponly=True,
+                        secure=_secure(), samesite="lax")
+
+
+def _upsert_user(session: Session, oid: str, tid: str, email: str, name: str) -> db.User:
+    user = session.exec(select(db.User).where(db.User.oid == oid, db.User.tid == tid)).first()
+    if user is None:
+        user = db.User(oid=oid, tid=tid, email=email.lower(), name=name)
+    else:
+        user.email, user.name = email.lower(), name or user.name
+    session.add(user)
+    session.commit()
+    session.refresh(user)
+    return user
+
+
+def save_refresh_token(session: Session, user_id: int, refresh_token: str) -> None:
+    row = session.exec(select(db.UserToken).where(db.UserToken.user_id == user_id,
+                                                  db.UserToken.provider == "azure-devops")).first()
+    row = row or db.UserToken(user_id=user_id, provider="azure-devops", refresh_token_enc="")
+    row.refresh_token_enc, row.updated_at = encrypt(refresh_token), db.now()
+    session.add(row)
+    session.commit()
+
+
+def current_user(request: Request, session: Session = Depends(db.get_session)) -> db.User:
+    token = request.cookies.get(SESSION_COOKIE)
+    if token:
+        row = session.exec(select(db.LoginSession).where(db.LoginSession.token_hash == _hash(token))).first()
+        if row and row.expires_at.replace(tzinfo=None) > db.now().replace(tzinfo=None):
+            user = session.get(db.User, row.user_id)
+            if user:
+                return user
+    raise HTTPException(401, "Niet ingelogd")
+
+
+@router.get("/auth/login", dependencies=[Depends(rate_limited)])
+def login(next: str = "/"):
+    flow = _msal().initiate_auth_code_flow(["email", DEVOPS_SCOPE], redirect_uri=f"{config.PUBLIC_URL}/auth/callback")
+    flow["tb_next"] = next if next.startswith("/") and not next.startswith("//") else "/"
+    response = RedirectResponse(flow["auth_uri"], status_code=302)
+    response.set_cookie(FLOW_COOKIE, encrypt(json.dumps(flow)), max_age=600, httponly=True,
+                        secure=_secure(), samesite="lax")
+    return response
+
+
+@router.get("/auth/callback", dependencies=[Depends(rate_limited)])
+def callback(request: Request, session: Session = Depends(db.get_session)):
+    raw = request.cookies.get(FLOW_COOKIE)
+    if not raw:
+        raise HTTPException(400, "Inlogpoging verlopen, probeer opnieuw")
+    try:
+        flow = json.loads(decrypt(raw))
+    except Exception:
+        raise HTTPException(400, "Inlogpoging ongeldig, probeer opnieuw")
+    result = _msal().acquire_token_by_auth_code_flow(flow, dict(request.query_params))
+    claims = result.get("id_token_claims") if isinstance(result, dict) else None
+    if not claims:
+        raise HTTPException(400, f"Inloggen mislukt: {result.get('error_description') or result.get('error')}")
+    email = claims.get("preferred_username") or claims.get("email") or ""
+    user = _upsert_user(session, claims["oid"], claims["tid"], email, claims.get("name", ""))
+    if result.get("refresh_token"):
+        save_refresh_token(session, user.id, result["refresh_token"])
+    if result.get("access_token"):
+        _token_cache[user.id] = (result["access_token"], time.time() + int(result.get("expires_in", 0)) - 60)
+    response = RedirectResponse(flow.get("tb_next", "/"), status_code=302)
+    _set_session_cookie(response, _start_session(session, user))
+    response.delete_cookie(FLOW_COOKIE)
+    return response
+
+
+class DevLogin(BaseModel):
+    email: str
+    name: str = ""
+
+
+@router.post("/auth/dev-login", dependencies=[Depends(rate_limited)])
+def dev_login(body: DevLogin, session: Session = Depends(db.get_session)):
+    if not config.DEV_LOGIN:
+        raise HTTPException(404)
+    user = _upsert_user(session, "dev:" + body.email.lower(), "dev", body.email, body.name or body.email)
+    response = JSONResponse({"ok": True})
+    _set_session_cookie(response, _start_session(session, user))
+    return response
+
+
+@router.post("/auth/logout")
+def logout(request: Request, session: Session = Depends(db.get_session)):
+    token = request.cookies.get(SESSION_COOKIE)
+    if token:
+        row = session.exec(select(db.LoginSession).where(db.LoginSession.token_hash == _hash(token))).first()
+        if row:
+            session.delete(row)
+            session.commit()
+    response = JSONResponse({"ok": True})
+    response.delete_cookie(SESSION_COOKIE)
+    return response
+
+
+@router.get("/api/me")
+def me(user: db.User = Depends(current_user)):
+    from .admins import is_admin
+    return {"id": user.id, "email": user.email, "name": user.name, "is_admin": is_admin(user.email)}
+
+
+# user id -> (access token, expiry epoch)
+_token_cache: dict[int, tuple[str, float]] = {}
+
+
+def get_devops_token(user_id: int) -> str:
+    cached = _token_cache.get(user_id)
+    if cached and cached[1] > time.time():
+        return cached[0]
+    with Session(db.get_engine()) as session:
+        row = session.exec(select(db.UserToken).where(db.UserToken.user_id == user_id,
+                                                      db.UserToken.provider == "azure-devops")).first()
+        if row is None or not row.refresh_token_enc:
+            raise ReloginRequired()
+        try:
+            result = _msal().acquire_token_by_refresh_token(decrypt(row.refresh_token_enc), scopes=[DEVOPS_SCOPE])
+        except Exception as e:  # network or configuration trouble counts as "sign in again"
+            raise ReloginRequired() from e
+        if "access_token" not in result:
+            raise ReloginRequired()
+        if result.get("refresh_token"):
+            save_refresh_token(session, user_id, result["refresh_token"])
+    _token_cache[user_id] = (result["access_token"], time.time() + int(result.get("expires_in", 0)) - 60)
+    return result["access_token"]
