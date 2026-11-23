@@ -311,13 +311,25 @@ function renderSide() {
       <span class="grow">${esc(S.me.name || S.me.email)}</span></button>`;
   const sc = $('#sideScroll');
   if (!S.projects.length) sc.append(h(`<div class="emptyhint">Nog geen projecten. Maak er een met +, of open een uitnodigingslink.</div>`));
-  for (const pr of S.projects) {
-    const on = p && p.id === pr.id;
-    const b = h(`<button class="project ${on ? 'on' : ''}"><span class="pname"><b>${esc(pr.name)}</b>
-      <small>${pr.role === 'owner' ? 'eigenaar' : 'lid'}${pr.scm ? ' · DevOps' : ''}</small></span></button>`);
-    b.onclick = guard(() => { closeSide(); return openProject(pr.id); });
-    sc.append(b);
-    if (!on) continue;
+  const sub = (pr) => `${pr.role === 'owner' ? 'eigenaar' : 'lid'}${pr.scm ? ' · DevOps' : ''}`;
+  const cur = p && S.projects.find((x) => x.id === p.id);
+  if (S.projects.length) {
+    // The current project as a card; it opens a list of the other projects.
+    const pick = h(`<div class="pswitch"><button class="project on" aria-haspopup="listbox" aria-expanded="false">
+      <span class="pname"><b>${esc(cur ? cur.name : 'Kies een project')}</b><small>${cur ? sub(cur) : `${S.projects.length} projecten`}</small></span>
+      <span class="chev">▾</span></button><div class="plist" role="listbox" hidden></div></div>`);
+    const btn = pick.querySelector('button'); const list = pick.querySelector('.plist');
+    for (const pr of S.projects) {
+      if (cur && pr.id === cur.id) continue;
+      const o = h(`<button class="project" role="option"><span class="pname"><b>${esc(pr.name)}</b><small>${sub(pr)}</small></span></button>`);
+      o.onclick = guard(() => { closeSide(); return openProject(pr.id); });
+      list.append(o);
+    }
+    if (!list.children.length) list.append(h(`<div class="emptyhint">Geen andere projecten.</div>`));
+    btn.onclick = () => { list.hidden = !list.hidden; btn.setAttribute('aria-expanded', String(!list.hidden)); pick.classList.toggle('open', !list.hidden); };
+    sc.append(pick);
+  }
+  if (p) {
     sc.append(h(`<div class="sec">Chats <button class="ib" id="newChat" title="Nieuwe chat">+</button></div>`));
     for (const c of p.chats) {
       const it = h(`<div class="item ${S.view === 'chat' && S.chatId === c.id ? 'on' : ''}"><span class="lead">#</span><span class="grow">${esc(c.name)}</span>

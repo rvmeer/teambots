@@ -199,3 +199,8 @@ dialog.dlg h2 { font-size:18px; margin:0 0 14px; letter-spacing:-.01em; }
 .mention.mention-me { color: var(--warn); background: color-mix(in srgb, var(--warn) 16%, transparent); font-weight: 600; }
 .msg.tome .body { box-shadow: inset 3px 0 0 var(--warn); }
 .msg.bot.tome .body { padding-left: 10px; }
+.pswitch { position: relative; }
+.pswitch .chev { color: var(--muted); font-size: 12px; transition: transform .15s; }
+.pswitch.open .chev { transform: rotate(180deg); }
+.pswitch .plist { display: flex; flex-direction: column; gap: 4px; padding: 4px 0 6px; }
+.pswitch .plist .project { margin: 0; }
