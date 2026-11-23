@@ -12,6 +12,15 @@ from . import agent, auth, config, db
 from .api import admin, bots, chats, events, files, models, projects, scm
 
 STATIC = Path(__file__).parent / "static"
+
+
+class RevalidatedStatic(StaticFiles):
+    """The browser asks every time (a cheap 304 via the ETag), so a release shows up without a hard refresh."""
+
+    def file_response(self, *args, **kwargs):
+        response = super().file_response(*args, **kwargs)
+        response.headers["Cache-Control"] = "no-cache"
+        return response
 IDLE_CHECK_SECONDS = 600
 
 
@@ -70,7 +79,7 @@ def create_app() -> FastAPI:
     def index():
         return FileResponse(STATIC / "index.html", headers={"Cache-Control": "no-cache"})
 
-    app.mount("/static", StaticFiles(directory=STATIC), name="static")
+    app.mount("/static", RevalidatedStatic(directory=STATIC), name="static")
 
     return app
 

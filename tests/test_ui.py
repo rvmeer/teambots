@@ -12,3 +12,9 @@ def test_invite_link_serves_index(client):
 
 def test_dev_login_flag_exposed_for_sign_in_screen(client):
     assert client.get("/api/config").json() == {"dev_login": True}
+
+
+def test_static_files_revalidate_so_a_release_shows_up(client):
+    r = client.get("/static/app.js")
+    assert r.headers["cache-control"] == "no-cache" and r.headers["etag"]
+    assert client.get("/static/app.js", headers={"If-None-Match": r.headers["etag"]}).status_code == 304
