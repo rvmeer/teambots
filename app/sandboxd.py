@@ -21,6 +21,7 @@ class _Req(BaseModel):
 
 class SessionReq(_Req):
     bot_id: int = Field(gt=0)
+    chat_id: int | None = Field(None, gt=0)
     command: str
     env: dict[str, str] = {}
     timeout: float = Field(60, gt=0, le=600)
@@ -32,6 +33,7 @@ class MemoryReq(_Req):
 
 class InterruptReq(_Req):
     bot_id: int = Field(gt=0)
+    chat_id: int | None = Field(None, gt=0)
 
 
 class RunReq(_Req):
@@ -110,12 +112,13 @@ def create_app() -> FastAPI:
 
     @app.post("/interrupt")
     async def interrupt(req: InterruptReq):
-        await sb.interrupt(req.project_id, req.bot_id)
+        await sb.interrupt(req.project_id, req.bot_id, req.chat_id)
         return {"ok": True}
 
     @app.post("/exec_session")
     async def exec_session(req: SessionReq):
-        return asdict(await sb.exec_in_session(req.project_id, req.bot_id, req.command, req.env, req.timeout))
+        return asdict(await sb.exec_in_session(req.project_id, req.bot_id, req.command, req.env, req.timeout,
+                                               req.chat_id))
 
     @app.post("/run")
     async def run(req: RunReq):

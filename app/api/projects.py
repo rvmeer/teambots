@@ -5,7 +5,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 from sqlmodel import Session, select
 
-from .. import access, config, db, events, people
+from .. import access, coding, config, db, events, people
 from ..auth import current_user
 from .chats import chats_out, unread_mentions
 
@@ -21,6 +21,7 @@ class ProjectPatch(BaseModel):
     name: str | None = None
     description: str | None = None
     agents_md: str | None = None
+    max_parallel_coding: int | None = None  # owner only; null follows the advice
 
 
 class TransferIn(BaseModel):
@@ -34,7 +35,7 @@ def _scm(p: db.Project) -> dict | None:
 def project_out(session: Session, p: db.Project, user: db.User) -> dict:
     return {"id": p.id, "name": p.name, "description": p.description, "agents_md": p.agents_md,
             "owner_id": p.owner_id, "role": "owner" if p.owner_id == user.id else "member", "scm": _scm(p),
-            "chats": chats_out(session, p, user)}
+            "coding": coding.coding_out(p), "chats": chats_out(session, p, user)}
 
 
 @router.get("/projects")
@@ -77,7 +78,15 @@ def get_project(project_id: int, user: db.User = Depends(current_user), session:
 def patch_project(project_id: int, body: ProjectPatch, user: db.User = Depends(current_user),
                   session: Session = Depends(db.get_session)):
     p = access.member_project(session, user, project_id)
-    for field, value in body.model_dump(exclude_none=True).items():
+    if "max_parallel_coding" in body.model_fields_set:
+        if p.owner_id != user.id:
+            raise HTTPException(403, "Alleen de eigenaar van het project mag het aantal coding-runs aanpassen")
+        value = body.max_parallel_coding
+        if value is not None and value not in coding.MAX_PARALLEL_CHOICES:
+            raise HTTPException(400, f"Kies {coding.MAX_PARALLEL_CHOICES.start} t/m "
+                                     f"{coding.MAX_PARALLEL_CHOICES.stop - 1} coding-runs tegelijk, of het advies")
+        p.max_parallel_coding = value
+    for field, value in body.model_dump(exclude_none=True, exclude={"max_parallel_coding"}).items():
         if field == "name" and not value.strip():
             raise HTTPException(400, "Naam is verplicht")
         setattr(p, field, value.strip() if field == "name" else value)

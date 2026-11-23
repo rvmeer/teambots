@@ -101,7 +101,7 @@ async def execute(ctx: TurnContext, name: str, args: dict) -> str | ToolImage:
         if name == "run_command":
             timeout = max(1, min(int(args.get("timeout") or 60), 600))
             r = await ctx.sandbox.exec_in_session(pid, ctx.bot.id, args["command"], git_identity(ctx.requester),
-                                                  timeout)
+                                                  timeout, ctx.chat.id)
             if r.timed_out:
                 return f"(gestopt na {timeout} s)\n{r.output}"
             return f"exit {r.exit_code}\n{r.output}"

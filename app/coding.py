@@ -7,19 +7,25 @@ result becomes the bot's reply. In-between texts, thinking, tool heartbeats and 
 or TodoWrite in older versions) become the turn's progress for the run bar (see db.Turn.progress).
 Claude Code reaches the AI Foundry and TeamBots (approvals, DevOps) only through the bridge, with a token that is
 valid for this turn alone (see bridge.py).
+
+Coding runs of a project share its computer, so at most `coding_limit(project)` of them run at the same time;
+the rest wait for a free slot (agent.py). Each chat works in its own git worktree (sandbox/tb-worktree).
 """
 import asyncio
 import json
 import os
 import re
 import shlex
+import threading
 import time
+from collections import defaultdict
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
 from sqlmodel import Session, select
 
 from . import bridge, config, db, people, tools
+from .sandbox.base import cpus_for_memory
 
 BRIDGE_URL = os.environ.get("TB_BRIDGE_URL", f"http://172.30.0.1:{bridge.PORT}")
 POLL_SECONDS = 1.0
@@ -28,12 +34,70 @@ OUTPUT_LIMIT = 4000  # characters of a tool result kept on its step message
 NOTE_LIMIT = 500  # characters of an in-between text shown in the run bar
 THINKING = "denkt na…"
 FIRST_TURN_MESSAGES = 20  # chat context for the first turn in a chat
+MAX_PARALLEL_CHOICES = range(1, 7)  # what a project owner may set
+GB_PER_RUN, BASE_GB = 1.5, 1  # a Claude Code run with its builds and tests, and the computer itself
+OOM_EXIT = 137  # killed (SIGKILL), in the project computer nearly always by the memory limit
+
+
+def coding_advice(memory_gb: int, cpus: int | None = None) -> int:
+    """Coding runs that fit in a project computer: 2 GB -> 1, 4 GB -> 2, 8 GB -> 4."""
+    cpus = cpus_for_memory(memory_gb) if cpus is None else cpus
+    return max(1, min(int((memory_gb - BASE_GB) // GB_PER_RUN), cpus))
+
+
+def coding_limit(project: db.Project) -> int:
+    return project.max_parallel_coding or coding_advice(project.memory_gb)
+
+
+def coding_out(project: db.Project) -> dict:
+    return {"max_parallel": project.max_parallel_coding, "advised": coding_advice(project.memory_gb),
+            "limit": coding_limit(project), "memory_gb": project.memory_gb, "cpus": cpus_for_memory(project.memory_gb)}
+
+
+# Slots: which turns of a project run a coding agent now, and which wait for one. A plain lock and polling
+# instead of asyncio primitives: the limit is read from the database on every try, so a raised limit lets
+# waiting turns start right away, and turns started from different event loops share the same count.
+_slot_lock = threading.Lock()
+_busy: dict[int, set[int]] = defaultdict(set)     # project id -> turn ids holding a slot
+_waiting: dict[int, set[int]] = defaultdict(set)  # project id -> turn ids waiting for one, oldest first
+
+
+def try_slot(project_id: int, turn_id: int, limit: int) -> bool:
+    """Takes a slot when one is free and no older turn of the project is waiting for it."""
+    with _slot_lock:
+        older = [t for t in _waiting[project_id] if t < turn_id]
+        if len(_busy[project_id]) >= limit or older:
+            _waiting[project_id].add(turn_id)
+            return False
+        _waiting[project_id].discard(turn_id)
+        _busy[project_id].add(turn_id)
+        return True
+
+
+def busy(project_id: int) -> int:
+    with _slot_lock:
+        return len(_busy[project_id])
+
+
+def release_slot(project_id: int, turn_id: int) -> None:
+    with _slot_lock:
+        _busy[project_id].discard(turn_id)
+        _waiting[project_id].discard(turn_id)
+
+
+def reset_slots() -> None:
+    with _slot_lock:
+        _busy.clear()
+        _waiting.clear()
 
 CODING_RULES = """You are {name}, a coding bot in the project "{project}" of TeamBots, working in the project's \
 shared computer (folder {workspace}). People and bots talk in shared project chats that every project member can \
 see. You were addressed by {requester} with @{handle}; your final answer is posted in the chat.
 - Reply in the language of the person who addressed you. Keep the final answer short: what you did and where.
-- Other bots of this project use the same computer and files.
+- Other bots of this project use the same computer and files, and you may run in several chats at once.
+- Work in a git worktree of this chat: `cd "$(tb-worktree <repo> [branch])"`, never directly in \
+{workspace}/repos/<repo>. It makes the branch bot/{handle}/chat-<id> (or checks out the given branch) in \
+{workspace}/work/chat-<id>/<repo>; commits there are in repos/<repo> too, so scm_push works as usual.
 - When you lack information or need a decision, ask the person whose role fits with their @handle in your final \
 answer and stop there; their next message in the chat comes back to you.
 - Azure DevOps works through the teambots MCP tools (scm_*), never with git credentials of your own.
@@ -87,6 +151,32 @@ def _prompt(session: Session, ctx: tools.TurnContext, fresh: bool = False) -> st
 def _summary(args: dict) -> str:
     text = args.get("command") or args.get("file_path") or args.get("path") or args.get("pattern") or json.dumps(args)
     return str(text)[:200]
+
+
+# Removes the chat's worktrees (tb-worktree) when the chat is deleted. `git worktree remove` without --force
+# keeps a worktree with uncommitted changes; the branches stay. argv: workspace, chat id.
+REMOVE_WORKTREES = r"""d="$1/work/chat-$2"
+[ -d "$d" ] || exit 0
+for w in "$d"/*/; do
+  w=${w%/}
+  common=$(git -C "$w" rev-parse --path-format=absolute --git-common-dir 2>/dev/null) || continue
+  git --git-dir="$common" worktree remove "$w" || echo "bewaard: $w"
+done
+rmdir "$d" 2>/dev/null || true
+"""
+
+
+async def remove_worktrees(sandbox, project_id: int, chat_id: int) -> None:
+    workspace = sandbox.workspace(project_id) if hasattr(sandbox, "workspace") else "/workspace"
+    await sandbox.run(project_id, ["sh", "-c", REMOVE_WORKTREES, "tb-clean", workspace, str(int(chat_id))], None, {},
+                      60)
+
+
+def _oom_text(project: db.Project) -> str:
+    c = coding_out(project)
+    return (f"Claude Code is gestopt door geheugentekort (exit {OOM_EXIT}). De projectcomputer heeft {c['memory_gb']} GB "
+            f"en draait tot {c['limit']} coding-runs tegelijk (advies: {c['advised']}). Zet bij Instellingen minder "
+            "runs tegelijk of vraag een admin om meer geheugen.")
 
 
 # Ends every process in a session (pkill -s is not on every platform); python3 is in the sandbox image.
@@ -186,7 +276,8 @@ async def run(session: Session, ctx: tools.TurnContext, cancel: asyncio.Event) -
            "ANTHROPIC_FOUNDRY_API_KEY": token, "ANTHROPIC_MODEL": bot.model,
            "ANTHROPIC_DEFAULT_OPUS_MODEL": bot.model, "ANTHROPIC_DEFAULT_SONNET_MODEL": bot.model,
            "ANTHROPIC_DEFAULT_HAIKU_MODEL": bot.model, "DISABLE_AUTOUPDATER": "1", "DISABLE_TELEMETRY": "1",
-           "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1", "CLAUDE_CODE_ENABLE_TODO_TOOLS": "1"}
+           "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1", "CLAUDE_CODE_ENABLE_TODO_TOOLS": "1",
+           "TB_WORKSPACE": workspace, "TB_CHAT_ID": str(ctx.chat.id), "TB_BOT_HANDLE": bot.handle}
     script = (f"cd {shlex.quote(workspace)}\n" + "".join(f"export {k}={shlex.quote(v)}\n" for k, v in env.items())
               + f'exec claude -p "$(cat {d}/prompt.txt)" --append-system-prompt "$(cat {d}/system.txt)" '
               + " ".join(shlex.quote(f) for f in flags) + f" > {d}/out.jsonl 2> {d}/err.log\n")
@@ -217,7 +308,9 @@ async def run(session: Session, ctx: tools.TurnContext, cancel: asyncio.Event) -
                     return "stopped"
                 final = f"Gestopt na {MAX_MINUTES} minuten zonder eindantwoord."
                 break
-            done = (await _sh(ctx, f"test -f {d}/exit && cat {d}/exit")).exit_code == 0
+            ended = await _sh(ctx, f"test -f {d}/exit && cat {d}/exit")
+            done = ended.exit_code == 0
+            exit_code = ended.output.strip() if done else ""
             chunk = (await _sh(ctx, f"tail -c +{offset + 1} {d}/out.jsonl 2>/dev/null")).output
             offset += len(chunk.encode("utf-8", "surrogateescape"))
             buffer += chunk
@@ -274,7 +367,8 @@ async def run(session: Session, ctx: tools.TurnContext, cancel: asyncio.Event) -
                 progress.changed = False
             if done and final is None and not chunk:
                 err = (await _sh(ctx, f"tail -c 1500 {d}/err.log 2>/dev/null")).output.strip()
-                final = "Claude Code stopte zonder antwoord." + (f"\n\n```\n{err}\n```" if err else "")
+                final = (_oom_text(ctx.project) if exit_code == str(OOM_EXIT) else "Claude Code stopte zonder antwoord."
+                         ) + (f"\n\n```\n{err}\n```" if err else "")
             if final is not None and (done or not chunk):
                 break
             await asyncio.sleep(POLL_SECONDS)

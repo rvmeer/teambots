@@ -1,8 +1,9 @@
-"""Bots in a project chat: who is addressed, one turn at a time per bot, the tool loop and approvals.
+"""Bots in a project chat: who is addressed, one turn at a time per bot and chat, the tool loop and approvals.
 
 A bot reacts only to a person's message that names it as `@handle`; bot messages never start a turn.
-Turns of the same bot run one after another (its terminal is shared across chats); different bots
-run side by side.
+Turns of a bot in one chat run one after another; in different chats, and for different bots, they run side
+by side (each bot has its own terminal per chat). Coding turns also need a free slot of their project
+(coding.coding_limit); until then they stay queued with waiting_for "slot".
 """
 import asyncio
 import base64
@@ -24,7 +25,9 @@ REPLY_RESERVE_TOKENS = 8192
 NOTE_LIMIT = 500  # characters of a bot's in-between text shown in the run bar
 _MENTION = re.compile(r"(?<![\w@.])@([a-z0-9][a-z0-9-]*)", re.IGNORECASE)
 
-_bot_locks: dict[int, asyncio.Lock] = defaultdict(asyncio.Lock)
+SLOT_POLL_SECONDS = 0.5
+_bot_locks: dict[tuple[int, int], asyncio.Lock] = defaultdict(asyncio.Lock)  # (bot id, chat id)
+_slot_info: dict[int, dict] = {}                   # turn id -> {"busy", "max"} while it waits for a coding slot
 _tasks: set[asyncio.Task] = set()
 _cancelled: dict[int, asyncio.Event] = {}          # turn id -> set when Stop is pressed
 _decisions: dict[int, asyncio.Event] = {}          # approval id -> set when decided
@@ -87,8 +90,12 @@ def message_out(session: Session, m: db.Message) -> dict:
 
 
 def turn_out(t: db.Turn) -> dict:
-    return {"id": t.id, "bot_id": t.bot_id, "chat_id": t.chat_id, "requested_by": t.requested_by,
-            "status": t.status, "progress": t.progress or {}}
+    out = {"id": t.id, "bot_id": t.bot_id, "chat_id": t.chat_id, "requested_by": t.requested_by,
+           "status": t.status, "progress": t.progress or {},
+           "waiting_for": t.waiting_for if t.status == "queued" else ""}
+    if out["waiting_for"] == "slot" and t.id in _slot_info:
+        out["slots"] = _slot_info[t.id]
+    return out
 
 
 def _publish_message(session: Session, project_id: int, m: db.Message, type_: str = "message") -> None:
@@ -303,7 +310,7 @@ async def stop(session: Session, turn: db.Turn) -> None:
     bot = session.get(db.Bot, turn.bot_id)
     if turn.status == "running" and bot:
         try:
-            await get_sandbox().interrupt(bot.project_id, bot.id)
+            await get_sandbox().interrupt(bot.project_id, bot.id, turn.chat_id)
         except Exception:
             logging.exception("interrupt failed")
     if turn.status == "queued":
@@ -342,39 +349,82 @@ def _finish(session: Session, turn: db.Turn, status: str) -> None:
     _cancelled.pop(turn.id, None)
 
 
+async def _wait_for_slot(session: Session, turn: db.Turn, project: db.Project, cancel: asyncio.Event) -> bool:
+    """Waits until the project has a free coding slot (True) or the turn is stopped (False). The limit is read
+    again on every try, so raising it in the settings lets waiting turns start within SLOT_POLL_SECONDS."""
+    from . import coding
+    shown = None
+    try:
+        while True:
+            session.refresh(project)
+            session.refresh(turn)
+            if cancel.is_set() or project.archived_at is not None or turn.status != "queued":
+                return False
+            limit = coding.coding_limit(project)
+            if coding.try_slot(project.id, turn.id, limit):
+                return True
+            info = {"busy": coding.busy(project.id), "max": limit}
+            if info != shown:
+                _slot_info[turn.id], shown = info, info
+                turn.waiting_for = "slot"
+                session.add(turn)
+                session.commit()
+                _publish_turn(project.id, turn)
+            await asyncio.sleep(SLOT_POLL_SECONDS)
+    finally:
+        _slot_info.pop(turn.id, None)
+
+
 async def _run_turn(turn_id: int) -> None:
+    from . import coding
     with Session(db.get_engine()) as session:
         turn = session.get(db.Turn, turn_id)
-        lock = _bot_locks[turn.bot_id]
+        lock = _bot_locks[(turn.bot_id, turn.chat_id)]
         async with lock:
             session.refresh(turn)
             if turn.status != "queued":
                 return
             cancel = _cancelled.setdefault(turn.id, _event())
-            turn.status = "running"
-            turn.progress = {"started": db.now().isoformat(), "steps": 0}
-            session.add(turn)
-            session.commit()
             bot, chat = session.get(db.Bot, turn.bot_id), session.get(db.Chat, turn.chat_id)
             project, requester = session.get(db.Project, chat.project_id), session.get(db.User, turn.requested_by)
             if project.archived_at is not None:
                 _finish(session, turn, "stopped")
                 return
-            project.last_used_at = db.now()
-            session.add(project)
-            session.commit()
-            _publish_turn(project.id, turn)
+            slot = bot.kind == "coding"
             try:
-                from . import coding
-                runner = coding.run if bot.kind == "coding" else _loop
-                status = await runner(session, tools.TurnContext(turn, bot, chat, project, requester, get_sandbox()),
-                                      cancel)
-            except Exception as e:
-                logging.exception("turn %s failed", turn_id)
-                add_message(session, project.id, chat_id=chat.id, author_bot_id=bot.id, turn_id=turn.id,
-                            kind="error", content=f"Er ging iets mis: {e}")
-                status = "error"
-            _finish(session, turn, status)
+                if slot and not await _wait_for_slot(session, turn, project, cancel):
+                    session.refresh(turn)
+                    if turn.status == "queued":
+                        _finish(session, turn, "stopped")
+                    return
+                await _run_started(session, turn, bot, chat, project, requester, cancel)
+            finally:
+                if slot:
+                    coding.release_slot(project.id, turn.id)
+
+
+async def _run_started(session: Session, turn: db.Turn, bot: db.Bot, chat: db.Chat, project: db.Project,
+                       requester: db.User, cancel: asyncio.Event) -> None:
+    turn_id = turn.id
+    turn.status, turn.waiting_for = "running", ""
+    turn.progress = {"started": db.now().isoformat(), "steps": 0}  # after a wait for a slot, not before
+    session.add(turn)
+    session.commit()
+    project.last_used_at = db.now()
+    session.add(project)
+    session.commit()
+    _publish_turn(project.id, turn)
+    try:
+        from . import coding
+        runner = coding.run if bot.kind == "coding" else _loop
+        status = await runner(session, tools.TurnContext(turn, bot, chat, project, requester, get_sandbox()),
+                              cancel)
+    except Exception as e:
+        logging.exception("turn %s failed", turn_id)
+        add_message(session, project.id, chat_id=chat.id, author_bot_id=bot.id, turn_id=turn.id,
+                    kind="error", content=f"Er ging iets mis: {e}")
+        status = "error"
+    _finish(session, turn, status)
 
 
 async def _loop(session: Session, ctx: tools.TurnContext, cancel: asyncio.Event) -> str:

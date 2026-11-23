@@ -54,13 +54,16 @@ def test_docker_sandbox_applies_memory(monkeypatch):
     assert not any(a[0] == "update" for a in seen)
     args = sb._run_args(7)
     assert args[args.index("--memory") + 1] == "8g" and args[args.index("--memory-swap") + 1] == "8g"
+    assert args[args.index("--cpus") + 1] == "4" and args[args.index("--pids-limit") + 1] == "1024"
 
     async def running(argv, stdin, timeout):
         seen.append(argv)
         return dsb.ExecResult("true", 0)
     monkeypatch.setattr(dsb, "docker", running)
     asyncio.run(sb.set_memory(7, 4))
-    assert ["update", "--memory", "4g", "--memory-swap", "4g", "tb-p7"] in seen
+    assert ["update", "--memory", "4g", "--memory-swap", "4g", "--cpus", "2", "tb-p7"] in seen
+    asyncio.run(sb.set_memory(7, 8))
+    assert ["update", "--memory", "8g", "--memory-swap", "8g", "--cpus", "4", "tb-p7"] in seen
 
 
 FAKE_CLAUDE = r'''#!/usr/bin/env python3
@@ -72,6 +75,9 @@ def opt(name):
 prompt = a[a.index("-p") + 1]
 if "SLOW" in prompt:
     time.sleep(60)
+if "OOM" in prompt:  # what the kernel does when the container's memory limit is hit
+    import signal
+    os.kill(os.getpid(), signal.SIGKILL)
 progress = "PROGRESS" in prompt
 if "LEAK" in prompt:  # a background task in its own process group that outlives claude, like Bash(run_in_background)
     import subprocess
@@ -124,7 +130,9 @@ info = {"prompt": prompt, "resume": opt("--resume"), "model": opt("--model"),
         "mcp_url": mcp["url"], "mcp_auth": mcp["headers"]["Authorization"].startswith("Bearer tbt_"),
         "foundry": os.environ.get("CLAUDE_CODE_USE_FOUNDRY"), "base": os.environ.get("ANTHROPIC_FOUNDRY_BASE_URL"),
         "key": os.environ.get("ANTHROPIC_FOUNDRY_API_KEY", "")[:4], "system": "Team" in opt("--append-system-prompt"),
-        "conf": conf, "sid": sid, "tasks": os.environ.get("CLAUDE_CODE_ENABLE_TODO_TOOLS")}
+        "conf": conf, "sid": sid, "tasks": os.environ.get("CLAUDE_CODE_ENABLE_TODO_TOOLS"),
+        "chat": os.environ.get("TB_CHAT_ID"), "handle": os.environ.get("TB_BOT_HANDLE"),
+        "worktree_rule": "tb-worktree" in opt("--append-system-prompt")}
 out({"type": "result", "subtype": "success", "is_error": False, "session_id": sid, "result": "KLAAR " + json.dumps(info)})
 '''
 
@@ -163,6 +171,7 @@ def test_coding_bot_runs_claude_code_and_resumes(login, fake_claude):
     assert first["mcp_url"].endswith(":8091/mcp") and first["mcp_auth"] and first["system"]
     assert first["tasks"] == "1"
     assert first["foundry"] == "1" and first["base"].endswith(":8091/anthropic") and first["key"] == "tbt_"
+    assert first["chat"] == str(chat) and first["handle"] == "coder" and first["worktree_rule"]
     steps = [m for m in messages(a, chat) if m["kind"] == "step" and not m["meta"].get("note")]
     assert steps and steps[0]["meta"]["tool"] == "Bash" and steps[0]["meta"]["output"] == "a.txt"
     assert bridge._turns == {}  # the turn's token is revoked
@@ -228,6 +237,208 @@ def test_lost_session_starts_fresh_with_the_chat(login, fake_claude):
     a.post(f"/api/chats/{chat}/messages", json={"content": "@coder en verder"})
     third = _result(wait_for(lambda: len(bot_texts(a, chat)) == 3 and bot_texts(a, chat))[2])
     assert third["resume"] == second["sid"]  # the new session is remembered in place of the lost one
+
+
+# ---------------------------------------------------------------- several coding runs at the same time
+
+def test_coding_advice_follows_memory():
+    from app.coding import coding_advice
+    from app.sandbox.base import cpus_for_memory
+    assert [coding_advice(gb) for gb in (2, 4, 8)] == [1, 2, 4]
+    assert [cpus_for_memory(gb) for gb in (2, 4, 8)] == [2, 2, 4]
+    assert coding_advice(8, cpus=2) == 2  # never more runs than CPUs
+
+
+def test_only_owner_sets_parallel_coding_runs(login):
+    (a, b), pid, _ = setup_project(login, "a@ict.nl", "b@ict.nl")
+    coding = a.get(f"/api/projects/{pid}").json()["coding"]
+    assert coding == {"max_parallel": None, "advised": 1, "limit": 1, "memory_gb": 2, "cpus": 2}
+    assert b.patch(f"/api/projects/{pid}", json={"max_parallel_coding": 2}).status_code == 403
+    assert b.patch(f"/api/projects/{pid}", json={"description": "mag wel"}).status_code == 200
+    for bad in (0, 7):
+        assert a.patch(f"/api/projects/{pid}", json={"max_parallel_coding": bad}).status_code == 400
+    r = a.patch(f"/api/projects/{pid}", json={"max_parallel_coding": 3})
+    assert r.status_code == 200 and r.json()["coding"]["limit"] == 3 and r.json()["coding"]["max_parallel"] == 3
+    assert a.patch(f"/api/projects/{pid}", json={"name": "Q"}).json()["coding"]["max_parallel"] == 3  # untouched
+    r = a.patch(f"/api/projects/{pid}", json={"max_parallel_coding": None})  # follow the advice again
+    assert r.json()["coding"]["max_parallel"] is None and r.json()["coding"]["limit"] == 1
+    admin = login("admin@ict.nl")
+    admin.patch(f"/api/admin/projects/{pid}", json={"memory_gb": 8})
+    assert a.get(f"/api/projects/{pid}").json()["coding"] == {
+        "max_parallel": None, "advised": 4, "limit": 4, "memory_gb": 8, "cpus": 4}
+
+
+def _turn(c, chat):
+    turns = c.get(f"/api/chats/{chat}/turns").json()
+    return turns[0] if turns else None
+
+
+def test_coding_runs_wait_for_a_slot_and_a_raise_lets_them_start(login, fake_claude):
+    (a,), pid, chat1 = setup_project(login, "a@ict.nl")
+    chats = [chat1] + [a.post(f"/api/projects/{pid}/chats", json={"name": f"c{i}"}).json()["id"] for i in (2, 3)]
+    _coder(a, pid)
+    assert a.patch(f"/api/projects/{pid}", json={"max_parallel_coding": 2}).status_code == 200
+    try:
+        for chat in chats[:2]:  # the same bot in two chats: both run
+            a.post(f"/api/chats/{chat}/messages", json={"content": "@coder SLOW"})
+        for chat in chats[:2]:
+            wait_for(lambda: (_turn(a, chat) or {}).get("status") == "running")
+        a.post(f"/api/chats/{chats[2]}/messages", json={"content": "@coder SLOW"})
+        third = wait_for(lambda: (t := _turn(a, chats[2])) and t["waiting_for"] == "slot" and t)
+        assert third["status"] == "queued"
+        import time
+        time.sleep(1)
+        assert _turn(a, chats[2])["status"] == "queued"  # the limit holds
+        a.patch(f"/api/projects/{pid}", json={"max_parallel_coding": 3})
+        wait_for(lambda: _turn(a, chats[2])["status"] == "running", timeout=3)
+        assert _turn(a, chats[2])["waiting_for"] == ""
+    finally:
+        for chat in chats:
+            t = _turn(a, chat)
+            if t:
+                a.post(f"/api/turns/{t['id']}/stop")
+        for chat in chats:
+            wait_for(lambda: _turn(a, chat) is None or _turn(a, chat)["status"] not in ("queued", "running"))
+
+
+def test_stop_while_waiting_for_a_slot(login, fake_claude):
+    from app import coding
+    (a,), pid, chat1 = setup_project(login, "a@ict.nl")
+    chat2 = a.post(f"/api/projects/{pid}/chats", json={"name": "twee"}).json()["id"]
+    _coder(a, pid)  # 2 GB: advice 1
+    a.post(f"/api/chats/{chat1}/messages", json={"content": "@coder SLOW"})
+    first = wait_for(lambda: (t := _turn(a, chat1)) and t["status"] == "running" and t)
+    a.post(f"/api/chats/{chat2}/messages", json={"content": "@coder snel"})
+    waiting = wait_for(lambda: (t := _turn(a, chat2)) and t["waiting_for"] == "slot" and t)
+    assert waiting["slots"] == {"busy": 1, "max": 1}
+    a.post(f"/api/turns/{waiting['id']}/stop")
+    wait_for(lambda: _turn(a, chat2)["status"] == "stopped")
+    a.post(f"/api/turns/{first['id']}/stop")
+    wait_for(lambda: _turn(a, chat1)["status"] == "stopped", timeout=10)
+    wait_for(lambda: coding.busy(pid) == 0)
+    assert bot_texts(a, chat2) == []
+    assert not coding._waiting[pid]
+
+
+def test_out_of_memory_explains_the_limit(login, fake_claude):
+    (a,), pid, chat = setup_project(login, "a@ict.nl")
+    _coder(a, pid)
+    a.post(f"/api/chats/{chat}/messages", json={"content": "@coder OOM"})
+    text = wait_for(lambda: bot_texts(a, chat))[0]
+    assert "geheugentekort" in text and "exit 137" in text and "advies: 1" in text
+
+
+@pytest.mark.skipif(__import__("shutil").which("tmux") is None, reason="tmux missing")
+def test_stop_interrupts_only_the_bots_shell_in_that_chat(tmp_path, monkeypatch):
+    from app import config
+    from app.sandbox.local import LocalSandbox
+    monkeypatch.setattr(config, "DATA_DIR", str(tmp_path))
+    sb = LocalSandbox()
+
+    async def scenario():
+        # chat 1 and chat 11: tmux would match "bot5-c1" as a prefix of "bot5-c11" without exact targets
+        runs = [asyncio.ensure_future(sb.exec_in_session(1, 5, "sleep 2; echo klaar", {}, 20, chat)) for chat in (1, 11)]
+        await asyncio.sleep(0.8)
+        await sb.interrupt(1, 5, 1)
+        return await asyncio.gather(*runs)
+    try:
+        stopped, other = asyncio.run(scenario())
+        assert "klaar" not in stopped.output and stopped.exit_code != 0
+        assert "klaar" in other.output and other.exit_code == 0
+    finally:
+        asyncio.run(sb.stop(1))
+
+
+# ---------------------------------------------------------------- tb-worktree
+
+def _git(*args, cwd=None):
+    import subprocess
+    env = {**os.environ, "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t", "GIT_COMMITTER_NAME": "t",
+           "GIT_COMMITTER_EMAIL": "t@t", "GIT_CONFIG_GLOBAL": "/dev/null"}
+    return subprocess.run(["git", *args], cwd=cwd, env=env, capture_output=True, text=True, check=True).stdout
+
+
+def _tb_worktree(ws, chat, *args):
+    import subprocess
+    script = os.path.join(os.path.dirname(__file__), "..", "sandbox", "tb-worktree")
+    env = {**os.environ, "TB_WORKSPACE": str(ws), "TB_CHAT_ID": str(chat), "TB_BOT_HANDLE": "code",
+           "GIT_CONFIG_GLOBAL": "/dev/null"}
+    return subprocess.run(["sh", script, *args], env=env, capture_output=True, text=True)
+
+
+@pytest.fixture
+def ws_with_repo(tmp_path):
+    origin = tmp_path / "origin"
+    origin.mkdir()
+    _git("init", "-q", "-b", "main", cwd=origin)
+    (origin / "a.txt").write_text("a")
+    _git("add", ".", cwd=origin)
+    _git("commit", "-qm", "eerste", cwd=origin)
+    ws = tmp_path / "ws"
+    (ws / "repos").mkdir(parents=True)
+    _git("clone", "-q", str(origin), str(ws / "repos" / "app"))
+    return ws
+
+
+def test_tb_worktree_gives_each_chat_its_own_branch(ws_with_repo):
+    ws = ws_with_repo
+    r = _tb_worktree(ws, 1, "app")
+    assert r.returncode == 0, r.stderr
+    path = r.stdout.strip()
+    assert path == f"{ws}/work/chat-1/app" and (ws / "work/chat-1/app/a.txt").exists()
+    assert _git("branch", "--show-current", cwd=path).strip() == "bot/code/chat-1"
+    assert _tb_worktree(ws, 1, "app").stdout.strip() == path  # again: the same worktree
+    r2 = _tb_worktree(ws, 2, "app", "feature/x")
+    assert r2.returncode == 0 and _git("branch", "--show-current", cwd=r2.stdout.strip()).strip() == "feature/x"
+    # the commit made in a worktree is a branch of repos/app, so scm_push from there finds it
+    (ws / "work/chat-2/app/b.txt").write_text("b")
+    _git("add", ".", cwd=r2.stdout.strip())
+    _git("commit", "-qm", "b", cwd=r2.stdout.strip())
+    assert "b" in _git("log", "--format=%s", "feature/x", cwd=ws / "repos/app").split()
+    assert _git("status", "--porcelain", cwd=ws / "repos/app") == ""  # the clone itself is untouched
+
+
+def test_tb_worktree_refuses_a_branch_in_use_by_another_chat(ws_with_repo):
+    ws = ws_with_repo
+    assert _tb_worktree(ws, 1, "app", "feature/x").returncode == 0
+    r = _tb_worktree(ws, 2, "app", "feature/x")
+    assert r.returncode == 3 and "al in gebruik" in r.stderr
+    assert not (ws / "work/chat-2").exists()
+    assert _tb_worktree(ws, 3, "bestaatniet").returncode == 2
+    assert _tb_worktree(ws, 1, "app", "ander").returncode == 3  # chat 1 already has a worktree on feature/x
+
+
+def test_deleting_a_chat_removes_its_clean_worktrees(ws_with_repo):
+    import subprocess
+    from app.coding import REMOVE_WORKTREES
+    ws = ws_with_repo
+    clean = _tb_worktree(ws, 1, "app").stdout.strip()
+    dirty = _tb_worktree(ws, 2, "app").stdout.strip()
+    (ws / "work/chat-2/app/a.txt").write_text("gewijzigd")
+    for chat in (1, 2):
+        subprocess.run(["sh", "-c", REMOVE_WORKTREES, "tb-clean", str(ws), str(chat)], check=True,
+                       capture_output=True, env={**os.environ, "GIT_CONFIG_GLOBAL": "/dev/null"})
+    assert not os.path.exists(clean) and not (ws / "work/chat-1").exists()
+    assert os.path.exists(dirty)  # uncommitted work is kept
+    assert "bot/code/chat-1" in _git("branch", "--list", cwd=ws / "repos/app")  # the branch stays
+
+
+def test_delete_chat_api_cleans_up_its_worktree(login, tmp_path):
+    from app import config
+    (a,), pid, chat = setup_project(login, "a@ict.nl")
+    chat2 = a.post(f"/api/projects/{pid}/chats", json={"name": "twee"}).json()["id"]
+    ws = tmp_path / "workspaces" / f"p{pid}"
+    assert str(ws).startswith(config.DATA_DIR)
+    (ws / "repos").mkdir(parents=True)
+    origin = tmp_path / "origin"
+    origin.mkdir()
+    _git("init", "-q", "-b", "main", cwd=origin)
+    _git("commit", "-q", "--allow-empty", "-m", "eerste", cwd=origin)
+    _git("clone", "-q", str(origin), str(ws / "repos" / "app"))
+    path = _tb_worktree(ws, chat2, "app").stdout.strip()
+    assert os.path.isdir(path)
+    assert a.delete(f"/api/chats/{chat2}").status_code == 200
+    wait_for(lambda: not os.path.exists(path))
 
 
 def test_coding_bot_reports_progress(login, fake_claude, monkeypatch):

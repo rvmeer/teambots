@@ -14,7 +14,7 @@ from collections import defaultdict
 
 import httpx
 
-from .base import GIT_WORKER, ExecResult, FileEntry, SandboxBase
+from .base import GIT_WORKER, ExecResult, FileEntry, SandboxBase, cpus_for_memory
 
 RUNNING_CACHE_SECONDS = 10
 _running: dict[int, float] = {}  # project id -> when it was last seen running
@@ -52,10 +52,11 @@ class DockerDirectSandbox(SandboxBase):
 
     def _run_args(self, project_id: int) -> list[str]:
         name = _name(project_id)
-        mem = f"{_memory_gb.get(project_id, 2)}g"
+        gb = _memory_gb.get(project_id, 2)
+        mem, cpus = f"{gb}g", str(cpus_for_memory(gb))
         # --init: tini as PID 1 reaps orphaned processes; under `sleep infinity` their zombies fill the pids limit.
-        args = ["run", "-d", "--init", "--name", name, "--hostname", name, "--memory", mem, "--memory-swap", mem, "--cpus", "2",
-                "--pids-limit", "512", "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
+        args = ["run", "-d", "--init", "--name", name, "--hostname", name, "--memory", mem, "--memory-swap", mem, "--cpus", cpus,
+                "--pids-limit", "1024", "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
                 "--network", os.environ.get("TB_SANDBOX_NETWORK", "tb-sandbox"),
                 "-v", f"{name}:/workspace", "--label", "teambots=1", "--restart", "no"]
         runtime = os.environ.get("TB_SANDBOX_RUNTIME", "")
@@ -90,12 +91,14 @@ class DockerDirectSandbox(SandboxBase):
         _running[project_id] = time.monotonic()
 
     async def set_memory(self, project_id: int, gb: int) -> None:
-        """Remembered for when the container is created; a running or stopped one is updated in place."""
+        """Remembered for when the container is created; a running or stopped one is updated in place.
+        The CPUs follow the memory (cpus_for_memory)."""
         _memory_gb[project_id] = gb
         name = _name(project_id)
         if (await docker(["inspect", "-f", "{{.State.Running}}", name], None, 30)).exit_code == 0:
             mem = f"{gb}g"
-            r = await docker(["update", "--memory", mem, "--memory-swap", mem, name], None, 60)
+            r = await docker(["update", "--memory", mem, "--memory-swap", mem, "--cpus", str(cpus_for_memory(gb)), name],
+                             None, 60)
             if r.exit_code != 0:
                 raise RuntimeError(f"kon het geheugen niet aanpassen: {r.output.strip()}")
 
@@ -149,12 +152,12 @@ class DockerSandbox:
     async def set_memory(self, project_id, gb):
         await self._post("/memory", {"project_id": project_id, "gb": gb})
 
-    async def interrupt(self, project_id, bot_id):
-        await self._post("/interrupt", {"project_id": project_id, "bot_id": bot_id})
+    async def interrupt(self, project_id, bot_id, chat_id=None):
+        await self._post("/interrupt", {"project_id": project_id, "bot_id": bot_id, "chat_id": chat_id})
 
-    async def exec_in_session(self, project_id, bot_id, command, env, timeout) -> ExecResult:
-        r = await self._post("/exec_session", {"project_id": project_id, "bot_id": bot_id, "command": command,
-                                               "env": env, "timeout": timeout}, timeout + 60)
+    async def exec_in_session(self, project_id, bot_id, command, env, timeout, chat_id=None) -> ExecResult:
+        r = await self._post("/exec_session", {"project_id": project_id, "bot_id": bot_id, "chat_id": chat_id,
+                                               "command": command, "env": env, "timeout": timeout}, timeout + 60)
         return ExecResult(**r)
 
     async def run(self, project_id, argv, stdin, env, timeout) -> ExecResult:

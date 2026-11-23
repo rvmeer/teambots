@@ -3,7 +3,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 from sqlmodel import Session, func, select
 
-from .. import db
+from .. import db, events
 from ..admins import is_admin
 from ..auth import current_user
 
@@ -55,6 +55,7 @@ async def project_settings(project_id: int, body: ProjectSettings, _: db.User = 
     session.commit()
     from ..sandbox import get_sandbox
     await get_sandbox().set_memory(p.id, p.memory_gb)
+    events.publish(p.id, {"type": "project"})  # the coding-run advice in the project settings follows the memory
     return {"id": p.id, "memory_gb": p.memory_gb}
 
 

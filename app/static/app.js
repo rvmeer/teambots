@@ -632,7 +632,8 @@ function renderRunning() {
     const p = t.progress || {};
     const name = esc(bot ? bot.name : 'Bot');
     let line;
-    if (t.status !== 'running') line = `${name} wacht op zijn beurt`;
+    if (t.status !== 'running') line = t.waiting_for === 'slot'
+      ? `${name} wacht op vrije plek${t.slots ? ` (${t.slots.busy}/${t.slots.max} bezig)` : ''}` : `${name} wacht op zijn beurt`;
     else if (!p.activity) line = `${name} is bezig`;
     else {
       line = `<b>${name}</b> · <span class="act">${esc(p.activity)}</span>`
@@ -857,6 +858,7 @@ function renderSettings() {
       <label class="field"><span>AGENTS.md</span><textarea name="agents_md" rows="10" class="mono">${esc(p.agents_md)}</textarea>
         <small>Gedeelde instructies voor alle bots in dit project. Elk lid kan dit aanpassen.</small></label>
       <button class="btn primary">Opslaan</button></form>
+    <h2>Coding-runs</h2><div id="coding"></div>
     <h2>Azure DevOps</h2><div id="scm"></div>
     <h2>Leden</h2><div id="members"></div>
     ${owner ? '<h2>Uitnodigingslinks</h2><div id="invites"></div><div class="rowbtns"><button class="btn" id="newInvite">Nieuwe link</button></div>' : ''}
@@ -867,9 +869,35 @@ function renderSettings() {
     await api(`/api/projects/${p.id}`, { method: 'PATCH', body: { name: f.name.value, description: f.description.value, agents_md: f.agents_md.value } });
     await loadProjects(); await refreshProject(); toast('Opgeslagen');
   });
+  renderCoding(owner);
   renderScm(owner);
   guard(renderMembers)(owner);
   if (owner) { guard(renderInvites)(); $('#newInvite').onclick = guard(async () => { await api(`/api/projects/${p.id}/invites`, { method: 'POST' }); await renderInvites(); }); }
+}
+
+// How many coding bots may run at the same time; owner only. Empty follows the advice for the computer's size.
+function renderCoding(owner) {
+  const p = S.project; const box = $('#coding'); const c = p.coding;
+  if (!box || !c) return;
+  const advice = `Advies: ${c.advised} (${c.memory_gb} GB, ${c.cpus} CPU's)`;
+  const warn = (n) => n > c.advised
+    ? `<small class="warnnote">Meer dan het advies: kans op vastlopen door geheugentekort. Vraag een admin om meer geheugen.</small>` : '';
+  if (!owner) {
+    box.innerHTML = `<div class="li"><div class="tx">${c.limit} tegelijk${c.max_parallel ? '' : ' (advies)'}<small>${advice}. Alleen de eigenaar kan dit aanpassen.</small></div></div>${warn(c.limit)}`;
+    return;
+  }
+  box.innerHTML = `<form id="cform"><label class="field"><span>Coding-runs tegelijk</span>
+      <input name="max" type="number" min="1" max="6" placeholder="${c.advised}" value="${c.max_parallel ?? ''}">
+      <small>${advice}. Leeg volgt het advies. Beurten daarboven wachten op een vrije plek.</small><span id="cwarn">${warn(c.limit)}</span></label>
+    <div class="rowbtns"><button class="btn primary">Opslaan</button><button type="button" class="btn" id="cadvice">Advies volgen</button></div></form>`;
+  const f = $('#cform');
+  f.max.oninput = () => { $('#cwarn').innerHTML = warn(Number(f.max.value) || c.advised); };
+  const save = async (value) => {
+    await api(`/api/projects/${p.id}`, { method: 'PATCH', body: { max_parallel_coding: value } });
+    await refreshProject(); toast('Opgeslagen');
+  };
+  f.onsubmit = guard(async (ev) => { ev.preventDefault(); await save(f.max.value === '' ? null : Number(f.max.value)); });
+  $('#cadvice').onclick = guard(() => save(null));
 }
 
 function renderScm(owner) {
