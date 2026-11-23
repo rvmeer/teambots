@@ -330,7 +330,18 @@ def test_out_of_memory_explains_the_limit(login, fake_claude):
     assert "geheugentekort" in text and "exit 137" in text and "advies: 1" in text
 
 
+def _bash_major() -> int:
+    import subprocess
+    try:
+        out = subprocess.run(["bash", "-c", "echo ${BASH_VERSINFO[0]}"], capture_output=True, text=True).stdout
+        return int(out.strip() or 0)
+    except (OSError, ValueError):
+        return 0
+
+
 @pytest.mark.skipif(__import__("shutil").which("tmux") is None, reason="tmux missing")
+# bash 3.2 (macOS) carries on with the rest of a sourced script after Ctrl-C; the sandbox image has bash 5
+@pytest.mark.skipif(_bash_major() < 4, reason="needs bash 4 or newer, like the sandbox image")
 def test_stop_interrupts_only_the_bots_shell_in_that_chat(tmp_path, monkeypatch):
     from app import config
     from app.sandbox.local import LocalSandbox
