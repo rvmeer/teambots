@@ -172,13 +172,16 @@ function render() {
 }
 
 function renderAuth() {
-  const invite = new URLSearchParams(location.search).get('invite');
+  const qs = new URLSearchParams(location.search);
+  const invite = qs.get('invite');
+  const loginError = qs.get('login_error');
   const next = invite ? `/?invite=${encodeURIComponent(invite)}` : '/';
   const el = h(`<div id="auth"><div class="authbox">
     <img class="logo" src="/static/icon.svg" alt="">
     <h1>TeamBots</h1>
     <p>${invite ? 'Je bent uitgenodigd voor een project. Log in om mee te doen.' : 'Werk samen met AI-bots in gedeelde projecten.'}</p>
-    <a class="btn primary" href="/auth/login?next=${encodeURIComponent(next)}">Inloggen met Microsoft</a>
+    ${loginError ? `<p class="autherr">${esc(loginError)}</p>` : ''}
+    <a class="btn primary" href="/auth/login?next=${encodeURIComponent(next)}">${loginError ? 'Opnieuw inloggen' : 'Inloggen met Microsoft'}</a>
     ${S.config.dev_login ? `<div class="authsep">ontwikkeling</div>
       <form id="devlogin"><label class="field"><span>E-mail</span><input name="email" type="email" required></label>
       <button class="btn">Inloggen zonder wachtwoord</button></form>` : ''}

@@ -7,6 +7,7 @@ import time
 from collections import defaultdict, deque
 from datetime import timedelta
 from functools import lru_cache
+from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import JSONResponse, RedirectResponse
@@ -124,29 +125,64 @@ def login(next: str = "/"):
     return response
 
 
+# Phones sometimes drop the callback's response and open the same URL again (an in-app browser handing the
+# link to Chrome, or a switch between wifi and mobile data). The code then fails as already redeemed. For a
+# short while, the browser that holds this login's flow cookie gets a session for the same user instead.
+REDEEM_GRACE_SECONDS = 120
+_redeemed: dict[str, tuple[float, int]] = {}  # sha256(state, code) -> (expires, user id)
+
+
+def _redeem_key(params: dict) -> str:
+    return hashlib.sha256(f"{params.get('state', '')}\n{params.get('code', '')}".encode()).hexdigest()
+
+
+def _login_error(message: str) -> RedirectResponse:
+    """Back to the sign-in screen, which shows the message and a button to try again."""
+    response = RedirectResponse(f"/?login_error={quote(message[:300])}", status_code=302)
+    response.delete_cookie(FLOW_COOKIE)
+    return response
+
+
+def _signed_in(session: Session, user: db.User, flow: dict) -> RedirectResponse:
+    response = RedirectResponse(flow.get("tb_next", "/"), status_code=302)
+    _set_session_cookie(response, _start_session(session, user))
+    response.delete_cookie(FLOW_COOKIE)
+    return response
+
+
 @router.get("/auth/callback", dependencies=[Depends(rate_limited)])
 def callback(request: Request, session: Session = Depends(db.get_session)):
+    params = dict(request.query_params)
+    if params.get("error"):
+        return _login_error(f"Inloggen mislukt: {params.get('error_description') or params['error']}")
     raw = request.cookies.get(FLOW_COOKIE)
     if not raw:
-        raise HTTPException(400, "Inlogpoging verlopen, probeer opnieuw")
+        return _login_error("Inlogpoging verlopen, probeer opnieuw")
     try:
         flow = json.loads(decrypt(raw))
     except Exception:
-        raise HTTPException(400, "Inlogpoging ongeldig, probeer opnieuw")
-    result = _msal().acquire_token_by_auth_code_flow(flow, dict(request.query_params))
+        return _login_error("Inlogpoging ongeldig, probeer opnieuw")
+    key = _redeem_key(params)
+    seen = _redeemed.get(key)
+    if seen and seen[0] > time.time() and params.get("state") and flow.get("state") == params["state"]:
+        user = session.get(db.User, seen[1])
+        if user is not None:
+            return _signed_in(session, user, flow)
+    result = _msal().acquire_token_by_auth_code_flow(flow, params)
     claims = result.get("id_token_claims") if isinstance(result, dict) else None
     if not claims:
-        raise HTTPException(400, f"Inloggen mislukt: {result.get('error_description') or result.get('error')}")
+        return _login_error(f"Inloggen mislukt: {result.get('error_description') or result.get('error')}")
     email = claims.get("preferred_username") or claims.get("email") or ""
     user = _upsert_user(session, claims["oid"], claims["tid"], email, claims.get("name", ""))
     if result.get("refresh_token"):
         save_refresh_token(session, user.id, result["refresh_token"])
     if result.get("access_token"):
         _token_cache[user.id] = (result["access_token"], time.time() + int(result.get("expires_in", 0)) - 60)
-    response = RedirectResponse(flow.get("tb_next", "/"), status_code=302)
-    _set_session_cookie(response, _start_session(session, user))
-    response.delete_cookie(FLOW_COOKIE)
-    return response
+    now = time.time()
+    for k in [k for k, v in _redeemed.items() if v[0] <= now]:
+        del _redeemed[k]
+    _redeemed[key] = (now + REDEEM_GRACE_SECONDS, user.id)
+    return _signed_in(session, user, flow)
 
 
 class DevLogin(BaseModel):

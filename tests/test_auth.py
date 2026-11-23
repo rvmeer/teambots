@@ -15,8 +15,14 @@ class FakeMsal:
         assert redirect_uri == "http://testserver/auth/callback"
         return {"auth_uri": "https://login.example/authorize?state=s1", "state": "s1"}
 
+    redeemed = False
+
     def acquire_token_by_auth_code_flow(self, flow, params):
         assert flow["state"] == params["state"] == "s1"
+        if self.redeemed:  # a code works once
+            return {"error": "invalid_grant", "error_description": "AADSTS54005: OAuth2 Authorization code was "
+                                                                    "already redeemed"}
+        self.redeemed = True
         return {"id_token_claims": {"oid": "o1", "tid": "t1", "preferred_username": "A@ict.nl", "name": "A"},
                 "refresh_token": "rt1", "access_token": "at1", "expires_in": 3600}
 
@@ -105,3 +111,42 @@ def test_devops_scopes_match_app_registration(client, monkeypatch):
     fake.refresh_result = {"access_token": "at2", "expires_in": 3600}
     auth.get_devops_token(uid)
     assert set(fake.refresh_scopes) == EXPECTED_DEVOPS_SCOPES
+
+
+def _lost_first_response(client, monkeypatch):
+    """Sign in, but the browser drops the callback's response: it keeps its flow cookie, gets no session."""
+    fake = FakeMsal()
+    monkeypatch.setattr(auth, "_msal", lambda: fake)
+    client.get("/auth/login?next=/%3Finvite%3Dabc", follow_redirects=False)
+    flow = client.cookies.get(auth.FLOW_COOKIE)
+    assert client.get("/auth/callback?code=c1&state=s1", follow_redirects=False).status_code == 302
+    client.cookies.clear()
+    return flow
+
+
+def test_repeated_callback_from_same_browser_signs_in(client, monkeypatch):
+    flow = _lost_first_response(client, monkeypatch)
+    client.cookies.set(auth.FLOW_COOKIE, flow)
+    r = client.get("/auth/callback?code=c1&state=s1", follow_redirects=False)
+    assert r.status_code == 302 and r.headers["location"] == "/?invite=abc"
+    assert client.get("/api/me").json()["email"] == "a@ict.nl"
+
+
+def test_repeated_callback_without_flow_cookie_is_refused(client, monkeypatch):
+    _lost_first_response(client, monkeypatch)
+    r = client.get("/auth/callback?code=c1&state=s1", follow_redirects=False)
+    assert r.status_code == 302 and r.headers["location"].startswith("/?login_error=")
+    assert client.get("/api/me").status_code == 401
+
+
+def test_failed_sign_in_returns_to_sign_in_screen(client, monkeypatch):
+    fake = FakeMsal()
+    fake.redeemed = True
+    monkeypatch.setattr(auth, "_msal", lambda: fake)
+    client.get("/auth/login", follow_redirects=False)
+    r = client.get("/auth/callback?code=c9&state=s1", follow_redirects=False)
+    assert r.status_code == 302 and "AADSTS54005" in r.headers["location"]
+    assert r.headers["location"].startswith("/?login_error=")
+    cancelled = client.get("/auth/callback?error=access_denied&error_description=User+cancelled",
+                           follow_redirects=False)
+    assert cancelled.status_code == 302 and cancelled.headers["location"].startswith("/?login_error=")

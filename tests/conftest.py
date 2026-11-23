@@ -28,6 +28,7 @@ def fresh_db(tmp_path, monkeypatch):
     db.init_db()
     from app import auth
     auth._token_cache.clear()  # user ids repeat across fresh databases
+    auth._redeemed.clear()
     from app import admins
     admins._loaded_at = None  # re-read the admin list from the env per test
     yield
