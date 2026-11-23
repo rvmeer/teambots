@@ -315,18 +315,31 @@ function renderSide() {
   const cur = p && S.projects.find((x) => x.id === p.id);
   if (S.projects.length) {
     // The current project as a card; it opens a list of the other projects.
+    const chev = '<svg class="chev" width="14" height="14" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 6l4 4 4-4" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>';
     const pick = h(`<div class="pswitch"><button class="project on" aria-haspopup="listbox" aria-expanded="false">
       <span class="pname"><b>${esc(cur ? cur.name : 'Kies een project')}</b><small>${cur ? sub(cur) : `${S.projects.length} projecten`}</small></span>
-      <span class="chev">▾</span></button><div class="plist" role="listbox" hidden></div></div>`);
+      ${chev}</button><div class="plist" role="listbox" hidden></div></div>`);
     const btn = pick.querySelector('button'); const list = pick.querySelector('.plist');
     for (const pr of S.projects) {
-      if (cur && pr.id === cur.id) continue;
-      const o = h(`<button class="project" role="option"><span class="pname"><b>${esc(pr.name)}</b><small>${sub(pr)}</small></span></button>`);
-      o.onclick = guard(() => { closeSide(); return openProject(pr.id); });
+      const on = !!cur && pr.id === cur.id;
+      const o = h(`<button class="popt ${on ? 'on' : ''}" role="option" aria-selected="${on}"><span class="pname"><b>${esc(pr.name)}</b><small>${sub(pr)}</small></span>${on ? '<span class="check">✓</span>' : ''}</button>`);
+      o.onclick = guard(() => { close(); if (on) return; closeSide(); return openProject(pr.id); });
       list.append(o);
     }
-    if (!list.children.length) list.append(h(`<div class="emptyhint">Geen andere projecten.</div>`));
-    btn.onclick = () => { list.hidden = !list.hidden; btn.setAttribute('aria-expanded', String(!list.hidden)); pick.classList.toggle('open', !list.hidden); };
+    const add = h(`<button class="popt add"><span class="plus">+</span><span>Nieuw project</span></button>`);
+    add.onclick = () => { close(); newProjectDialog(); };
+    list.append(h('<div class="psep"></div>'), add);
+    const outside = (ev) => { if (!pick.contains(ev.target)) close(); };
+    const esc_ = (ev) => { if (ev.key === 'Escape') { close(); btn.focus(); } };
+    function close() {
+      list.hidden = true; pick.classList.remove('open'); btn.setAttribute('aria-expanded', 'false');
+      document.removeEventListener('mousedown', outside); document.removeEventListener('keydown', esc_);
+    }
+    btn.onclick = () => {
+      if (!list.hidden) { close(); return; }
+      list.hidden = false; pick.classList.add('open'); btn.setAttribute('aria-expanded', 'true');
+      document.addEventListener('mousedown', outside); document.addEventListener('keydown', esc_);
+    };
     sc.append(pick);
   }
   if (p) {

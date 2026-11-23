@@ -200,7 +200,18 @@ dialog.dlg h2 { font-size:18px; margin:0 0 14px; letter-spacing:-.01em; }
 .msg.tome .body { box-shadow: inset 3px 0 0 var(--warn); }
 .msg.bot.tome .body { padding-left: 10px; }
 .pswitch { position: relative; }
-.pswitch .chev { color: var(--muted); font-size: 12px; transition: transform .15s; }
+.pswitch .chev { color: var(--muted); flex: none; transition: transform .15s; }
 .pswitch.open .chev { transform: rotate(180deg); }
-.pswitch .plist { display: flex; flex-direction: column; gap: 4px; padding: 4px 0 6px; }
-.pswitch .plist .project { margin: 0; }
+.pswitch.open > .project { border-color: var(--s3); }
+.pswitch .plist { position: absolute; z-index: 40; left: 0; right: 0; top: calc(100% + 4px); max-height: 60vh; overflow: auto;
+  background: var(--s1); border: 1px solid var(--line); border-radius: 12px; box-shadow: var(--shadow); padding: 5px; }
+.pswitch .plist[hidden] { display: none; }
+.pswitch .popt { display: flex; align-items: center; gap: 10px; width: 100%; text-align: left; border-radius: 8px; padding: 7px 9px; color: var(--ink2); }
+.pswitch .popt:hover { background: var(--s2); color: var(--ink); }
+.pswitch .popt .pname { flex: 1; min-width: 0; display: flex; flex-direction: column; line-height: 1.25; }
+.pswitch .popt b { font-weight: 550; color: var(--ink); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pswitch .popt small { color: var(--muted); font-size: 11.5px; }
+.pswitch .popt .check { color: var(--ink); font-size: 13px; }
+.pswitch .popt.add { font-size: 13.5px; }
+.pswitch .popt .plus { width: 18px; text-align: center; color: var(--muted); }
+.pswitch .psep { height: 1px; background: var(--line); margin: 4px 2px; }
