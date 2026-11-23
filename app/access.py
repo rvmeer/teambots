@@ -28,7 +28,7 @@ def owner_project(session: Session, user: db.User, project_id: int) -> db.Projec
 
 def member_chat(session: Session, user: db.User, chat_id: int) -> tuple[db.Chat, db.Project]:
     chat = session.get(db.Chat, chat_id)
-    if chat is None:
+    if chat is None or chat.deleted_at is not None:
         raise HTTPException(404, "Chat niet gevonden")
     return chat, member_project(session, user, chat.project_id)
 

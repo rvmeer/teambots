@@ -7,6 +7,7 @@ from sqlmodel import Session, select
 
 from .. import access, config, db, events, people
 from ..auth import current_user
+from .chats import chat_out
 
 router = APIRouter(prefix="/api")
 
@@ -31,10 +32,10 @@ def _scm(p: db.Project) -> dict | None:
 
 
 def project_out(session: Session, p: db.Project, user: db.User) -> dict:
-    chats = session.exec(select(db.Chat).where(db.Chat.project_id == p.id).order_by(db.Chat.id)).all()
+    chats = session.exec(select(db.Chat).where(db.Chat.project_id == p.id, db.Chat.deleted_at == None).order_by(db.Chat.id)).all()  # noqa: E711
     return {"id": p.id, "name": p.name, "description": p.description, "agents_md": p.agents_md,
             "owner_id": p.owner_id, "role": "owner" if p.owner_id == user.id else "member", "scm": _scm(p),
-            "chats": [{"id": c.id, "name": c.name} for c in chats]}
+            "chats": [chat_out(c, p, user) for c in chats]}
 
 
 @router.get("/projects")
@@ -56,7 +57,7 @@ def create_project(body: ProjectIn, user: db.User = Depends(current_user), sessi
     session.commit()
     session.refresh(p)
     session.add(db.Membership(project_id=p.id, user_id=user.id, role="owner"))
-    session.add(db.Chat(project_id=p.id, name="algemeen"))
+    session.add(db.Chat(project_id=p.id, name="algemeen", created_by=user.id))
     session.commit()
     return project_out(session, p, user)
 

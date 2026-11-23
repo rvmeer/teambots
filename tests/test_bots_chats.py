@@ -62,3 +62,33 @@ def test_llm_url_quotes_model():
         if old[1] is None:
             os.environ.pop("TB_LLM_BASE_URL")
     assert "/openai/deployments/a%2F..%2Fb/chat/completions" in seen[0]
+
+
+def test_delete_chat(login):
+    (a, b), pid, _ = setup_project(login, "a@ict.nl", "b@ict.nl")
+    c = login("c@ict.nl")
+    other = b.post(f"/api/projects/{pid}/chats", json={"name": "weg"}).json()["id"]
+    assert a.post(f"/api/chats/{other}/messages", json={"content": "hoi"}).status_code == 200
+    assert c.delete(f"/api/chats/{other}").status_code == 404  # outsider
+    assert b.delete(f"/api/chats/{other}").json() == {"ok": True}
+    assert [x["name"] for x in a.get(f"/api/projects/{pid}/chats").json()] == ["algemeen"]
+    assert [x["name"] for x in a.get(f"/api/projects/{pid}").json()["chats"]] == ["algemeen"]
+    assert a.get(f"/api/chats/{other}/messages").status_code == 404
+    assert a.post(f"/api/chats/{other}/messages", json={"content": "x"}).status_code == 404
+    assert a.patch(f"/api/chats/{other}", json={"name": "y"}).status_code == 404
+    assert a.delete(f"/api/chats/{other}").status_code == 404
+
+
+def test_only_creator_or_owner_deletes_chat(login):
+    (a, b, c), pid, _ = setup_project(login, "a@ict.nl", "b@ict.nl", "c@ict.nl")  # a is owner
+    by_b = b.post(f"/api/projects/{pid}/chats", json={"name": "van-b"}).json()
+    assert by_b["can_delete"] is True
+    by_b2 = b.post(f"/api/projects/{pid}/chats", json={"name": "ook-van-b"}).json()["id"]
+    flags = {x["name"]: x["can_delete"] for x in c.get(f"/api/projects/{pid}/chats").json()}
+    assert flags == {"algemeen": False, "van-b": False, "ook-van-b": False}
+    flags = {x["name"]: x["can_delete"] for x in a.get(f"/api/projects/{pid}").json()["chats"]}
+    assert flags == {"algemeen": True, "van-b": True, "ook-van-b": True}
+    assert c.delete(f"/api/chats/{by_b['id']}").status_code == 403  # other member
+    assert b.post(f"/api/projects/{pid}/chats", json={"name": "x"}).status_code == 200  # everyone may add
+    assert b.delete(f"/api/chats/{by_b['id']}").status_code == 200  # creator
+    assert a.delete(f"/api/chats/{by_b2}").status_code == 200  # project owner

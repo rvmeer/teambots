@@ -217,6 +217,11 @@ async function refreshProject() {
   S.project = await api(`/api/projects/${S.project.id}`);
   S.bots = await api(`/api/projects/${S.project.id}/bots`);
   S.members = await api(`/api/projects/${S.project.id}/members`);
+  if (S.view === 'chat' && !S.project.chats.some((c) => c.id === S.chatId)) {
+    S.chatId = null;
+    await openChat(S.project.chats[0] && S.project.chats[0].id);
+    return;
+  }
   render();
 }
 
@@ -315,8 +320,10 @@ function renderSide() {
     if (!on) continue;
     sc.append(h(`<div class="sec">Chats <button class="ib" id="newChat" title="Nieuwe chat">+</button></div>`));
     for (const c of p.chats) {
-      const it = h(`<div class="item ${S.view === 'chat' && S.chatId === c.id ? 'on' : ''}"><span class="lead">#</span><span class="grow">${esc(c.name)}</span></div>`);
+      const it = h(`<div class="item ${S.view === 'chat' && S.chatId === c.id ? 'on' : ''}"><span class="lead">#</span><span class="grow">${esc(c.name)}</span>
+        <button class="ib more" title="Chat-opties">⋯</button></div>`);
       it.onclick = guard(() => { closeSide(); return openChat(c.id); });
+      it.querySelector('.more').onclick = (ev) => { ev.stopPropagation(); chatMenu(ev.currentTarget, c); };
       sc.append(it);
     }
     sc.append(h(`<div class="sec">Bots <button class="ib" id="newBot" title="Nieuwe bot">+</button></div>`));
@@ -370,10 +377,28 @@ function renderTop() {
   top.innerHTML = `<button class="ib" id="menuBtn" title="Menu">☰</button>
     <span class="title">${esc(titles[S.view] || '')}</span>
     <span class="sub grow">${S.project && S.view !== 'admin' ? esc(S.project.name) : ''}</span>
-    ${S.view === 'chat' && chat ? '<button class="btn sm" id="renameChat">Hernoemen</button>' : ''}`;
+    ${S.view === 'chat' && chat ? '<button class="ib" id="chatMenu" title="Chat-opties">⋯</button>' : ''}`;
   $('#menuBtn').onclick = () => $('#app').classList.toggle('sideopen');
-  const rn = $('#renameChat');
-  if (rn) rn.onclick = () => dialog('Chat hernoemen', `<label class="field"><span>Naam</span><input name="name" required value="${esc(chat.name)}"></label>`, {
+  const cm = $('#chatMenu');
+  if (cm) cm.onclick = (ev) => { ev.stopPropagation(); chatMenu(cm, chat); };
+}
+
+function chatMenu(anchor, chat) {
+  popMenu(anchor, [
+    ['Hernoemen', () => renameChatDialog(chat)],
+    ...(chat.can_delete ? [['Verwijderen', () => deleteChatDialog(chat)]] : []),
+  ]);
+}
+
+function deleteChatDialog(chat) {
+  dialog('Chat verwijderen', `<p>Chat <b># ${esc(chat.name)}</b> verwijderen? De chat verdwijnt voor iedereen in het project; lopende bot-beurten worden gestopt.</p>`, {
+    ok: 'Verwijderen', danger: true,
+    onOk: async () => { await api(`/api/chats/${chat.id}`, { method: 'DELETE' }); await refreshProject(); },
+  });
+}
+
+function renameChatDialog(chat) {
+  dialog('Chat hernoemen', `<label class="field"><span>Naam</span><input name="name" required value="${esc(chat.name)}"></label>`, {
     onOk: async (d) => { await api(`/api/chats/${chat.id}`, { method: 'PATCH', body: { name: d.querySelector('[name=name]').value } }); await refreshProject(); },
   });
 }

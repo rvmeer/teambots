@@ -21,11 +21,21 @@ class DecisionIn(BaseModel):
     decision: str
 
 
+def can_delete(c: db.Chat, p: db.Project, user: db.User) -> bool:
+    """Only whoever added the chat, or the project owner, may delete it."""
+    return user.id in (c.created_by, p.owner_id)
+
+
+def chat_out(c: db.Chat, p: db.Project, user: db.User) -> dict:
+    return {"id": c.id, "name": c.name, "created_by": c.created_by, "can_delete": can_delete(c, p, user)}
+
+
 @router.get("/projects/{project_id}/chats")
 def list_chats(project_id: int, user: db.User = Depends(current_user), session: Session = Depends(db.get_session)):
     p = access.member_project(session, user, project_id)
-    rows = session.exec(select(db.Chat).where(db.Chat.project_id == p.id).order_by(db.Chat.id)).all()
-    return [{"id": c.id, "name": c.name} for c in rows]
+    rows = session.exec(select(db.Chat).where(db.Chat.project_id == p.id,
+                                     db.Chat.deleted_at == None).order_by(db.Chat.id)).all()  # noqa: E711
+    return [chat_out(c, p, user) for c in rows]
 
 
 @router.post("/projects/{project_id}/chats")
@@ -34,12 +44,12 @@ def create_chat(project_id: int, body: ChatIn, user: db.User = Depends(current_u
     p = access.member_project(session, user, project_id)
     if not body.name.strip():
         raise HTTPException(400, "Naam is verplicht")
-    c = db.Chat(project_id=p.id, name=body.name.strip())
+    c = db.Chat(project_id=p.id, name=body.name.strip(), created_by=user.id)
     session.add(c)
     session.commit()
     session.refresh(c)
     events.publish(p.id, {"type": "chats"})
-    return {"id": c.id, "name": c.name}
+    return chat_out(c, p, user)
 
 
 @router.patch("/chats/{chat_id}")
@@ -52,7 +62,22 @@ def rename_chat(chat_id: int, body: ChatIn, user: db.User = Depends(current_user
     session.add(c)
     session.commit()
     events.publish(p.id, {"type": "chats"})
-    return {"id": c.id, "name": c.name}
+    return chat_out(c, p, user)
+
+
+@router.delete("/chats/{chat_id}")
+async def delete_chat(chat_id: int, user: db.User = Depends(current_user), session: Session = Depends(db.get_session)):
+    """Soft delete, like bots: the chat disappears for everyone; its messages stay in the database.
+    Only whoever added the chat, or the project owner, may delete it."""
+    c, p = access.member_chat(session, user, chat_id)
+    if not can_delete(c, p, user):
+        raise HTTPException(403, "Alleen wie de chat heeft toegevoegd of de eigenaar van het project mag deze chat verwijderen")
+    c.deleted_at = db.now()
+    session.add(c)
+    session.commit()
+    await agent.stop_chat_turns(c.id)
+    events.publish(p.id, {"type": "chats"})
+    return {"ok": True}
 
 
 @router.get("/chats/{chat_id}/messages")
