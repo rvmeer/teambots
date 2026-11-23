@@ -3,6 +3,7 @@ import asyncio
 from collections import defaultdict
 from typing import AsyncIterator
 
+HEARTBEAT_SECONDS = 20  # well under Azure's four-minute idle timeout for TCP connections
 _subscribers: dict[int, set[tuple[asyncio.AbstractEventLoop, asyncio.Queue]]] = defaultdict(set)
 
 
@@ -12,11 +13,15 @@ def publish(project_id: int, event: dict) -> None:
         loop.call_soon_threadsafe(queue.put_nowait, event)
 
 
-async def subscribe(project_id: int) -> AsyncIterator[dict]:
+async def subscribe(project_id: int) -> AsyncIterator[dict | None]:
+    """Yields the project's events, and None after HEARTBEAT_SECONDS without one."""
     entry = (asyncio.get_running_loop(), asyncio.Queue())
     _subscribers[project_id].add(entry)
     try:
         while True:
-            yield await entry[1].get()
+            try:
+                yield await asyncio.wait_for(entry[1].get(), HEARTBEAT_SECONDS)
+            except asyncio.TimeoutError:
+                yield None
     finally:
         _subscribers[project_id].discard(entry)

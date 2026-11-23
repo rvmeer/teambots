@@ -259,3 +259,39 @@ def test_archiving_chat_stops_its_turns(login, agent_env):
         with Session(db.get_engine()) as s:
             return s.get(db.Turn, turn["id"]).status
     wait_for(lambda: status() == "stopped")
+
+
+@needs_tmux
+def test_open_approval_card_expires_when_the_turn_ends(login, agent_env):
+    (a,), pid, chat = setup_project(login, "a@ict.nl")
+    make_bot(a, pid)
+    _post(a, chat, "@dev " + tool("run_command", command="echo later"))
+    card = _approval(a, chat)
+    turn = next(t for t in a.get(f"/api/chats/{chat}/turns").json() if t["status"] == "running")
+    assert a.post(f"/api/turns/{turn['id']}/stop").status_code == 200
+    card = wait_for(lambda: next((m for m in messages(a, chat) if m["kind"] == "approval"
+                                  and m["meta"]["status"] == "expired"), None))
+    assert a.post(f"/api/approvals/{card['meta']['approval_id']}", json={"decision": "allow_once"}).status_code != 200
+
+
+def test_startup_expires_orphaned_approval_cards(login, agent_env):
+    from app import agent, db
+    (a,), pid, chat = setup_project(login, "a@ict.nl")
+    bot = make_bot(a, pid)
+    with db.Session(db.get_engine()) as s:
+        turn = db.Turn(bot_id=bot["id"], chat_id=chat, requested_by=1, status="running")
+        s.add(turn)
+        s.commit()
+        appr = db.Approval(turn_id=turn.id, tool="scm_push", args={})
+        s.add(appr)
+        s.commit()
+        msg = db.Message(project_id=pid, chat_id=chat, author_bot_id=bot["id"], turn_id=turn.id, kind="approval",
+                         content="dev wil scm_push uitvoeren", meta={"approval_id": appr.id, "status": "pending"})
+        s.add(msg)
+        s.commit()
+        appr.message_id = msg.id
+        s.add(appr)
+        s.commit()
+    agent.abandon_unfinished_turns()
+    card = next(m for m in messages(a, chat) if m["kind"] == "approval")
+    assert card["meta"]["status"] == "expired"

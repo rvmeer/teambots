@@ -242,11 +242,47 @@ async function openChat(chatId) {
 
 function connectEvents(projectId) {
   if (S.es) S.es.close();
-  S.es = new EventSource(`/api/projects/${projectId}/events`);
-  S.es.onmessage = (ev) => {
+  const es = new EventSource(`/api/projects/${projectId}/events`);
+  S.es = es;
+  let opened = false;
+  es.onmessage = (ev) => {
     let e; try { e = JSON.parse(ev.data); } catch (x) { return; }
     onEvent(e);
   };
+  // EventSource reconnects by itself, but events sent while it was away are lost: fetch the state again.
+  es.onopen = () => { if (opened) guard(resync)(); opened = true; };
+}
+
+async function resync() {
+  if (!S.project) return;
+  await refreshProject();
+  if (S.view !== 'chat' || !S.chatId) return;
+  const chatId = S.chatId;
+  const [messages, turns] = await Promise.all([api(`/api/chats/${chatId}/messages?limit=200`), api(`/api/chats/${chatId}/turns`)]);
+  if (S.chatId !== chatId) return;
+  const near = nearBottom();
+  S.messages = messages; S.turns = turns;
+  renderMessages(); renderRunning();
+  if (near) scrollDown();
+}
+
+// A phone or laptop waking up may hold a dead connection without knowing it: reconnect and catch up.
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible' && S.project && S.es && S.es.readyState !== EventSource.OPEN) {
+    connectEvents(S.project.id); guard(resync)();
+  }
+});
+
+// ---------------------------------------------------------------- unsent messages, kept per chat
+const drafts = {};
+const draftKey = (chatId) => `tb-draft-${chatId}`;
+function getDraft(chatId) {
+  if (chatId in drafts) return drafts[chatId];
+  try { return localStorage.getItem(draftKey(chatId)) || ''; } catch (x) { return ''; }
+}
+function setDraft(chatId, text) {
+  drafts[chatId] = text;
+  try { if (text) localStorage.setItem(draftKey(chatId), text); else localStorage.removeItem(draftKey(chatId)); } catch (x) { /* private mode */ }
 }
 
 function onEvent(e) {
@@ -593,7 +629,7 @@ function renderApproval(m) {
   const meta = m.meta || {};
   const pending = meta.status === 'pending';
   const mine = meta.requested_by === S.me.id;
-  const labels = { allow_once: 'Eenmalig toegestaan', allow_always: 'Altijd toegestaan in deze chat', deny: 'Geweigerd' };
+  const labels = { allow_once: 'Eenmalig toegestaan', allow_always: 'Altijd toegestaan in deze chat', deny: 'Geweigerd', expired: 'Verlopen' };
   const el = h(`<div class="askbox ${pending ? '' : 'done'}"><span class="t">${esc(m.content)}${pending && !mine ? ' <span class="muted">(wacht op wie de bot aansprak)</span>' : ''}${!pending ? ` · <b>${esc(labels[meta.status] || meta.status)}</b>` : ''}</span>
     ${pending ? `<button class="btn sm" data-d="allow_once" ${mine ? '' : 'disabled'}>Eenmalig toestaan</button>
     <button class="btn sm" data-d="allow_always" ${mine ? '' : 'disabled'}>Altijd toestaan</button>
@@ -670,8 +706,12 @@ function renderComposer() {
   dock.append(el);
   renderRunning();
   const ta = el.querySelector('textarea'); const send = el.querySelector('.send'); const file = el.querySelector('input[type=file]');
+  const chatId = S.chatId;
   let menu = null; let sel = 0; let matches = [];
-  const grow = () => { ta.style.height = 'auto'; ta.style.height = `${Math.min(ta.scrollHeight, 220)}px`; send.disabled = !ta.value.trim(); };
+  const grow = () => {
+    ta.style.height = 'auto'; ta.style.height = `${Math.min(ta.scrollHeight, 220)}px`; send.disabled = !ta.value.trim();
+    setDraft(chatId, ta.value);
+  };
   const closeMenu = () => { if (menu) menu.remove(); menu = null; };
   const mentionAt = () => { const m = /(^|\s)@([a-z0-9-]*)$/i.exec(ta.value.slice(0, ta.selectionStart)); return m ? m[2].toLowerCase() : null; };
   const showMenu = () => {
@@ -705,7 +745,7 @@ function renderComposer() {
     ev.preventDefault();
     const text = ta.value.trim(); if (!text) return;
     send.disabled = true;
-    const m = await api(`/api/chats/${S.chatId}/messages`, { method: 'POST', body: { content: text } });
+    const m = await api(`/api/chats/${chatId}/messages`, { method: 'POST', body: { content: text } });
     ta.value = ''; grow();
     if (!S.messages.some((x) => x.id === m.id)) { S.messages.push(m); renderMessages(); }
     scrollDown();
@@ -734,6 +774,7 @@ function renderComposer() {
     const stamp = new Date().toISOString().slice(0, 19).replace(/[-:]/g, '').replace('T', '-');
     upload(imgs.map((f, i) => new File([f], `plak-${stamp}${imgs.length > 1 ? `-${i + 1}` : ''}.${(f.type.split('/')[1] || 'png').replace('jpeg', 'jpg')}`, { type: f.type })));
   };
+  ta.value = getDraft(chatId); grow();
   ta.focus();
 }
 

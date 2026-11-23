@@ -135,3 +135,15 @@ def test_open_event_streams_do_not_use_up_database_connections(login):
     assert a.get("/api/me").status_code == 200
     assert time.monotonic() - started < 5
     stop.set()
+
+
+def test_idle_event_stream_sends_heartbeats(login, monkeypatch):
+    """Azure drops an idle TCP connection after about four minutes without telling the browser: keep it busy."""
+    from app import events
+    monkeypatch.setattr(events, "HEARTBEAT_SECONDS", 0.2)
+    a = login("a@ict.nl")
+    pid = _new_project(a)
+    with a.stream("GET", f"/api/projects/{pid}/events") as r:
+        lines = r.iter_lines()
+        assert next(lines) == ": connected"
+        assert next(l for l in lines if l) == ": ping"
