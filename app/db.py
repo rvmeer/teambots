@@ -162,7 +162,12 @@ _engine = None
 
 def configure(url: str) -> None:
     global _engine
-    _engine = create_engine(url, connect_args={"check_same_thread": False} if url.startswith("sqlite") else {})
+    if url.startswith("sqlite"):
+        # A SQLite connection costs nothing to open; no pool, so nothing long-lived can use it up.
+        from sqlalchemy.pool import NullPool
+        _engine = create_engine(url, connect_args={"check_same_thread": False}, poolclass=NullPool)
+    else:
+        _engine = create_engine(url)
 
 
 def get_engine():

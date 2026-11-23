@@ -110,3 +110,28 @@ def test_admin_without_membership_cannot_read_project(login):
     a, adm = login("a@ict.nl"), login("admin@ict.nl")
     pid = _new_project(a)
     assert adm.get(f"/api/projects/{pid}").status_code == 404
+
+
+def test_open_event_streams_do_not_use_up_database_connections(login):
+    """Every open browser tab keeps an event stream; that may not hold a database connection."""
+    import threading
+    a = login("a@ict.nl")
+    pid = _new_project(a)
+    stop, ready = threading.Event(), []
+
+    def listen():
+        with a.stream("GET", f"/api/projects/{pid}/events") as r:
+            next(r.iter_lines())
+            ready.append(1)
+            stop.wait(20)
+    threads = [threading.Thread(target=listen, daemon=True) for _ in range(20)]
+    for t in threads:
+        t.start()
+    import time
+    end = time.monotonic() + 15
+    while len(ready) < 20 and time.monotonic() < end:
+        time.sleep(0.05)
+    started = time.monotonic()
+    assert a.get("/api/me").status_code == 200
+    assert time.monotonic() - started < 5
+    stop.set()

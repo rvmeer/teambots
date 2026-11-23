@@ -1,7 +1,7 @@
 """SSE stream of a project's live events."""
 import json
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Request
 from fastapi.responses import StreamingResponse
 from sqlmodel import Session
 
@@ -12,8 +12,11 @@ router = APIRouter(prefix="/api")
 
 
 @router.get("/projects/{project_id}/events")
-def project_events(project_id: int, user: db.User = Depends(current_user), session: Session = Depends(db.get_session)):
-    access.member_project(session, user, project_id)
+def project_events(project_id: int, request: Request):
+    # No session dependency: it would stay open (one pooled connection) as long as the browser tab is open.
+    with Session(db.get_engine()) as session:
+        user = current_user(request, session)
+        access.member_project(session, user, project_id)
 
     async def stream():
         yield ": connected\n\n"
