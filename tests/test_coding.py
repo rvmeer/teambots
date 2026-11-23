@@ -72,6 +72,7 @@ def opt(name):
 prompt = a[a.index("-p") + 1]
 if "SLOW" in prompt:
     time.sleep(60)
+progress = "PROGRESS" in prompt
 sid = opt("--resume") or "s-new"
 mcp = json.load(open(opt("--mcp-config")))["mcpServers"]["teambots"]
 def out(o):
@@ -81,11 +82,36 @@ out({"type": "assistant", "session_id": sid, "message": {"content": [
     {"type": "text", "text": "ik kijk even"}, {"type": "tool_use", "id": "tu1", "name": "Bash", "input": {"command": "ls"}}]}})
 out({"type": "user", "session_id": sid, "message": {"content": [
     {"type": "tool_result", "tool_use_id": "tu1", "content": "a.txt"}]}})
+if progress:
+    out({"type": "system", "subtype": "thinking_tokens", "estimated_tokens": 50, "session_id": sid})
+    out({"type": "assistant", "session_id": sid, "message": {"content": [
+        {"type": "tool_use", "id": "tc1", "name": "TaskCreate", "input": {"subject": "Backend", "description": "x"}},
+        {"type": "tool_use", "id": "tc2", "name": "TaskCreate", "input": {"subject": "Frontend", "description": "y"}}]}})
+    out({"type": "user", "session_id": sid, "message": {"content": [
+        {"type": "tool_result", "tool_use_id": "tc1", "content": "Task #1 created successfully: Backend"},
+        {"type": "tool_result", "tool_use_id": "tc2", "content": [{"type": "text", "text": "Task #2 created successfully: Frontend"}]}]}})
+    out({"type": "assistant", "session_id": sid, "message": {"content": [
+        {"type": "tool_use", "id": "tu2", "name": "TaskUpdate", "input": {"taskId": "1", "status": "completed"}}]}})
+    out({"type": "user", "session_id": sid, "message": {"content": [
+        {"type": "tool_result", "tool_use_id": "tu2", "content": "Updated task #1 status"}]}})
+    out({"type": "assistant", "session_id": sid, "message": {"content": [
+        {"type": "text", "text": "Backend klaar. Nu de frontend."}]}})
+    out({"type": "assistant", "session_id": sid, "message": {"content": [
+        {"type": "tool_use", "id": "tu3", "name": "Bash", "input": {"command": "pytest"}}]}})
+    out({"type": "tool_progress", "tool_use_id": "tu3", "tool_name": "Bash", "elapsed_time_seconds": 65,
+         "session_id": sid})
+    time.sleep(1)  # one poll sees the running tool
+    out({"type": "user", "session_id": sid, "message": {"content": [
+        {"type": "tool_result", "tool_use_id": "tu3", "content": "ok"}]}})
+    out({"type": "assistant", "session_id": sid, "message": {"content": [{"type": "text", "text": "Alles klaar."}]}})
+    out({"type": "result", "subtype": "success", "is_error": False, "session_id": sid, "result": "Alles klaar."})
+    sys.exit(0)
 info = {"prompt": prompt, "resume": opt("--resume"), "model": opt("--model"),
         "skip": "--dangerously-skip-permissions" in a, "prompt_tool": opt("--permission-prompt-tool"),
         "mcp_url": mcp["url"], "mcp_auth": mcp["headers"]["Authorization"].startswith("Bearer tbt_"),
         "foundry": os.environ.get("CLAUDE_CODE_USE_FOUNDRY"), "base": os.environ.get("ANTHROPIC_FOUNDRY_BASE_URL"),
-        "key": os.environ.get("ANTHROPIC_FOUNDRY_API_KEY", "")[:4], "system": "Team" in opt("--append-system-prompt")}
+        "key": os.environ.get("ANTHROPIC_FOUNDRY_API_KEY", "")[:4], "system": "Team" in opt("--append-system-prompt"),
+        "tasks": os.environ.get("CLAUDE_CODE_ENABLE_TODO_TOOLS")}
 out({"type": "result", "subtype": "success", "is_error": False, "session_id": sid, "result": "KLAAR " + json.dumps(info)})
 '''
 
@@ -122,8 +148,9 @@ def test_coding_bot_runs_claude_code_and_resumes(login, fake_claude):
     assert "maak een README" in first["prompt"] and first["resume"] is None and first["model"] == "claude-opus-5-5"
     assert first["prompt_tool"] == "mcp__teambots__approve" and not first["skip"]
     assert first["mcp_url"].endswith(":8091/mcp") and first["mcp_auth"] and first["system"]
+    assert first["tasks"] == "1"
     assert first["foundry"] == "1" and first["base"].endswith(":8091/anthropic") and first["key"] == "tbt_"
-    steps = [m for m in messages(a, chat) if m["kind"] == "step"]
+    steps = [m for m in messages(a, chat) if m["kind"] == "step" and not m["meta"].get("note")]
     assert steps and steps[0]["meta"]["tool"] == "Bash" and steps[0]["meta"]["output"] == "a.txt"
     assert bridge._turns == {}  # the turn's token is revoked
     a.post(f"/api/chats/{chat}/messages", json={"content": "@coder en nu tests"})
@@ -152,3 +179,35 @@ def test_stop_kills_claude_code(login, fake_claude):
     assert time.monotonic() - started < 8
     import subprocess
     assert "SLOW" not in subprocess.run(["ps", "ax", "-o", "command"], capture_output=True, text=True).stdout
+
+
+def test_coding_bot_reports_progress(login, fake_claude, monkeypatch):
+    from app import events
+    published = []
+    real = events.publish
+    monkeypatch.setattr(events, "publish", lambda pid, e: (published.append(e), real(pid, e)))
+    (a,), pid, chat = setup_project(login, "a@ict.nl")
+    _coder(a, pid)
+    a.post(f"/api/chats/{chat}/messages", json={"content": "@coder PROGRESS"})
+    assert wait_for(lambda: bot_texts(a, chat)) == ["Alles klaar."]
+    turn = wait_for(lambda: next((t for t in a.get(f"/api/chats/{chat}/turns").json() if t["status"] == "done"), None))
+    p = turn["progress"]
+    assert p["steps"] == 5 and p["note"] == "Alles klaar." and p["started"]
+    assert p["todos"] == [{"text": "Backend", "status": "completed"}, {"text": "Frontend", "status": "pending"}]
+    running = [e["turn"]["progress"] for e in published if e["type"] == "turn" and e["turn"]["status"] == "running"]
+    bash = [r for r in running if r.get("tool") == "Bash" and r.get("activity") == "Bash: pytest"]
+    assert bash and bash[-1]["note"] == "Backend klaar. Nu de frontend."
+    from datetime import datetime, timezone
+    assert (datetime.now(timezone.utc) - datetime.fromisoformat(bash[-1]["since"])).total_seconds() >= 60
+    # In-between texts are steps too, the final answer only once.
+    notes = [m["content"] for m in messages(a, chat) if m["kind"] == "step" and m["meta"].get("note")]
+    assert notes == ["ik kijk even", "Backend klaar. Nu de frontend."]
+
+
+def test_progress_follows_todowrite():
+    from app.coding import Progress
+    p = Progress()
+    p.tool_use("t1", "TodoWrite", {"todos": [{"content": "A", "status": "completed"},
+                                             {"content": "B", "status": "in_progress"}]})
+    assert p.data["todos"] == [{"text": "A", "status": "completed"}, {"text": "B", "status": "in_progress"}]
+    assert p.data["activity"].startswith("TodoWrite") and p.data["steps"] == 1 and p.changed

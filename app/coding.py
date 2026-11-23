@@ -3,12 +3,15 @@ tool loop.
 
 `claude -p` runs in the background in the project container and writes stream-json to
 /tmp/tb-cc/<turn>/out.jsonl, which this module reads every POLL_SECONDS: tool use becomes step messages, the
-result becomes the bot's reply. Claude Code reaches the AI Foundry and TeamBots (approvals, DevOps) only
-through the bridge, with a token that is valid for this turn alone (see bridge.py).
+result becomes the bot's reply. In-between texts, thinking, tool heartbeats and the task list (TaskCreate/TaskUpdate,
+or TodoWrite in older versions) become the turn's progress for the run bar (see db.Turn.progress).
+Claude Code reaches the AI Foundry and TeamBots (approvals, DevOps) only through the bridge, with a token that is
+valid for this turn alone (see bridge.py).
 """
 import asyncio
 import json
 import os
+import re
 import shlex
 import time
 from datetime import datetime
@@ -22,6 +25,8 @@ BRIDGE_URL = os.environ.get("TB_BRIDGE_URL", f"http://172.30.0.1:{bridge.PORT}")
 POLL_SECONDS = 1.0
 MAX_MINUTES = 90
 OUTPUT_LIMIT = 4000  # characters of a tool result kept on its step message
+NOTE_LIMIT = 500  # characters of an in-between text shown in the run bar
+THINKING = "denkt na…"
 FIRST_TURN_MESSAGES = 20  # chat context for the first turn in a chat
 
 CODING_RULES = """You are {name}, a coding bot in the project "{project}" of TeamBots, working in the project's \
@@ -31,7 +36,9 @@ see. You were addressed by {requester} with @{handle}; your final answer is post
 - Other bots of this project use the same computer and files.
 - When you lack information or need a decision, ask the person whose role fits with their @handle in your final \
 answer and stop there; their next message in the chat comes back to you.
-- Azure DevOps works through the teambots MCP tools (scm_*), never with git credentials of your own."""
+- Azure DevOps works through the teambots MCP tools (scm_*), never with git credentials of your own.
+- The team follows your work live: for multi-step work, keep a task list with TaskCreate/TaskUpdate (or TodoWrite) \
+and write a short line of text when you move to the next part."""
 
 
 def _system(session: Session, ctx: tools.TurnContext, workspace: str) -> str:
@@ -79,12 +86,71 @@ def _summary(args: dict) -> str:
     return str(text)[:200]
 
 
+def _when(seconds_ago: float = 0) -> str:
+    return datetime.fromtimestamp(time.time() - seconds_ago, ZoneInfo("UTC")).isoformat()
+
+
+class Progress:
+    """The turn's progress, built from Claude Code's stream-json events."""
+
+    def __init__(self, started: str | None = None):
+        self.data = {"started": started or _when(), "steps": 0, "activity": "start Claude Code…", "since": _when()}
+        self.changed = False
+        self.tasks: dict[str, dict] = {}         # task id -> {"text", "status"} (TaskCreate/TaskUpdate)
+        self.creating: dict[str, dict] = {}      # tool_use id of a TaskCreate -> its task, until the result names its id
+
+    def set(self, **changes) -> None:
+        if any(self.data.get(k) != v for k, v in changes.items()):
+            self.data.update(changes)
+            self.changed = True
+
+    def _todos(self) -> None:
+        self.set(todos=[{"text": t["text"], "status": t["status"]} for t in self.tasks.values()
+                        if t["status"] != "deleted"])
+
+    def thinking(self) -> None:
+        if self.data.get("activity") != THINKING:
+            self.set(activity=THINKING, tool=None, since=_when())
+
+    def note(self, text: str) -> None:
+        self.set(note=text.strip()[:NOTE_LIMIT])
+
+    def tool_use(self, block_id: str, name: str, args: dict) -> None:
+        self.set(activity=f"{name}: {_summary(args)}", tool=name, since=_when(), steps=self.data["steps"] + 1)
+        if name == "TodoWrite" and isinstance(args.get("todos"), list):
+            self.tasks = {str(i): {"text": str(t.get("content", "")), "status": t.get("status", "pending")}
+                          for i, t in enumerate(args["todos"]) if isinstance(t, dict)}
+            self._todos()
+        elif name == "TaskCreate":
+            self.creating[block_id] = {"text": str(args.get("subject") or args.get("description") or "")[:120],
+                                       "status": "pending"}
+        elif name == "TaskUpdate" and str(args.get("taskId")) in self.tasks:
+            task = self.tasks[str(args["taskId"])]
+            task["status"] = args.get("status") or task["status"]
+            task["text"] = str(args.get("subject") or task["text"])[:120]
+            self._todos()
+
+    def tool_result(self, tool_use_id: str, output: str) -> None:
+        task = self.creating.pop(tool_use_id, None)
+        found = re.search(r"#(\d+)", output) if task else None
+        if found:
+            self.tasks[found.group(1)] = task
+            self._todos()
+        self.thinking()
+
+    def tool_progress(self, event: dict) -> None:
+        """A heartbeat of a running tool: its own clock is the better one."""
+        seconds = event.get("elapsed_time_seconds")
+        if event.get("tool_name") == self.data.get("tool") and isinstance(seconds, (int, float)) and seconds > 0:
+            self.set(since=_when(seconds))
+
+
 async def _sh(ctx: tools.TurnContext, script: str, stdin: bytes | None = None, timeout: float = 60):
     return await ctx.sandbox.run(ctx.project.id, ["sh", "-c", script], stdin, {}, timeout)
 
 
 async def run(session: Session, ctx: tools.TurnContext, cancel: asyncio.Event) -> str:
-    from .agent import add_message, _publish_message
+    from .agent import add_message, set_progress, _publish_message
     pid, bot = ctx.project.id, ctx.bot
     d = f"/tmp/tb-cc/{ctx.turn.id}"
     token = bridge.issue(ctx.turn.id, cancel)
@@ -100,7 +166,7 @@ async def run(session: Session, ctx: tools.TurnContext, cancel: asyncio.Event) -
            "ANTHROPIC_FOUNDRY_API_KEY": token, "ANTHROPIC_MODEL": bot.model,
            "ANTHROPIC_DEFAULT_OPUS_MODEL": bot.model, "ANTHROPIC_DEFAULT_SONNET_MODEL": bot.model,
            "ANTHROPIC_DEFAULT_HAIKU_MODEL": bot.model, "DISABLE_AUTOUPDATER": "1", "DISABLE_TELEMETRY": "1",
-           "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1"}
+           "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1", "CLAUDE_CODE_ENABLE_TODO_TOOLS": "1"}
     script = (f"cd {shlex.quote(workspace)}\n" + "".join(f"export {k}={shlex.quote(v)}\n" for k, v in env.items())
               + f'exec claude -p "$(cat {d}/prompt.txt)" --append-system-prompt "$(cat {d}/system.txt)" '
               + " ".join(shlex.quote(f) for f in flags) + f" > {d}/out.jsonl 2> {d}/err.log\n")
@@ -108,6 +174,8 @@ async def run(session: Session, ctx: tools.TurnContext, cancel: asyncio.Event) -
                                        "headers": {"Authorization": f"Bearer {token}"}}}}
     steps: dict[str, db.Message] = {}
     final, session_id, offset, buffer = None, None, 0, ""
+    progress = Progress((ctx.turn.progress or {}).get("started"))
+    note = None  # the latest in-between text; it becomes a step once more work follows (else it is the answer)
     try:
         await _sh(ctx, f"rm -rf {d} && mkdir -p {d} && chmod 700 {d}")
         for name, data in (("prompt.txt", _prompt(session, ctx)), ("system.txt", _system(session, ctx, workspace)),
@@ -139,21 +207,38 @@ async def run(session: Session, ctx: tools.TurnContext, cancel: asyncio.Event) -
                 except ValueError:
                     continue
                 session_id = event.get("session_id") or session_id
+                kind = event.get("type")
+                if kind == "tool_progress":
+                    progress.tool_progress(event)
+                elif kind == "system" and event.get("subtype") == "thinking_tokens":
+                    progress.thinking()
                 for block in (event.get("message") or {}).get("content") or []:
                     if not isinstance(block, dict):
                         continue
-                    if event.get("type") == "assistant" and block.get("type") == "tool_use":
+                    if kind == "assistant" and block.get("type") == "text" and (block.get("text") or "").strip():
+                        note = block["text"].strip()
+                        progress.note(note)
+                    elif kind == "assistant" and block.get("type") in ("thinking", "redacted_thinking"):
+                        progress.thinking()
+                    elif kind == "assistant" and block.get("type") == "tool_use":
+                        if note:
+                            add_message(session, pid, chat_id=ctx.chat.id, author_bot_id=bot.id, turn_id=ctx.turn.id,
+                                        kind="step", content=note,
+                                        meta={"note": True, "tool": "", "args": {}, "output": ""})
+                            note = None
                         args = block.get("input") or {}
+                        progress.tool_use(block.get("id", ""), str(block.get("name")), args)
                         steps[block.get("id", "")] = add_message(
                             session, pid, chat_id=ctx.chat.id, author_bot_id=bot.id, turn_id=ctx.turn.id, kind="step",
                             content=f"{block.get('name')}: {_summary(args)}",
                             meta={"tool": block.get("name"), "args": args, "output": ""})
-                    elif event.get("type") == "user" and block.get("type") == "tool_result":
+                    elif kind == "user" and block.get("type") == "tool_result":
+                        out = block.get("content")
+                        if isinstance(out, list):
+                            out = "\n".join(p.get("text", "") for p in out if isinstance(p, dict))
+                        progress.tool_result(block.get("tool_use_id", ""), str(out))
                         step = steps.get(block.get("tool_use_id", ""))
                         if step is not None:
-                            out = block.get("content")
-                            if isinstance(out, list):
-                                out = "\n".join(p.get("text", "") for p in out if isinstance(p, dict))
                             step.meta = {**step.meta, "output": str(out)[:OUTPUT_LIMIT]}
                             session.add(step)
                             session.commit()
@@ -161,6 +246,9 @@ async def run(session: Session, ctx: tools.TurnContext, cancel: asyncio.Event) -
                 if event.get("type") == "result":
                     final = event.get("result") or ("Claude Code stopte met een fout." if event.get("is_error")
                                                     else "")
+            if progress.changed:  # at most once per poll, so the database stays calm
+                set_progress(session, pid, ctx.turn, **progress.data)
+                progress.changed = False
             if done and final is None and not chunk:
                 err = (await _sh(ctx, f"tail -c 1500 {d}/err.log 2>/dev/null")).output.strip()
                 final = "Claude Code stopte zonder antwoord." + (f"\n\n```\n{err}\n```" if err else "")

@@ -5,6 +5,7 @@
 const S = {
   me: null, config: {}, projects: [], project: null, bots: [], chatId: null, messages: [], turns: [],
   view: 'empty', models: null, es: null,
+  workOpen: {}, // turn id -> whether its "Stappen" are open, once someone clicked them
 };
 
 // ---------------------------------------------------------------- helpers
@@ -254,8 +255,11 @@ function onEvent(e) {
     if (S.view === 'chat') renderMessages();
   } else if (e.type === 'turn' && e.chat_id === S.chatId) {
     const i = S.turns.findIndex((t) => t.id === e.turn.id);
+    const was = i >= 0 ? S.turns[i].status : null;
     if (i >= 0) S.turns[i] = e.turn; else S.turns.unshift(e.turn);
-    if (S.view === 'chat') renderRunning();
+    if (S.view !== 'chat') return;
+    if (was !== e.turn.status && !isLive(e.turn)) { const near = nearBottom(); renderMessages(); if (near) scrollDown(); } // fold its steps
+    else renderRunning();
   } else if (['bots', 'chats', 'project', 'members'].includes(e.type)) {
     guard(refreshProject)();
   } else if (e.type === 'files' && S.view === 'files') {
@@ -446,13 +450,30 @@ function renderView() {
 function nearBottom() { const v = $('#view'); return v && v.scrollHeight - v.scrollTop - v.clientHeight < 120; }
 function scrollDown() { const v = $('#view'); if (v) v.scrollTop = v.scrollHeight; }
 
+const isLive = (t) => t.status === 'running' || t.status === 'queued';
+const pad2 = (n) => String(n).padStart(2, '0');
+function sinceText(iso) {
+  const t = new Date(iso).getTime(); if (!iso || isNaN(t)) return '';
+  const s = Math.max(0, Math.floor((Date.now() - t) / 1000)); const m = Math.floor(s / 60);
+  return m >= 60 ? `${Math.floor(m / 60)}:${pad2(m % 60)}:${pad2(s % 60)}` : `${m}:${pad2(s % 60)}`;
+}
+// Times in the run bar count on locally between progress updates.
+setInterval(() => document.querySelectorAll('[data-since]').forEach((el) => { el.textContent = sinceText(el.dataset.since); }), 1000);
+
+function openWork(turnId) {
+  S.workOpen[turnId] = true;
+  const w = document.querySelector(`[data-work="${turnId}"]`);
+  if (w) { w.open = true; w.scrollIntoView({ block: 'end', behavior: 'smooth' }); }
+}
+
 function renderMessages() {
   const col = $('#col');
   col.replaceChildren();
   if (!S.messages.length) {
     col.append(h(`<div class="empty"><p>Nog geen berichten. Spreek een bot aan met <span class="mention">@naam</span>.</p></div>`));
   }
-  // Steps and approvals of a turn are folded into one line under the bot's name.
+  // Steps and approvals of a turn are folded into one line under the bot's name; open while the turn runs.
+  const live = new Set(S.turns.filter(isLive).map((t) => t.id));
   let work = null; let workTurn = null;
   for (const m of S.messages) {
     if (m.kind === 'step' || m.kind === 'approval' || m.kind === 'relogin') {
@@ -463,8 +484,15 @@ function renderMessages() {
         col.append(wrap);
         workTurn = m.turn_id;
         work._n = 0;
+        work.dataset.work = m.turn_id;
+        work.open = S.workOpen[m.turn_id] ?? live.has(m.turn_id);
+        const w = work; const tid = m.turn_id;
+        w.querySelector('summary').onclick = () => { S.workOpen[tid] = !w.open; };
       }
-      if (m.kind === 'step') {
+      if (m.kind === 'step' && m.meta && m.meta.note) {
+        const note = h(`<div class="stepnote"></div>`); note.innerHTML = md(m.content);
+        work.querySelector('.steps').append(note);
+      } else if (m.kind === 'step') {
         work._n++;
         work.querySelector('[data-n]').textContent = `${work._n} ${work._n === 1 ? 'stap' : 'stappen'}`;
         work.querySelector('.steps').append(renderStep(m));
@@ -530,10 +558,26 @@ function renderRunning() {
   bar.replaceChildren();
   for (const t of active) {
     const bot = S.bots.find((b) => b.id === t.bot_id);
-    const row = h(`<div class="running">${t.status === 'running' ? '<span class="spin"></span>' : ''}
-      <span class="grow">${esc(bot ? bot.name : 'Bot')} ${t.status === 'running' ? 'is bezig' : 'wacht op zijn beurt'}</span>
-      <button class="cbtn stop">Stop</button></div>`);
-    row.querySelector('button').onclick = guard(() => api(`/api/turns/${t.id}/stop`, { method: 'POST' }));
+    const p = t.progress || {};
+    const name = esc(bot ? bot.name : 'Bot');
+    let line;
+    if (t.status !== 'running') line = `${name} wacht op zijn beurt`;
+    else if (!p.activity) line = `${name} is bezig`;
+    else {
+      line = `<b>${name}</b> · <span class="act">${esc(p.activity)}</span>`
+        + (p.since ? ` <span class="muted">(<span data-since="${esc(p.since)}">${sinceText(p.since)}</span>)</span>` : '')
+        + (p.steps ? ` · ${p.steps} ${p.steps === 1 ? 'stap' : 'stappen'}` : '')
+        + (p.started ? ` · <span data-since="${esc(p.started)}">${sinceText(p.started)}</span>` : '');
+    }
+    const todos = t.status === 'running' && Array.isArray(p.todos) ? p.todos : [];
+    const mark = { completed: '☑', in_progress: '▶' };
+    const row = h(`<div class="running ${t.status === 'running' ? 'live' : ''}" ${t.status === 'running' ? 'title="Klik om de stappen te zien"' : ''}>
+      <div class="rline">${t.status === 'running' ? '<span class="spin"></span>' : ''}<span class="grow">${line}</span>
+      <button class="cbtn stop">Stop</button></div>
+      ${t.status === 'running' && p.note ? `<div class="rnote">${esc(p.note)}</div>` : ''}
+      ${todos.length ? `<div class="rtodos">${todos.map((d) => `<span class="todo ${esc(d.status)}">${mark[d.status] || '☐'} ${esc(d.text)}</span>`).join('')}</div>` : ''}</div>`);
+    row.querySelector('button').onclick = guard((ev) => { ev.stopPropagation(); return api(`/api/turns/${t.id}/stop`, { method: 'POST' }); });
+    if (t.status === 'running') row.onclick = () => openWork(t.id);
     bar.append(row);
   }
 }

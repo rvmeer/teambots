@@ -119,6 +119,16 @@ def test_read_file_needs_no_approval(login, agent_env):
     assert wait_for(lambda: bot_texts(a, chat))[0].startswith("RESULT:")
 
 
+def test_chat_bot_reports_progress(login, agent_env):
+    (a,), pid, chat = setup_project(login, "a@ict.nl")
+    make_bot(a, pid)
+    _post(a, chat, "@dev " + tool("list_files", path="."))
+    wait_for(lambda: bot_texts(a, chat))
+    turn = wait_for(lambda: next((t for t in a.get(f"/api/chats/{chat}/turns").json() if t["status"] == "done"), None))
+    p = turn["progress"]
+    assert p["steps"] == 1 and p["started"] and p["since"] and p["activity"] == "denkt na…"
+
+
 def test_same_bot_two_chats_is_queued(login, agent_env):
     (a,), pid, chat = setup_project(login, "a@ict.nl")
     chat2 = a.post(f"/api/projects/{pid}/chats", json={"name": "twee"}).json()["id"]
