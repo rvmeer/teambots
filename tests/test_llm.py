@@ -55,7 +55,7 @@ def test_list_deployments_filters_non_chat(monkeypatch):
 
 
 def test_models_route(login):
-    assert login("a@ict.nl").get("/api/models").json() == [{"name": "gpt-4o", "model": "gpt-4o"}]
+    assert login("a@ict.nl").get("/api/models").json() == [{"name": "gpt-4o", "model": "gpt-4o", "format": "OpenAI"}]
 
 
 TOOLS = [{"type": "function", "function": {"name": "run_command", "description": "Run it",

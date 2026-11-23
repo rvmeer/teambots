@@ -1,5 +1,7 @@
 """Bots of a project. Every member may create, change and delete them."""
 from fastapi import APIRouter, Depends, HTTPException
+from typing import Literal
+
 from pydantic import BaseModel
 from sqlmodel import Session, select
 
@@ -16,6 +18,7 @@ class BotIn(BaseModel):
     instructions: str = ""
     auto_approve: bool = False
     scm_enabled: bool = False
+    kind: Literal["chat", "coding"] = "chat"
 
 
 class BotPatch(BaseModel):
@@ -28,16 +31,19 @@ class BotPatch(BaseModel):
 
 def bot_out(b: db.Bot) -> dict:
     return {"id": b.id, "project_id": b.project_id, "name": b.name, "handle": b.handle, "model": b.model,
-            "instructions": b.instructions, "auto_approve": b.auto_approve, "scm_enabled": b.scm_enabled}
+            "instructions": b.instructions, "auto_approve": b.auto_approve, "scm_enabled": b.scm_enabled,
+            "kind": b.kind, "engine": b.engine}
 
 
-async def _check_model(model: str) -> None:
+async def _check_model(model: str, kind: str = "chat") -> None:
     try:
-        names = {m.name for m in await llm.list_deployments()}
+        deployments = {m.name: m for m in await llm.list_deployments()}
     except Exception as e:
         raise HTTPException(502, f"Kon de modellen niet ophalen: {e}")
-    if model not in names:
+    if model not in deployments:
         raise HTTPException(400, f"Model '{model}' is geen deployment in de AI Foundry")
+    if kind == "coding" and deployments[model].format != "Anthropic":
+        raise HTTPException(400, "Een coding-bot (Claude Code) heeft een Claude-model nodig")
 
 
 def _check_handle(session: Session, project_id: int, handle: str, bot_id: int | None = None) -> None:
@@ -67,9 +73,10 @@ async def create_bot(project_id: int, body: BotIn, user: db.User = Depends(curre
     p = access.member_project(session, user, project_id)
     handle = handle_for(body.name)
     _check_handle(session, p.id, handle)
-    await _check_model(body.model)
+    await _check_model(body.model, body.kind)
     b = db.Bot(project_id=p.id, name=body.name.strip(), handle=handle, model=body.model,
-               instructions=body.instructions, auto_approve=body.auto_approve, scm_enabled=body.scm_enabled)
+               instructions=body.instructions, auto_approve=body.auto_approve, scm_enabled=body.scm_enabled,
+               kind=body.kind, engine="claude-code" if body.kind == "coding" else "")
     session.add(b)
     session.commit()
     session.refresh(b)
@@ -83,7 +90,7 @@ async def patch_bot(bot_id: int, body: BotPatch, user: db.User = Depends(current
     b, p = access.member_bot(session, user, bot_id)
     data = body.model_dump(exclude_none=True)
     if "model" in data:
-        await _check_model(data["model"])
+        await _check_model(data["model"], b.kind)
     if "name" in data:
         handle = handle_for(data["name"])
         _check_handle(session, p.id, handle, b.id)

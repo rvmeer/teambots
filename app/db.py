@@ -50,6 +50,7 @@ class Project(SQLModel, table=True):
     scm_project: Optional[str] = None
     last_used_at: Optional[datetime] = None
     created_at: datetime = Field(default_factory=now)
+    memory_gb: int = 2  # memory of the project computer; set by TeamBots admins
 
 
 class Membership(SQLModel, table=True):
@@ -80,6 +81,8 @@ class Bot(SQLModel, table=True):
     model: str = ""
     auto_approve: bool = False
     scm_enabled: bool = False
+    kind: str = "chat"  # "chat": TeamBots' own tool loop; "coding": a coding agent (engine) in the project computer
+    engine: str = ""    # for kind "coding": "claude-code"
     deleted_at: Optional[datetime] = None
     created_at: datetime = Field(default_factory=now)
 
@@ -126,6 +129,15 @@ class Question(SQLModel, table=True):
     answered_at: Optional[datetime] = None
 
 
+class CodingSession(SQLModel, table=True):
+    """The coding agent's own session per bot and chat, so a conversation continues (--resume)."""
+    id: Optional[int] = Field(default=None, primary_key=True)
+    bot_id: int = Field(foreign_key="bot.id", index=True)
+    chat_id: int = Field(foreign_key="chat.id")
+    session_id: str
+    updated_at: datetime = Field(default_factory=now)
+
+
 class Approval(SQLModel, table=True):
     id: Optional[int] = Field(default=None, primary_key=True)
     turn_id: int = Field(foreign_key="turn.id")
@@ -161,7 +173,9 @@ def get_engine():
 
 # Columns added after the first release; create_all does not add columns to existing tables.
 _ADDED_COLUMNS = {"membership": {"handle": "VARCHAR NOT NULL DEFAULT ''",
-                                 "description": "VARCHAR NOT NULL DEFAULT ''"}}
+                                 "description": "VARCHAR NOT NULL DEFAULT ''"},
+                  "bot": {"kind": "VARCHAR NOT NULL DEFAULT 'chat'", "engine": "VARCHAR NOT NULL DEFAULT ''"},
+                  "project": {"memory_gb": "INTEGER NOT NULL DEFAULT 2"}}
 
 
 def init_db() -> None:

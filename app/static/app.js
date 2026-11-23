@@ -604,12 +604,21 @@ function personDialog(m) {
 
 async function botDialog(bot) {
   if (!S.models) { try { S.models = await api('/api/models'); } catch (e) { S.models = []; toast(e.message, true); } }
-  const models = S.models.map((m) => m.name);
-  if (bot && bot.model && !models.includes(bot.model)) models.unshift(bot.model);
+  const kind = bot ? bot.kind : 'chat';
+  const modelsFor = (k) => {
+    const list = S.models.filter((m) => k !== 'coding' || m.format === 'Anthropic').map((m) => m.name);
+    if (bot && bot.model && !list.includes(bot.model)) list.unshift(bot.model);
+    return list;
+  };
+  const options = (k) => modelsFor(k).map((m) => `<option ${bot && bot.model === m ? 'selected' : ''}>${esc(m)}</option>`).join('');
   const linked = !!S.project.scm;
   const d = dialog(bot ? `Bot ${bot.name}` : 'Nieuwe bot', `
     <label class="field"><span>Naam</span><input name="name" required value="${esc(bot ? bot.name : '')}"><small>Aanspreken met @${esc(bot ? bot.handle : 'naam')}</small></label>
-    <label class="field"><span>Model</span><select name="model">${models.map((m) => `<option ${bot && bot.model === m ? 'selected' : ''}>${esc(m)}</option>`).join('')}</select>
+    <label class="field"><span>Soort</span><select name="kind" ${bot ? 'disabled' : ''}>
+      <option value="chat" ${kind === 'chat' ? 'selected' : ''}>Chatbot</option>
+      <option value="coding" ${kind === 'coding' ? 'selected' : ''}>Coding-bot (Claude Code)</option></select>
+      <small>Een coding-bot draait Claude Code op de projectcomputer en werkt zelfstandig in /workspace. De soort ligt vast na het aanmaken.</small></label>
+    <label class="field"><span>Model</span><select name="model">${options(kind)}</select>
       <small>Deployments in AI Foundry tandi-openai.</small></label>
     <label class="field"><span>Instructies</span><textarea name="instructions" rows="5">${esc(bot ? bot.instructions : '')}</textarea></label>
     <label class="check"><input type="checkbox" name="auto_approve" ${bot && bot.auto_approve ? 'checked' : ''}><span>Commando's automatisch goedkeuren
@@ -624,12 +633,15 @@ async function botDialog(bot) {
         instructions: dl.querySelector('[name=instructions]').value,
         auto_approve: dl.querySelector('[name=auto_approve]').checked, scm_enabled: dl.querySelector('[name=scm_enabled]').checked,
       };
+      if (!bot) body.kind = dl.querySelector('[name=kind]').value;
       if (!body.model) throw new Error('Kies een model');
       if (bot) await api(`/api/bots/${bot.id}`, { method: 'PATCH', body });
       else await api(`/api/projects/${S.project.id}/bots`, { method: 'POST', body });
       await refreshProject();
     },
   });
+  const kindSel = d.querySelector('[name=kind]');
+  kindSel.onchange = () => { d.querySelector('[name=model]').innerHTML = options(kindSel.value); };
   const del = d.querySelector('[data-del]');
   if (del) del.onclick = guard(async () => {
     if (!confirm(`Bot ${bot.name} verwijderen? Zijn berichten blijven staan.`)) return;
@@ -753,12 +765,17 @@ async function showAdmin() {
   S.view = 'admin'; render();
   const rows = await api('/api/admin/projects');
   const col = $('#col');
-  col.innerHTML = `<div class="page"><h1>Beheer</h1><p class="muted">Alle projecten. Je ziet geen inhoud van projecten waar je geen lid van bent. Een gearchiveerd project is voor niemand toegankelijk; de gegevens blijven bewaard.</p><h2>Projecten</h2><div id="adm"></div></div>`;
+  col.innerHTML = `<div class="page"><h1>Beheer</h1><p class="muted">Alle projecten. Je ziet geen inhoud van projecten waar je geen lid van bent. Een gearchiveerd project is voor niemand toegankelijk; de gegevens blijven bewaard. Het geheugen per projectcomputer delen alle projecten samen (16 GB op de VM).</p><h2>Projecten</h2><div id="adm"></div></div>`;
   const box = $('#adm');
   if (!rows.length) box.append(h(`<div class="none">Geen projecten.</div>`));
   for (const r of rows) {
     const row = h(`<div class="li"><div class="tx">${esc(r.name)} ${r.archived ? '<span class="tag warn">gearchiveerd</span>' : ''}<small>${esc(r.owner_email)} · ${r.member_count} ${r.member_count === 1 ? 'lid' : 'leden'}</small></div>
-      <div class="li-act"><button class="btn sm ${r.archived ? '' : 'danger'}">${r.archived ? 'Terugzetten' : 'Archiveren'}</button></div></div>`);
+      <div class="li-act"><select class="mem" title="Geheugen van de projectcomputer">${[2, 4, 8].map((g) => `<option value="${g}" ${r.memory_gb === g ? 'selected' : ''}>${g} GB</option>`).join('')}</select>
+      <button class="btn sm ${r.archived ? '' : 'danger'}">${r.archived ? 'Terugzetten' : 'Archiveren'}</button></div></div>`);
+    row.querySelector('select.mem').onchange = guard(async (ev) => {
+      await api(`/api/admin/projects/${r.id}`, { method: 'PATCH', body: { memory_gb: Number(ev.target.value) } });
+      toast(`${r.name}: ${ev.target.value} GB geheugen`);
+    });
     row.querySelector('button').onclick = guard(async () => {
       if (!r.archived && !confirm(`${r.name} archiveren? Niemand kan er dan nog bij.`)) return;
       await api(`/api/admin/projects/${r.id}/${r.archived ? 'restore' : 'archive'}`, { method: 'POST' });

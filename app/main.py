@@ -35,9 +35,23 @@ async def _idle_loop():
             logging.exception("idle check failed")
 
 
+async def _send_memory_settings() -> None:
+    """sandboxd keeps no state; after a restart it learns each project's memory from the app again."""
+    from sqlmodel import Session, select
+    from .sandbox import get_sandbox
+    with Session(db.get_engine()) as session:
+        rows = session.exec(select(db.Project).where(db.Project.memory_gb != 2)).all()
+    for p in rows:
+        try:
+            await get_sandbox().set_memory(p.id, p.memory_gb)
+        except Exception:
+            logging.exception("could not set memory for project %s", p.id)
+
+
 @asynccontextmanager
 async def _lifespan(app: FastAPI):
     app.state.loop = asyncio.get_running_loop()
+    await _send_memory_settings()
     task = asyncio.create_task(_idle_loop())
     yield
     task.cancel()
