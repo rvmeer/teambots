@@ -64,8 +64,13 @@ MSG
   fi
 fi
 echo "$APP_ID" > "$STATE/app-id"
-scope_id() { az ad sp show --id "$1" --query "oauth2PermissionScopes[?value=='$2'].id | [0]" -o tsv; }
-cat > "$STATE/permissions.json" <<JSON
+if [ -n "${TB_CLIENT_ID:-}" ]; then
+  # A registration handed over by an Entra admin: we are not its owner, so do not try to update it.
+  OWN_APP=0
+  echo "  app $APP_ID van TB_CLIENT_ID, wordt niet bijgewerkt (redirect URI en permissies beheert de Entra-beheerder)"
+else
+  scope_id() { az ad sp show --id "$1" --query "oauth2PermissionScopes[?value=='$2'].id | [0]" -o tsv; }
+  cat > "$STATE/permissions.json" <<JSON
 [
   {"resourceAppId": "$GRAPH_API", "resourceAccess": [
     {"id": "$(scope_id $GRAPH_API openid)", "type": "Scope"},
@@ -76,13 +81,14 @@ cat > "$STATE/permissions.json" <<JSON
     {"id": "$(scope_id $DEVOPS_API user_impersonation)", "type": "Scope"}]}
 ]
 JSON
-if az ad app update --id "$APP_ID" --web-redirect-uris "https://$FQDN/auth/callback" \
-     --required-resource-accesses "@$STATE/permissions.json" 2>/dev/null; then
-  OWN_APP=1
-  az ad sp show --id "$APP_ID" -o none 2>/dev/null || az ad sp create --id "$APP_ID" -o none
-else
-  OWN_APP=0
-  echo "  Let op: kan app $APP_ID niet bijwerken (geen eigenaar). Controleer redirect URI en permissies zelf."
+  if az ad app update --id "$APP_ID" --web-redirect-uris "https://$FQDN/auth/callback" \
+       --required-resource-accesses "@$STATE/permissions.json" 2>/dev/null; then
+    OWN_APP=1
+    az ad sp show --id "$APP_ID" -o none 2>/dev/null || az ad sp create --id "$APP_ID" -o none
+  else
+    OWN_APP=0
+    echo "  Let op: kan app $APP_ID niet bijwerken (geen eigenaar). Controleer redirect URI en permissies zelf."
+  fi
 fi
 echo "  client id $APP_ID"
 
