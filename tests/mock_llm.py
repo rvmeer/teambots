@@ -82,3 +82,35 @@ async def messages(request: Request, api_key: str = Header(default="", alias="x-
     return {"id": "msg_x", "type": "message", "role": "assistant", "model": body["model"], "content": content,
             "stop_reason": "tool_use" if content[-1]["type"] == "tool_use" else "end_turn",
             "usage": {"input_tokens": 1, "output_tokens": 1}}
+
+
+@app.post("/openai/v1/responses")
+async def responses(request: Request, api_key: str = Header(default="", alias="api-key")):
+    """Same script in the Responses format (OpenAI reasoning models such as Sol). A tool call comes with a
+    reasoning item that has to go back unchanged."""
+    if api_key != API_KEY:
+        raise HTTPException(401, "bad key")
+    body = await request.json()
+    SEEN["requests"] = (SEEN["requests"] + [body])[-50:]
+    last = body["input"][-1]
+    if last.get("type") == "function_call_output":
+        out = [{"type": "message", "role": "assistant", "content": [
+            {"type": "output_text", "text": f"RESULT: {last['output']}"}]}]
+    else:
+        parts = last["content"] if isinstance(last["content"], list) else [{"type": "input_text", "text": last["content"]}]
+        text = " ".join(p.get("text", "") for p in parts if p["type"] == "input_text")
+        images = [p["image_url"] for p in parts if p["type"] == "input_image"]
+        if images:
+            header, data = images[-1].split(",", 1)
+            reply = f"IMAGE: {header[5:].split(';')[0]} {len(base64.b64decode(data))}"
+            out = [{"type": "message", "role": "assistant", "content": [{"type": "output_text", "text": reply}]}]
+        elif "TOOL:" in text and body.get("tools"):
+            call = json.loads(text.split("TOOL:", 1)[1].strip())
+            out = [{"type": "reasoning", "id": "rs_1", "summary": [], "encrypted_content": "enc-mock"},
+                   {"type": "function_call", "id": "fc_1", "call_id": "call_" + uuid.uuid4().hex[:12],
+                    "name": call["name"], "arguments": json.dumps(call.get("arguments", {}))}]
+        else:
+            out = [{"type": "message", "role": "assistant", "content": [
+                {"type": "output_text", "text": f"ECHO[{body['model']}]: {text}"}]}]
+    return {"id": "resp_x", "object": "response", "model": body["model"], "output": out,
+            "usage": {"input_tokens": 1, "output_tokens": 1}}

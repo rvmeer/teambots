@@ -165,3 +165,39 @@ def test_rate_limit_gives_up_with_a_clear_message(monkeypatch):
     with pytest.raises(RuntimeError, match="te veel aanvragen"):
         asyncio.run(llm.chat("claude-opus-5-5", [{"role": "user", "content": "hoi"}], []))
     assert len(waits) == llm.RATE_LIMIT_RETRIES and max(waits) == llm.RATE_LIMIT_MAX_WAIT
+
+
+def test_sol_uses_the_responses_api(mock_transport, monkeypatch):
+    """Sol takes function tools only through the Responses API."""
+    monkeypatch.setenv("TB_MODELS", "gpt-4o,gpt-6.2-sol")
+    history = [{"role": "system", "content": "Je bent Dev."},
+               {"role": "user", "content": 'TOOL:{"name":"run_command","arguments":{"command":"ls"}}'}]
+    reply = asyncio.run(llm.chat("gpt-6.2-sol", history, TOOLS))
+    body = mock_llm.SEEN["requests"][-1]
+    assert body["model"] == "gpt-6.2-sol" and body["instructions"] == "Je bent Dev." and body["store"] is False
+    assert body["include"] == ["reasoning.encrypted_content"]
+    assert body["tools"] == [{"type": "function", "name": "run_command", "description": "Run it",
+                              "parameters": {"type": "object", "properties": {}}}]
+    call = reply["tool_calls"][0]
+    assert call["function"]["name"] == "run_command" and json.loads(call["function"]["arguments"]) == {"command": "ls"}
+    history += [{"role": "assistant", "content": reply["content"], "tool_calls": reply["tool_calls"],
+                 "_blocks": reply["_blocks"]},
+                {"role": "tool", "tool_call_id": call["id"], "content": "a.txt"}]
+    final = asyncio.run(llm.chat("gpt-6.2-sol", history, TOOLS))
+    assert final["content"] == "RESULT: a.txt" and not final.get("tool_calls")
+    sent = mock_llm.SEEN["requests"][-1]["input"]
+    assert sent[1]["type"] == "reasoning" and sent[1]["encrypted_content"] == "enc-mock"  # passed back unchanged
+    assert sent[2]["type"] == "function_call" and sent[3] == {"type": "function_call_output", "call_id": call["id"],
+                                                               "output": "a.txt"}
+
+
+def test_responses_translates_images_and_plain_turns():
+    instructions, items = llm._to_responses([
+        {"role": "system", "content": "S"}, {"role": "user", "content": "a"},
+        {"role": "assistant", "content": "b"},
+        {"role": "user", "content": [{"type": "text", "text": "x.png:"},
+                                     {"type": "image_url", "image_url": {"url": "data:image/png;base64,QUJD"}}]}])
+    assert instructions == "S"
+    assert items == [{"role": "user", "content": "a"}, {"role": "assistant", "content": "b"},
+                     {"role": "user", "content": [{"type": "input_text", "text": "x.png:"},
+                                                  {"type": "input_image", "image_url": "data:image/png;base64,QUJD"}]}]

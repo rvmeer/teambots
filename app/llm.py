@@ -1,10 +1,11 @@
 """Chat on the AI Foundry `tandi-openai` with the VM's managed identity, and the list of chat
 deployments from Azure Resource Manager.
 
-The rest of the app speaks the OpenAI chat format. OpenAI deployments get it as is (chat completions);
-Anthropic (Claude) deployments only offer the Anthropic Messages API, so `chat` translates both ways.
-An assistant reply from Claude carries its raw content blocks in `_blocks`: thinking blocks are signed
-and the API wants them back unchanged after a tool call.
+The rest of the app speaks the OpenAI chat format. OpenAI deployments get it as is (chat completions).
+Two kinds need another API, and `chat` translates both ways: Anthropic (Claude) deployments only offer the
+Anthropic Messages API, and Sol models take function tools only through the Responses API. Their replies
+carry the raw output in `_blocks` (Claude's signed thinking, Sol's encrypted reasoning): the API wants it
+back unchanged after a tool call.
 
 TB_LLM_BASE_URL with TB_LLM_API_KEY points at another server (tests, local demos) using an api-key.
 TB_MODELS (comma-separated) replaces the deployment list.
@@ -105,14 +106,21 @@ async def _auth_headers(key_header: str) -> dict:
     return {"Authorization": f"Bearer {token}"}
 
 
-async def _format(model: str) -> str:
-    return next((m.format for m in await list_deployments() if m.name == model), "OpenAI")
+async def _info(model: str) -> ModelInfo:
+    return next((m for m in await list_deployments() if m.name == model), ModelInfo(model, model))
+
+
+def _uses_responses(info: ModelInfo) -> bool:
+    return info.format == "OpenAI" and info.model.endswith("-sol")
 
 
 async def chat(model: str, messages: list[dict], tools: list[dict]) -> dict:
     base = (os.environ.get("TB_LLM_BASE_URL") or config.FOUNDRY_ENDPOINT).rstrip("/")
-    if await _format(model) == "Anthropic":
+    info = await _info(model)
+    if info.format == "Anthropic":
         return await _chat_anthropic(base, model, messages, tools)
+    if _uses_responses(info):
+        return await _chat_responses(base, model, messages, tools)
     headers = await _auth_headers("api-key")
     body: dict = {"messages": messages}
     if tools:
@@ -182,6 +190,46 @@ async def _chat_anthropic(base: str, model: str, messages: list[dict], tools: li
     calls = [{"id": b["id"], "type": "function", "function": {"name": b["name"], "arguments": json.dumps(b["input"])}}
              for b in blocks if b["type"] == "tool_use"]
     return {"role": "assistant", "content": text or None, "tool_calls": calls or None, "_blocks": blocks}
+
+
+def _to_responses(messages: list[dict]) -> tuple[str, list[dict]]:
+    system, items = [], []
+    for m in messages:
+        if m["role"] == "system":
+            system.append(m["content"])
+        elif m["role"] == "tool":
+            items.append({"type": "function_call_output", "call_id": m["tool_call_id"], "output": m["content"]})
+        elif m["role"] == "assistant" and m.get("_blocks"):
+            items += m["_blocks"]
+        elif isinstance(m.get("content"), list):
+            items.append({"role": m["role"], "content": [
+                {"type": "input_image", "image_url": p["image_url"]["url"]} if p["type"] == "image_url"
+                else {"type": "input_text", "text": p["text"]} for p in m["content"]]})
+        else:
+            if m.get("content"):
+                items.append({"role": m["role"], "content": m["content"]})
+            items += [{"type": "function_call", "call_id": c["id"], "name": c["function"]["name"],
+                       "arguments": c["function"].get("arguments") or "{}"} for c in m.get("tool_calls") or []]
+    return "\n\n".join(system), items
+
+
+async def _chat_responses(base: str, model: str, messages: list[dict], tools: list[dict]) -> dict:
+    instructions, items = _to_responses(messages)
+    body: dict = {"model": model, "input": items, "max_output_tokens": MAX_COMPLETION_TOKENS, "store": False,
+                  "include": ["reasoning.encrypted_content"]}  # stateless: reasoning travels with the request
+    if instructions:
+        body["instructions"] = instructions
+    if tools:
+        body["tools"] = [{"type": "function", "name": t["function"]["name"],
+                          "description": t["function"].get("description", ""),
+                          "parameters": t["function"].get("parameters") or {"type": "object"}} for t in tools]
+    r = await _post(model, f"{base}/openai/v1/responses", body, await _auth_headers("api-key"))
+    output = r.json().get("output") or []
+    text = "\n\n".join(c.get("text", "") for o in output if o.get("type") == "message"
+                        for c in o.get("content") or [] if c.get("type") == "output_text")
+    calls = [{"id": o["call_id"], "type": "function", "function": {"name": o["name"], "arguments": o["arguments"]}}
+             for o in output if o.get("type") == "function_call"]
+    return {"role": "assistant", "content": text or None, "tool_calls": calls or None, "_blocks": output}
 
 
 _models_cache: dict[str, tuple[float, list[ModelInfo]]] = {}
