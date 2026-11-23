@@ -52,18 +52,21 @@ def _system(session: Session, ctx: tools.TurnContext, workspace: str) -> str:
     return "\n\n".join(parts)
 
 
-def _prompt(session: Session, ctx: tools.TurnContext) -> str:
-    """The chat since this bot's previous turn here (or the last messages on a first turn), newest last."""
+def _prompt(session: Session, ctx: tools.TurnContext, fresh: bool = False) -> str:
+    """The chat since this bot's previous turn here, newest last. A fresh Claude Code session (first turn, or the
+    old one is gone) gets the last messages instead, including the bot's own replies."""
     prev = session.exec(select(db.Turn).where(db.Turn.bot_id == ctx.bot.id, db.Turn.chat_id == ctx.chat.id,
                                               db.Turn.id < ctx.turn.id).order_by(db.Turn.id.desc())).first()
     q = select(db.Message).where(db.Message.chat_id == ctx.chat.id, db.Message.kind == "text",
                                  db.Message.id <= ctx.turn.trigger_message_id)
-    if prev and prev.trigger_message_id:
+    if prev and prev.trigger_message_id and not fresh:
         q = q.where(db.Message.id > prev.trigger_message_id)
     rows = list(reversed(session.exec(q.order_by(db.Message.id.desc()).limit(FIRST_TURN_MESSAGES)).all()))
     lines = []
     for m in rows:
         if m.author_bot_id == ctx.bot.id:
+            if fresh:
+                lines.append(f"jij (eerder): {m.content}")
             continue
         if m.author_bot_id:
             other = session.get(db.Bot, m.author_bot_id)
@@ -103,12 +106,17 @@ async def run(session: Session, ctx: tools.TurnContext, cancel: asyncio.Event) -
     workspace = ctx.sandbox.workspace(pid) if hasattr(ctx.sandbox, "workspace") else "/workspace"
     stored = session.exec(select(db.CodingSession).where(db.CodingSession.bot_id == bot.id,
                                                          db.CodingSession.chat_id == ctx.chat.id)).first()
+    conf = f"{workspace}/.teambots/claude"  # on the volume, so sessions survive a recreated container
+    resume = stored.session_id if stored else None
+    if resume and (await _sh(ctx, f"find {shlex.quote(conf)}/projects -name {shlex.quote(resume + '.jsonl')} "
+                                  "2>/dev/null | grep -q .")).exit_code:
+        resume = None  # Claude Code no longer has that session: start a new one with the chat as context
     flags = ["--output-format", "stream-json", "--verbose", "--model", bot.model, "--mcp-config", f"{d}/mcp.json"]
     flags += ["--dangerously-skip-permissions"] if bot.auto_approve else [
         "--permission-prompt-tool", "mcp__teambots__approve"]
-    if stored:
-        flags += ["--resume", stored.session_id]
-    env = {"CLAUDE_CODE_USE_FOUNDRY": "1", "ANTHROPIC_FOUNDRY_BASE_URL": f"{BRIDGE_URL}/anthropic",
+    if resume:
+        flags += ["--resume", resume]
+    env = {"CLAUDE_CONFIG_DIR": conf, "CLAUDE_CODE_USE_FOUNDRY": "1", "ANTHROPIC_FOUNDRY_BASE_URL": f"{BRIDGE_URL}/anthropic",
            "ANTHROPIC_FOUNDRY_API_KEY": token, "ANTHROPIC_MODEL": bot.model,
            "ANTHROPIC_DEFAULT_OPUS_MODEL": bot.model, "ANTHROPIC_DEFAULT_SONNET_MODEL": bot.model,
            "ANTHROPIC_DEFAULT_HAIKU_MODEL": bot.model, "DISABLE_AUTOUPDATER": "1", "DISABLE_TELEMETRY": "1",
@@ -122,7 +130,8 @@ async def run(session: Session, ctx: tools.TurnContext, cancel: asyncio.Event) -
     final, session_id, offset, buffer = None, None, 0, ""
     try:
         await _sh(ctx, f"rm -rf {d} && mkdir -p {d} && chmod 700 {d}")
-        for name, data in (("prompt.txt", _prompt(session, ctx)), ("system.txt", _system(session, ctx, workspace)),
+        for name, data in (("prompt.txt", _prompt(session, ctx, fresh=resume is None)),
+                           ("system.txt", _system(session, ctx, workspace)),
                            ("mcp.json", json.dumps(mcp)), ("run.sh", script)):
             await _sh(ctx, f"cat > {d}/{name}", data.encode())
         # A new session (process group), so a stop ends claude and everything it started. python3 is in the
@@ -171,8 +180,10 @@ async def run(session: Session, ctx: tools.TurnContext, cancel: asyncio.Event) -
                             session.commit()
                             _publish_message(session, pid, step, "message_update")
                 if event.get("type") == "result":
-                    final = event.get("result") or ("Claude Code stopte met een fout." if event.get("is_error")
-                                                    else "")
+                    final = event.get("result") or ""
+                    if not final and event.get("is_error"):
+                        err = (await _sh(ctx, f"tail -c 1500 {d}/err.log 2>/dev/null")).output.strip()
+                        final = "Claude Code stopte met een fout." + (f"\n\n```\n{err}\n```" if err else "")
             if done and final is None and not chunk:
                 err = (await _sh(ctx, f"tail -c 1500 {d}/err.log 2>/dev/null")).output.strip()
                 final = "Claude Code stopte zonder antwoord." + (f"\n\n```\n{err}\n```" if err else "")

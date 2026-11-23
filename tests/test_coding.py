@@ -77,7 +77,15 @@ if "LEAK" in prompt:  # a background task in its own process group that outlives
     marker = prompt.split("LEAK ")[1].split()[0]
     subprocess.Popen([sys.executable, "-c", "import time; time.sleep(300)", marker], preexec_fn=os.setpgrp,
                      stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-sid = opt("--resume") or "s-new"
+import uuid
+sid = opt("--resume") or f"s-{uuid.uuid4().hex[:6]}"
+conf = os.environ.get("CLAUDE_CONFIG_DIR", "")
+if opt("--resume") and not os.path.exists(f"{conf}/projects/ws/{sid}.jsonl"):
+    print(f"No conversation found with session ID: {sid}", file=sys.stderr)
+    print(json.dumps({"type": "result", "subtype": "error_during_execution", "is_error": True, "session_id": sid}))
+    sys.exit(1)
+os.makedirs(f"{conf}/projects/ws", exist_ok=True)
+open(f"{conf}/projects/ws/{sid}.jsonl", "a").close()
 mcp = json.load(open(opt("--mcp-config")))["mcpServers"]["teambots"]
 def out(o):
     print(json.dumps(o), flush=True)
@@ -90,7 +98,8 @@ info = {"prompt": prompt, "resume": opt("--resume"), "model": opt("--model"),
         "skip": "--dangerously-skip-permissions" in a, "prompt_tool": opt("--permission-prompt-tool"),
         "mcp_url": mcp["url"], "mcp_auth": mcp["headers"]["Authorization"].startswith("Bearer tbt_"),
         "foundry": os.environ.get("CLAUDE_CODE_USE_FOUNDRY"), "base": os.environ.get("ANTHROPIC_FOUNDRY_BASE_URL"),
-        "key": os.environ.get("ANTHROPIC_FOUNDRY_API_KEY", "")[:4], "system": "Team" in opt("--append-system-prompt")}
+        "key": os.environ.get("ANTHROPIC_FOUNDRY_API_KEY", "")[:4], "system": "Team" in opt("--append-system-prompt"),
+        "conf": conf, "sid": sid}
 out({"type": "result", "subtype": "success", "is_error": False, "session_id": sid, "result": "KLAAR " + json.dumps(info)})
 '''
 
@@ -133,7 +142,7 @@ def test_coding_bot_runs_claude_code_and_resumes(login, fake_claude):
     assert bridge._turns == {}  # the turn's token is revoked
     a.post(f"/api/chats/{chat}/messages", json={"content": "@coder en nu tests"})
     second = _result(wait_for(lambda: len(bot_texts(a, chat)) == 2 and bot_texts(a, chat))[1])
-    assert second["resume"] == "s-new" and "en nu tests" in second["prompt"]
+    assert second["resume"] == first["sid"] and "en nu tests" in second["prompt"]
 
 
 def test_auto_approve_skips_permission_prompts(login, fake_claude):
@@ -173,3 +182,23 @@ def test_turn_end_cleans_up_left_behind_processes(login, fake_claude):
         assert marker not in ps()
     finally:
         subprocess.run(["pkill", "-f", marker])
+
+
+def test_lost_session_starts_fresh_with_the_chat(login, fake_claude):
+    """A recreated project container may have lost Claude Code's session: start a new one with the chat."""
+    import json
+    import shutil
+    (a,), pid, chat = setup_project(login, "a@ict.nl")
+    _coder(a, pid)
+    a.post(f"/api/chats/{chat}/messages", json={"content": "@coder maak een README"})
+    first = _result(wait_for(lambda: bot_texts(a, chat))[0])
+    assert first["conf"].endswith("/.teambots/claude")
+    shutil.rmtree(first["conf"])
+    a.post(f"/api/chats/{chat}/messages", json={"content": "@coder ga door"})
+    second = _result(wait_for(lambda: len(bot_texts(a, chat)) == 2 and bot_texts(a, chat))[1])
+    assert second["resume"] is None
+    assert "maak een README" in second["prompt"] and "ga door" in second["prompt"]
+    assert "KLAAR" in second["prompt"]  # its own earlier reply is part of the context again
+    a.post(f"/api/chats/{chat}/messages", json={"content": "@coder en verder"})
+    third = _result(wait_for(lambda: len(bot_texts(a, chat)) == 3 and bot_texts(a, chat))[2])
+    assert third["resume"] == second["sid"]  # the new session is remembered in place of the lost one
