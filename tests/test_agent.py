@@ -119,20 +119,29 @@ def test_read_file_needs_no_approval(login, agent_env):
     assert wait_for(lambda: bot_texts(a, chat))[0].startswith("RESULT:")
 
 
-def test_same_bot_two_chats_is_queued(login, agent_env):
+def test_same_bot_two_chats_run_in_parallel(login, agent_env):
     (a,), pid, chat = setup_project(login, "a@ict.nl")
     chat2 = a.post(f"/api/projects/{pid}/chats", json={"name": "twee"}).json()["id"]
     make_bot(a, pid)
-    _post(a, chat, "@dev SLOW 1.5 eerste")
+    _post(a, chat, "@dev SLOW 3 eerste")
     wait_for(lambda: [t for t in a.get(f"/api/chats/{chat}/turns").json() if t["status"] == "running"])
     _post(a, chat2, "@dev tweede")
-    turns2 = a.get(f"/api/chats/{chat2}/turns").json()
-    assert [t["status"] for t in turns2] == ["queued"]
-    r1 = wait_for(lambda: bot_texts(a, chat), timeout=15)
-    r2 = wait_for(lambda: bot_texts(a, chat2), timeout=15)
-    assert "eerste" in r1[0] and "tweede" not in r1[0]
+    r2 = wait_for(lambda: bot_texts(a, chat2), timeout=2)  # does not wait for the slow turn in the other chat
     assert "tweede" in r2[0] and "eerste" not in r2[0]
-    assert [t["status"] for t in a.get(f"/api/chats/{chat2}/turns").json()] == ["done"]
+    assert [t["status"] for t in a.get(f"/api/chats/{chat}/turns").json()] == ["running"]
+    r1 = wait_for(lambda: bot_texts(a, chat), timeout=15)
+    assert "eerste" in r1[0] and "tweede" not in r1[0]
+
+
+def test_same_bot_same_chat_is_queued(login, agent_env):
+    (a,), pid, chat = setup_project(login, "a@ict.nl")
+    make_bot(a, pid)
+    _post(a, chat, "@dev SLOW 1.5 eerste")
+    wait_for(lambda: [t for t in a.get(f"/api/chats/{chat}/turns").json() if t["status"] == "running"])
+    _post(a, chat, "@dev tweede")
+    assert sorted(t["status"] for t in a.get(f"/api/chats/{chat}/turns").json()) == ["queued", "running"]
+    texts = wait_for(lambda: len(bot_texts(a, chat)) == 2 and bot_texts(a, chat), timeout=15)
+    assert "eerste" in texts[0] and "tweede" in texts[1]
 
 
 def test_stop_turn(login, agent_env):

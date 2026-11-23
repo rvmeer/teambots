@@ -8,6 +8,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && command -v tmux && command -v git
 # Claude Code for coding bots. It reaches the AI Foundry only through the app's bridge (see app/bridge.py).
 RUN npm install -g @anthropic-ai/claude-code && claude --version
+# Each chat of a coding bot works in its own git worktree (see the script).
+COPY --chmod=755 tb-worktree /usr/local/bin/tb-worktree
 RUN useradd -m -u 1000 bot && mkdir /workspace && chown bot:bot /workspace
 USER bot
 WORKDIR /workspace

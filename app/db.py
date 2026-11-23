@@ -51,6 +51,7 @@ class Project(SQLModel, table=True):
     last_used_at: Optional[datetime] = None
     created_at: datetime = Field(default_factory=now)
     memory_gb: int = 2  # memory of the project computer; set by TeamBots admins
+    max_parallel_coding: Optional[int] = None  # coding runs at the same time; None follows the advice (coding.py)
 
 
 class Membership(SQLModel, table=True):
@@ -116,6 +117,7 @@ class Turn(SQLModel, table=True):
     requested_by: int = Field(foreign_key="user.id")
     trigger_message_id: Optional[int] = None
     status: str = "queued"  # queued | running | done | stopped | error
+    waiting_for: str = ""   # while queued: "slot" when the project's coding runs are all taken
     created_at: datetime = Field(default_factory=now)
     finished_at: Optional[datetime] = None
 
@@ -193,7 +195,8 @@ def get_engine():
 _ADDED_COLUMNS = {"membership": {"handle": "VARCHAR NOT NULL DEFAULT ''",
                                  "description": "VARCHAR NOT NULL DEFAULT ''"},
                   "bot": {"kind": "VARCHAR NOT NULL DEFAULT 'chat'", "engine": "VARCHAR NOT NULL DEFAULT ''"},
-                  "project": {"memory_gb": "INTEGER NOT NULL DEFAULT 2"},
+                  "project": {"memory_gb": "INTEGER NOT NULL DEFAULT 2", "max_parallel_coding": "INTEGER"},
+                  "turn": {"waiting_for": "VARCHAR NOT NULL DEFAULT ''"},
                   "chat": {"deleted_at": "DATETIME", "created_by": "INTEGER", "archived_at": "DATETIME"}}
 
 

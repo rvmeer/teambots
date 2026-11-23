@@ -1,8 +1,9 @@
 """The project computer. Every backend runs commands inside a project's workspace; the session and
 file logic here is shared, so a backend only has to run one argv (`_exec`).
 
-Each bot has one lasting shell in the project's computer: tmux session `bot<id>`. A command is
-sourced in that shell, so the working directory and exported variables stay between commands.
+Each bot has one lasting shell per chat in the project's computer: tmux session `bot<id>-c<chat>`
+(`bot<id>` without a chat). A command is sourced in that shell, so the working directory and exported
+variables stay between commands, and a bot busy in two chats has two shells that do not mix.
 """
 import json
 import secrets
@@ -12,6 +13,15 @@ from typing import Protocol
 
 OUTPUT_LIMIT = 16_000
 POLL_SECONDS = 0.2
+
+
+def cpus_for_memory(gb: int) -> int:
+    """CPUs of a project computer follow its memory: 2 and 4 GB get 2, 8 GB gets 4."""
+    return 4 if gb >= 8 else 2
+
+
+def session_name(bot_id: int, chat_id: int | None = None) -> str:
+    return f"bot{int(bot_id)}" + (f"-c{int(chat_id)}" if chat_id else "")
 
 
 @dataclass
@@ -33,10 +43,10 @@ class Sandbox(Protocol):
     async def stop(self, project_id: int) -> None: ...
     async def set_memory(self, project_id: int, gb: int) -> None: ...
     async def exec_in_session(self, project_id: int, bot_id: int, command: str, env: dict[str, str],
-                              timeout: float) -> ExecResult: ...
+                              timeout: float, chat_id: int | None = None) -> ExecResult: ...
     async def run(self, project_id: int, argv: list[str], stdin: bytes | None, env: dict[str, str],
                   timeout: float) -> ExecResult: ...
-    async def interrupt(self, project_id: int, bot_id: int) -> None: ...
+    async def interrupt(self, project_id: int, bot_id: int, chat_id: int | None = None) -> None: ...
     async def git(self, project_id: int, op: str, repo: str, url: str, branch: str,
                   auth_header: str) -> ExecResult: ...
     async def read_file(self, project_id: int, path: str) -> bytes: ...
@@ -142,19 +152,19 @@ class SandboxBase:
         await self.ensure(project_id)
         return await self._exec(project_id, argv, stdin, env, timeout)
 
-    async def exec_in_session(self, project_id, bot_id, command, env, timeout) -> ExecResult:
+    async def exec_in_session(self, project_id, bot_id, command, env, timeout, chat_id=None) -> ExecResult:
         await self.ensure(project_id)
-        tmux, ws, session = self._tmux(project_id), self.workspace(project_id), f"bot{bot_id}"
+        tmux, ws, session = self._tmux(project_id), self.workspace(project_id), session_name(bot_id, chat_id)
         run_dir = f"/tmp/tb-p{project_id}/{session}"
         run = f"{run_dir}/{secrets.token_hex(6)}"
         exports = "".join(f"export {k}={shlex.quote(v)}\n" for k, v in env.items())
         # The command file arrives on stdin, so no quoting of the command itself is needed.
         start = (
             f"mkdir -p {run_dir} && cat > {run}.sh && "
-            f"({tmux} has-session -t {session} 2>/dev/null || "
+            f"({tmux} has-session -t ={session} 2>/dev/null || "
             f"{tmux} new-session -d -s {session} -x 200 -y 50 -c {shlex.quote(ws)} 'bash --noprofile --norc') && "
             # An `exit` in the command ends the shell; the EXIT trap still records its code.
-            f"{tmux} send-keys -t {session} "
+            f"{tmux} send-keys -t ={session}: "
             + shlex.quote(f"trap 'echo $? > {run}.rc' EXIT; . {run}.sh > {run}.out 2>&1 < /dev/null; "
                           f"echo $? > {run}.rc; trap - EXIT")
             + " Enter"
@@ -164,7 +174,7 @@ class SandboxBase:
             return ExecResult(f"kon de terminal niet starten: {started.output}", started.exit_code)
         polls = max(1, int(timeout / POLL_SECONDS))
         wait = (f"for i in $(seq {polls}); do [ -s {run}.rc ] && break; sleep {POLL_SECONDS}; done; "
-                f"if [ -s {run}.rc ]; then echo \"RC=$(cat {run}.rc)\"; else {tmux} send-keys -t {session} C-c; "
+                f"if [ -s {run}.rc ]; then echo \"RC=$(cat {run}.rc)\"; else {tmux} send-keys -t ={session}: C-c; "
                 f"sleep 0.3; echo RC=timeout; fi; tail -c {OUTPUT_LIMIT} {run}.out 2>/dev/null; rm -f {run}.*")
         done = await self._sh(project_id, wait, None, timeout + 15)
         head, _, output = done.output.partition("\n")
@@ -173,9 +183,11 @@ class SandboxBase:
             return ExecResult(output, -1, True)
         return ExecResult(output, int(code) if code.lstrip("-").isdigit() else -1)
 
-    async def interrupt(self, project_id, bot_id) -> None:
-        """Ctrl-C in the bot's shell (Stop button)."""
-        await self._sh(project_id, f"{self._tmux(project_id)} send-keys -t bot{int(bot_id)} C-c 2>/dev/null; true")
+    async def interrupt(self, project_id, bot_id, chat_id=None) -> None:
+        """Ctrl-C in the bot's shell of that chat (Stop button); its shells in other chats keep running."""
+        # `=` makes tmux match the session name exactly instead of as a prefix.
+        await self._sh(project_id, f"{self._tmux(project_id)} send-keys -t ={session_name(bot_id, chat_id)}: C-c "
+                                   "2>/dev/null; true")
 
     async def git(self, project_id, op, repo, url, branch, auth_header) -> ExecResult:
         await self.ensure(project_id)

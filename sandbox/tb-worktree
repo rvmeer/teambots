@@ -1,0 +1,60 @@
+#!/bin/sh
+# tb-worktree <repo> [branch]: a git worktree of /workspace/repos/<repo> for the current chat, so coding runs in
+# different chats never share a working tree. Prints the worktree's path; use it as cd "$(tb-worktree repo)".
+#
+# The worktree is <workspace>/work/chat-<TB_CHAT_ID>/<repo> on <branch>, by default bot/<TB_BOT_HANDLE>/chat-<id>
+# (new from origin's default branch). An existing local branch is checked out, a branch only on origin gets a
+# local branch that tracks it. Git refuses a branch that is checked out in another worktree: then this fails with
+# a message and nothing changes. Calling it again for the same chat and repo prints the existing worktree.
+# The worktree shares objects and refs with repos/<repo>, so scm_push and scm_fetch on that repo keep working.
+set -eu
+usage() { echo "gebruik: tb-worktree <repo> [branch]" >&2; exit 2; }
+[ $# -ge 1 ] && [ $# -le 2 ] || usage
+repo=$1
+branch=${2:-}
+ws=${TB_WORKSPACE:-/workspace}
+chat=${TB_CHAT_ID:-}
+[ -n "$chat" ] || { echo "tb-worktree: TB_CHAT_ID ontbreekt (alleen voor coding-bots)" >&2; exit 2; }
+case "$repo" in ''|*/*|.*) echo "tb-worktree: ongeldige repo-naam: $repo" >&2; exit 2 ;; esac
+src="$ws/repos/$repo"
+dest="$ws/work/chat-$chat/$repo"
+[ -e "$src/.git" ] || { echo "tb-worktree: repos/$repo bestaat niet; clone die eerst met scm_clone" >&2; exit 2; }
+
+if [ -e "$dest/.git" ]; then
+  current=$(git -C "$dest" symbolic-ref --quiet --short HEAD 2>/dev/null || echo "")
+  if [ -n "$branch" ] && [ "$branch" != "$current" ]; then
+    echo "tb-worktree: $dest staat al op ${current:-een losse commit}; wissel daar zelf van branch" >&2
+    exit 3
+  fi
+  echo "$dest"
+  exit 0
+fi
+
+handle=${TB_BOT_HANDLE:-bot}
+b=${branch:-bot/$handle/chat-$chat}
+git check-ref-format --branch "$b" >/dev/null 2>&1 || { echo "tb-worktree: ongeldige branch: $b" >&2; exit 2; }
+git -C "$src" worktree prune
+mkdir -p "$(dirname "$dest")"
+
+if git -C "$src" show-ref --verify --quiet "refs/heads/$b"; then
+  set -- "$dest" "$b"
+elif git -C "$src" show-ref --verify --quiet "refs/remotes/origin/$b"; then
+  set -- --track -b "$b" "$dest" "origin/$b"
+else
+  base=$(git -C "$src" symbolic-ref --quiet --short refs/remotes/origin/HEAD 2>/dev/null || true)
+  for c in "$base" origin/main origin/master HEAD; do
+    [ -n "$c" ] && git -C "$src" rev-parse --verify --quiet "$c^{commit}" >/dev/null && { base=$c; break; }
+  done
+  set -- --no-track -b "$b" "$dest" "$base"
+fi
+
+if ! out=$(git -C "$src" worktree add --quiet "$@" 2>&1); then
+  rmdir "$(dirname "$dest")" 2>/dev/null || true
+  case "$out" in
+    *"already used by worktree"*|*"already checked out"*)
+      echo "tb-worktree: branch $b is al in gebruik in een andere worktree (een andere chat); kies een andere branch" >&2 ;;
+    *) echo "tb-worktree: $out" >&2 ;;
+  esac
+  exit 3
+fi
+echo "$dest"

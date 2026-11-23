@@ -1,4 +1,7 @@
 """Project chats: people talk with each other and address bots with @handle."""
+import asyncio
+import logging
+
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 from sqlalchemy import func
@@ -94,7 +97,22 @@ async def delete_chat(chat_id: int, user: db.User = Depends(current_user), sessi
     session.commit()
     await agent.stop_chat_turns(c.id)
     events.publish(p.id, {"type": "chats"})
+    task = asyncio.get_running_loop().create_task(_remove_worktrees(p.id, c.id))  # may start the computer
+    _cleanups.add(task)
+    task.add_done_callback(_cleanups.discard)
     return {"ok": True}
+
+
+_cleanups: set[asyncio.Task] = set()
+
+
+async def _remove_worktrees(project_id: int, chat_id: int) -> None:
+    from ..coding import remove_worktrees
+    from ..sandbox import get_sandbox
+    try:
+        await remove_worktrees(get_sandbox(), project_id, chat_id)
+    except Exception:
+        logging.exception("could not remove the worktrees of chat %s", chat_id)
 
 
 @router.post("/chats/{chat_id}/read")

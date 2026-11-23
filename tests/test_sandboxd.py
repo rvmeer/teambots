@@ -39,7 +39,7 @@ def test_ensure_args_contain_limits_and_network(sandboxd, fake_docker):
     assert sandboxd.post("/ensure", json={"project_id": 7}).status_code == 200
     run = next(a for a in fake_docker if a[0] == "run")
     joined = " ".join(run)
-    for part in ["--name tb-p7", "--memory 2g", "--cpus 2", "--pids-limit 512", "--cap-drop ALL",
+    for part in ["--name tb-p7", "--memory 2g", "--cpus 2", "--pids-limit 1024", "--cap-drop ALL",
                  "--security-opt no-new-privileges", "--network tb-sandbox", "-v tb-p7:/workspace",
                  "--label teambots=1", "--init"]:
         assert part in joined, part
