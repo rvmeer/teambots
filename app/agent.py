@@ -330,8 +330,10 @@ async def _run_turn(turn_id: int) -> None:
             session.commit()
             _publish_turn(project.id, turn)
             try:
-                status = await _loop(session, tools.TurnContext(turn, bot, chat, project, requester, get_sandbox()),
-                                     cancel)
+                from . import coding
+                runner = coding.run if bot.kind == "coding" else _loop
+                status = await runner(session, tools.TurnContext(turn, bot, chat, project, requester, get_sandbox()),
+                                      cancel)
             except Exception as e:
                 logging.exception("turn %s failed", turn_id)
                 add_message(session, project.id, chat_id=chat.id, author_bot_id=bot.id, turn_id=turn.id,

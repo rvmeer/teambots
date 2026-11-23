@@ -1,9 +1,10 @@
 import asyncio
+import os
 
 import pytest
 
 from app.sandbox import docker as dsb
-from tests.helpers import setup_project
+from tests.helpers import bot_texts, messages, setup_project, wait_for, agent_env  # noqa: F401
 
 
 @pytest.fixture
@@ -60,3 +61,94 @@ def test_docker_sandbox_applies_memory(monkeypatch):
     monkeypatch.setattr(dsb, "docker", running)
     asyncio.run(sb.set_memory(7, 4))
     assert ["update", "--memory", "4g", "--memory-swap", "4g", "tb-p7"] in seen
+
+
+FAKE_CLAUDE = r'''#!/usr/bin/env python3
+"""Stands in for Claude Code: prints stream-json like `claude -p --output-format stream-json`."""
+import json, os, sys, time
+a = sys.argv[1:]
+def opt(name):
+    return a[a.index(name) + 1] if name in a else None
+prompt = a[a.index("-p") + 1]
+if "SLOW" in prompt:
+    time.sleep(60)
+sid = opt("--resume") or "s-new"
+mcp = json.load(open(opt("--mcp-config")))["mcpServers"]["teambots"]
+def out(o):
+    print(json.dumps(o), flush=True)
+out({"type": "system", "subtype": "init", "session_id": sid})
+out({"type": "assistant", "session_id": sid, "message": {"content": [
+    {"type": "text", "text": "ik kijk even"}, {"type": "tool_use", "id": "tu1", "name": "Bash", "input": {"command": "ls"}}]}})
+out({"type": "user", "session_id": sid, "message": {"content": [
+    {"type": "tool_result", "tool_use_id": "tu1", "content": "a.txt"}]}})
+info = {"prompt": prompt, "resume": opt("--resume"), "model": opt("--model"),
+        "skip": "--dangerously-skip-permissions" in a, "prompt_tool": opt("--permission-prompt-tool"),
+        "mcp_url": mcp["url"], "mcp_auth": mcp["headers"]["Authorization"].startswith("Bearer tbt_"),
+        "foundry": os.environ.get("CLAUDE_CODE_USE_FOUNDRY"), "base": os.environ.get("ANTHROPIC_FOUNDRY_BASE_URL"),
+        "key": os.environ.get("ANTHROPIC_FOUNDRY_API_KEY", "")[:4], "system": "Team" in opt("--append-system-prompt")}
+out({"type": "result", "subtype": "success", "is_error": False, "session_id": sid, "result": "KLAAR " + json.dumps(info)})
+'''
+
+
+@pytest.fixture
+def fake_claude(tmp_path, monkeypatch, claude_models):
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    (bin_dir / "claude").write_text(FAKE_CLAUDE)
+    (bin_dir / "claude").chmod(0o755)
+    monkeypatch.setenv("PATH", f"{bin_dir}:{os.environ['PATH']}")
+    from app import coding
+    monkeypatch.setattr(coding, "POLL_SECONDS", 0.1)
+
+
+def _coder(c, pid, **kw):
+    r = c.post(f"/api/projects/{pid}/bots", json={"name": "Coder", "model": "claude-opus-5-5", "kind": "coding", **kw})
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
+def _result(text):
+    import json
+    assert text.startswith("KLAAR "), text
+    return json.loads(text[6:])
+
+
+def test_coding_bot_runs_claude_code_and_resumes(login, fake_claude):
+    from app import bridge
+    (a,), pid, chat = setup_project(login, "a@ict.nl")
+    _coder(a, pid)
+    a.post(f"/api/chats/{chat}/messages", json={"content": "@coder maak een README"})
+    first = _result(wait_for(lambda: bot_texts(a, chat))[0])
+    assert "maak een README" in first["prompt"] and first["resume"] is None and first["model"] == "claude-opus-5-5"
+    assert first["prompt_tool"] == "mcp__teambots__approve" and not first["skip"]
+    assert first["mcp_url"].endswith(":8091/mcp") and first["mcp_auth"] and first["system"]
+    assert first["foundry"] == "1" and first["base"].endswith(":8091/anthropic") and first["key"] == "tbt_"
+    steps = [m for m in messages(a, chat) if m["kind"] == "step"]
+    assert steps and steps[0]["meta"]["tool"] == "Bash" and steps[0]["meta"]["output"] == "a.txt"
+    assert bridge._turns == {}  # the turn's token is revoked
+    a.post(f"/api/chats/{chat}/messages", json={"content": "@coder en nu tests"})
+    second = _result(wait_for(lambda: len(bot_texts(a, chat)) == 2 and bot_texts(a, chat))[1])
+    assert second["resume"] == "s-new" and "en nu tests" in second["prompt"]
+
+
+def test_auto_approve_skips_permission_prompts(login, fake_claude):
+    (a,), pid, chat = setup_project(login, "a@ict.nl")
+    _coder(a, pid, auto_approve=True)
+    a.post(f"/api/chats/{chat}/messages", json={"content": "@coder doe iets"})
+    r = _result(wait_for(lambda: bot_texts(a, chat))[0])
+    assert r["skip"] and r["prompt_tool"] is None
+
+
+def test_stop_kills_claude_code(login, fake_claude):
+    import time
+    (a,), pid, chat = setup_project(login, "a@ict.nl")
+    _coder(a, pid)
+    a.post(f"/api/chats/{chat}/messages", json={"content": "@coder SLOW"})
+    turn = wait_for(lambda: next((t for t in a.get(f"/api/chats/{chat}/turns").json() if t["status"] == "running"), None))
+    time.sleep(0.5)
+    started = time.monotonic()
+    assert a.post(f"/api/turns/{turn['id']}/stop").status_code == 200
+    wait_for(lambda: a.get(f"/api/chats/{chat}/turns").json()[0]["status"] == "stopped", timeout=10)
+    assert time.monotonic() - started < 8
+    import subprocess
+    assert "SLOW" not in subprocess.run(["ps", "ax", "-o", "command"], capture_output=True, text=True).stdout
