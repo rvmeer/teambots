@@ -97,7 +97,15 @@ function inline(s) {
     .replace(/`([^`]+)`/g, '<code>$1</code>')
     .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
     .replace(/\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)/g, '<a href="$2" target="_blank" rel="noopener">$1</a>')
-    .replace(/(^|[\s(])(@[a-z0-9][a-z0-9-]*)/gi, '$1<span class="mention">$2</span>');
+    .replace(/(^|[\s(])(@[a-z0-9][a-z0-9-]*)/gi, (_, pre, m) => `${pre}<span class="mention${m.slice(1).toLowerCase() === myHandle() ? ' mention-me' : ''}">${m}</span>`);
+}
+function myHandle() {
+  const me = S.me && (S.members || []).find((m) => m.user_id === S.me.id);
+  return me ? me.handle : null;
+}
+function mentionsMe(text) {
+  const hd = myHandle();
+  return !!hd && new RegExp(`(^|[\\s(])@${hd}(?![a-z0-9-])`, 'i').test(text || '');
 }
 
 // ---------------------------------------------------------------- data
@@ -106,6 +114,7 @@ async function loadProjects() { S.projects = await api('/api/projects'); }
 async function openProject(id, chatId = null) {
   S.project = await api(`/api/projects/${id}`);
   S.bots = await api(`/api/projects/${id}/bots`);
+  S.members = await api(`/api/projects/${id}/members`);
   try { localStorage.setItem('tb_project', id); } catch (e) {}
   connectEvents(id);
   if (chatId || S.view === 'chat' || S.view === 'empty' || !S.chatId) {
@@ -117,6 +126,7 @@ async function refreshProject() {
   if (!S.project) return;
   S.project = await api(`/api/projects/${S.project.id}`);
   S.bots = await api(`/api/projects/${S.project.id}/bots`);
+  S.members = await api(`/api/projects/${S.project.id}/members`);
   render();
 }
 
@@ -225,6 +235,14 @@ function renderSide() {
       const it = h(`<div class="item"><span class="av bot" style="width:20px;height:20px;font-size:10px">${initials(bot.name)}</span>
         <span class="grow">${esc(bot.name)} <span class="muted">@${esc(bot.handle)}</span></span></div>`);
       it.onclick = () => botDialog(bot);
+      sc.append(it);
+    }
+    sc.append(h(`<div class="sec">Mensen</div>`));
+    for (const m of S.members || []) {
+      const it = h(`<div class="item"><span class="av" style="width:20px;height:20px;font-size:10px">${initials(m.name || m.email)}</span>
+        <span class="grow">${esc(m.name || m.email)} <span class="muted">@${esc(m.handle)}</span></span></div>`);
+      it.title = m.description || 'Nog geen rol beschreven';
+      it.onclick = () => personDialog(m);
       sc.append(it);
     }
     sc.append(h(`<div class="sec">Project</div>`));
@@ -357,7 +375,7 @@ function renderRelogin(m) {
 function renderMessage(m) {
   const isBot = m.author.type === 'bot';
   const mine = !isBot && m.author.id === S.me.id;
-  const el = h(`<div class="msg ${isBot ? 'bot' : 'user'} ${mine ? 'mine' : ''} ${m.kind === 'error' ? 'error' : ''}">
+  const el = h(`<div class="msg ${isBot ? 'bot' : 'user'} ${mine ? 'mine' : ''} ${m.kind === 'error' ? 'error' : ''} ${!mine && mentionsMe(m.content) ? 'tome' : ''}">
     <div class="who"><span class="av ${isBot ? 'bot' : ''}">${initials(m.author.name)}</span>${esc(m.author.name)}<time>${timeOf(m.created_at)}</time></div>
     <div class="body"></div></div>`);
   el.querySelector('.body').innerHTML = isBot ? md(m.content) : inline(m.content);
@@ -397,12 +415,13 @@ function renderComposer() {
   const showMenu = () => {
     const q = mentionAt(); closeMenu();
     if (q === null) return;
-    matches = S.bots.filter((b) => b.handle.startsWith(q) || b.name.toLowerCase().includes(q));
+    const people = (S.members || []).filter((m) => m.user_id !== S.me.id).map((m) => ({ handle: m.handle, name: m.name || m.email, person: true, description: m.description }));
+    matches = [...S.bots, ...people].filter((b) => b.handle.startsWith(q) || b.name.toLowerCase().includes(q));
     if (!matches.length) return;
     sel = Math.min(sel, matches.length - 1);
     menu = h(`<div class="mmenu"></div>`);
     matches.forEach((b, i) => {
-      const r = h(`<button type="button" class="mrow ${i === sel ? 'sel' : ''}"><span class="av bot" style="width:22px;height:22px;font-size:10px">${initials(b.name)}</span><b>@${esc(b.handle)}</b><span class="md">${esc(b.name)} · ${esc(b.model)}</span></button>`);
+      const r = h(`<button type="button" class="mrow ${i === sel ? 'sel' : ''}"><span class="av ${b.person ? '' : 'bot'}" style="width:22px;height:22px;font-size:10px">${initials(b.name)}</span><b>@${esc(b.handle)}</b><span class="md">${esc(b.name)} · ${b.person ? 'persoon' : esc(b.model)}</span></button>`);
       r.onmousedown = (ev) => { ev.preventDefault(); pick(b); };
       menu.append(r);
     });
@@ -475,6 +494,21 @@ function newChatDialog() {
       const c = await api(`/api/projects/${S.project.id}/chats`, { method: 'POST', body: { name: d.querySelector('[name=name]').value } });
       await refreshProject(); await openChat(c.id);
     },
+  });
+}
+
+function personDialog(m) {
+  const canEdit = m.user_id === S.me.id || S.project.role === 'owner';
+  const roleField = canEdit
+    ? `<label class="field"><span>Rol in dit project</span><textarea name="description" rows="5" maxlength="2000" placeholder="Bijvoorbeeld: productowner, beslist over scope, wil korte samenvattingen zonder code.">${esc(m.description)}</textarea>
+        <small>Bots lezen dit en stemmen hun antwoord af op wie het vraagt.</small></label>`
+    : `<div class="field"><span>Rol in dit project</span><p>${m.description ? esc(m.description) : '<span class="muted">Nog geen rol beschreven.</span>'}</p></div>`;
+  dialog(m.name || m.email, `<p class="muted">@${esc(m.handle)} · ${esc(m.email)}${m.role === 'owner' ? ' · eigenaar' : ''}</p>${roleField}`, {
+    ok: 'Opslaan',
+    onOk: canEdit ? async (d) => {
+      await api(`/api/projects/${S.project.id}/members/${m.user_id}`, { method: 'PATCH', body: { description: d.querySelector('[name=description]').value } });
+      await refreshProject();
+    } : null,
   });
 }
 

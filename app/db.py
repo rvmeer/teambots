@@ -58,6 +58,8 @@ class Membership(SQLModel, table=True):
     user_id: int = Field(foreign_key="user.id", index=True)
     role: str = "member"  # "owner" | "member"
     removed_at: Optional[datetime] = None
+    handle: str = ""       # @name in this project; shares one namespace with the bots
+    description: str = ""  # their role in this project, for the bots
 
 
 class Invite(SQLModel, table=True):
@@ -145,8 +147,21 @@ def get_engine():
     return _engine
 
 
+# Columns added after the first release; create_all does not add columns to existing tables.
+_ADDED_COLUMNS = {"membership": {"handle": "VARCHAR NOT NULL DEFAULT ''",
+                                 "description": "VARCHAR NOT NULL DEFAULT ''"}}
+
+
 def init_db() -> None:
-    SQLModel.metadata.create_all(get_engine())
+    from sqlalchemy import inspect, text
+    engine = get_engine()
+    SQLModel.metadata.create_all(engine)
+    with engine.begin() as con:
+        for table, columns in _ADDED_COLUMNS.items():
+            have = {c["name"] for c in inspect(con).get_columns(table)}
+            for name, ddl in columns.items():
+                if name not in have:
+                    con.execute(text(f"ALTER TABLE {table} ADD COLUMN {name} {ddl}"))
 
 
 def get_session():

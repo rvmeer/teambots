@@ -15,7 +15,7 @@ from zoneinfo import ZoneInfo
 
 from sqlmodel import Session, select
 
-from . import config, db, events, llm, tools
+from . import config, db, events, llm, people, tools
 from .sandbox import get_sandbox
 
 AGENTS_MD_LIMIT = 12_000
@@ -56,6 +56,8 @@ How you work:
 the same computer. Uploaded files are in /workspace/uploads.
 - To show an image in the chat, put ![short description](/workspace/path/to/image.png) in your reply (PNG, JPG, GIF \
 or WebP). Use view_image to look at an image yourself, for example to check one you made or one someone uploaded.
+- The team section below lists the people in this project with their role. Adapt your reply to the role of the \
+person who addressed you, and address a person with their @handle when you need them.
 - Some actions wait for approval by {requester}; if they deny it, accept that and continue or explain."""
 
 
@@ -121,9 +123,18 @@ def on_human_message(session: Session, project: db.Project, message: db.Message)
     return turns
 
 
-def _system_prompt(bot: db.Bot, project: db.Project, requester: db.User) -> str:
-    parts = [WORKING_RULES.format(name=bot.name, project=project.name, requester=requester.name or requester.email,
-                                  handle=bot.handle)]
+def _team_section(members: list[tuple[db.User, db.Membership]]) -> str:
+    lines = [f"- {u.name or u.email} (@{m.handle})" + (f": {m.description}" if m.description else "")
+             for u, m in members]
+    return "## Team (people in this project)\n" + "\n".join(lines)
+
+
+def _system_prompt(session: Session, bot: db.Bot, project: db.Project, requester: db.User) -> str:
+    members = people.team(session, project.id)
+    handle = next((m.handle for u, m in members if u.id == requester.id), "")
+    who = (requester.name or requester.email) + (f" (@{handle})" if handle else "")
+    parts = [WORKING_RULES.format(name=bot.name, project=project.name, requester=who, handle=bot.handle),
+             _team_section(members)]
     if bot.instructions.strip():
         parts.append("## Your instructions\n" + bot.instructions.strip())
     if project.agents_md.strip():
@@ -291,7 +302,7 @@ async def _run_turn(turn_id: int) -> None:
 
 async def _loop(session: Session, ctx: tools.TurnContext, cancel: asyncio.Event) -> str:
     params = llm.model_params(ctx.bot.model)
-    system = _system_prompt(ctx.bot, ctx.project, ctx.requester)
+    system = _system_prompt(session, ctx.bot, ctx.project, ctx.requester)
     budget = params.context_tokens - REPLY_RESERVE_TOKENS - len(system) // 4
     messages = [{"role": "system", "content": system}] + _history(
         session, ctx.bot, ctx.chat.id, ctx.turn.trigger_message_id, budget)

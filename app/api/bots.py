@@ -1,12 +1,11 @@
 """Bots of a project. Every member may create, change and delete them."""
-import re
-
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 from sqlmodel import Session, select
 
-from .. import access, db, events, llm
+from .. import access, db, events, llm, people
 from ..auth import current_user
+from ..people import handle_for
 
 router = APIRouter(prefix="/api")
 
@@ -25,10 +24,6 @@ class BotPatch(BaseModel):
     instructions: str | None = None
     auto_approve: bool | None = None
     scm_enabled: bool | None = None
-
-
-def handle_for(name: str) -> str:
-    return re.sub(r"[^a-z0-9]+", "-", name.strip().lower()).strip("-")
 
 
 def bot_out(b: db.Bot) -> dict:
@@ -52,6 +47,10 @@ def _check_handle(session: Session, project_id: int, handle: str, bot_id: int | 
                                               db.Bot.deleted_at == None)).first()  # noqa: E711
     if clash and clash.id != bot_id:
         raise HTTPException(409, f"Er is al een bot met @{handle} in dit project")
+    people.ensure_handles(session, project_id)
+    if session.exec(select(db.Membership).where(db.Membership.project_id == project_id, db.Membership.handle == handle,
+                                                db.Membership.removed_at == None)).first():  # noqa: E711
+        raise HTTPException(409, f"@{handle} is al de naam van een lid van dit project")
 
 
 @router.get("/projects/{project_id}/bots")

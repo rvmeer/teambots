@@ -5,7 +5,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 from sqlmodel import Session, select
 
-from .. import access, config, db, events
+from .. import access, config, db, events, people
 from ..auth import current_user
 
 router = APIRouter(prefix="/api")
@@ -80,13 +80,39 @@ def patch_project(project_id: int, body: ProjectPatch, user: db.User = Depends(c
     return project_out(session, p, user)
 
 
+class MemberPatch(BaseModel):
+    description: str
+
+
+def member_out(p: db.Project, u: db.User, m: db.Membership) -> dict:
+    return {"user_id": u.id, "email": u.email, "name": u.name, "role": "owner" if u.id == p.owner_id else "member",
+            "handle": m.handle, "description": m.description}
+
+
 @router.get("/projects/{project_id}/members")
 def list_members(project_id: int, user: db.User = Depends(current_user), session: Session = Depends(db.get_session)):
     p = access.member_project(session, user, project_id)
-    rows = session.exec(select(db.Membership, db.User).join(db.User, db.User.id == db.Membership.user_id).where(
-        db.Membership.project_id == p.id, db.Membership.removed_at == None)).all()  # noqa: E711
-    return [{"user_id": u.id, "email": u.email, "name": u.name, "role": "owner" if u.id == p.owner_id else "member"}
-            for m, u in rows]
+    return [member_out(p, u, m) for u, m in people.team(session, p.id)]
+
+
+@router.patch("/projects/{project_id}/members/{user_id}")
+def patch_member(project_id: int, user_id: int, body: MemberPatch, user: db.User = Depends(current_user),
+                 session: Session = Depends(db.get_session)):
+    """Everyone edits their own role; the owner edits everyone's."""
+    p = access.member_project(session, user, project_id)
+    if user_id != user.id and user.id != p.owner_id:
+        raise HTTPException(403, "Alleen de eigenaar of de persoon zelf kan deze rol aanpassen")
+    if len(body.description) > people.DESCRIPTION_LIMIT:
+        raise HTTPException(400, f"Maximaal {people.DESCRIPTION_LIMIT} tekens")
+    found = next(((u, m) for u, m in people.team(session, p.id) if u.id == user_id), None)
+    if found is None:
+        raise HTTPException(404, "Lid niet gevonden")
+    u, m = found
+    m.description = body.description.strip()
+    session.add(m)
+    session.commit()
+    events.publish(p.id, {"type": "members"})
+    return member_out(p, u, m)
 
 
 @router.delete("/projects/{project_id}/members/{user_id}")

@@ -1,0 +1,96 @@
+import sqlite3
+
+from sqlalchemy import inspect
+
+from app import db
+from tests import mock_llm
+from tests.helpers import agent_env, bot_texts, make_bot, wait_for  # noqa: F401
+
+
+def _project(login, *people):
+    """people: (email, name); the first is the owner, the others join through an invite."""
+    clients = [login(e, n) for e, n in people]
+    p = clients[0].post("/api/projects", json={"name": "P"}).json()
+    code = clients[0].post(f"/api/projects/{p['id']}/invites").json()["code"]
+    for c in clients[1:]:
+        c.post(f"/api/invites/{code}/accept")
+    return clients, p["id"], p["chats"][0]["id"]
+
+
+def _members(c, pid):
+    return {m["email"]: m for m in c.get(f"/api/projects/{pid}/members").json()}
+
+
+def test_members_get_a_handle_from_their_first_name(login):
+    (a, b, c), pid, _ = _project(login, ("ralf@ict.nl", "Ralf van Meer"), ("koen@ict.nl", "Koen van Wijk"),
+                                 ("r2@ict.nl", "Ralf de Vries"))
+    m = _members(a, pid)
+    assert m["ralf@ict.nl"]["handle"] == "ralf" and m["koen@ict.nl"]["handle"] == "koen"
+    assert m["r2@ict.nl"]["handle"] == "ralf-de-vries"  # first name taken: full name
+    assert m["ralf@ict.nl"]["description"] == ""
+
+
+def test_handle_avoids_bots_and_bots_avoid_people(login):
+    (a,), pid, _ = _project(login, ("ralf@ict.nl", "Ralf van Meer"))
+    make_bot(a, pid, "Koen")
+    code = a.post(f"/api/projects/{pid}/invites").json()["code"]
+    login("koen@ict.nl", "Koen van Wijk").post(f"/api/invites/{code}/accept")
+    assert _members(a, pid)["koen@ict.nl"]["handle"] == "koen-van-wijk"
+    r = a.post(f"/api/projects/{pid}/bots", json={"name": "Ralf", "model": "gpt-4o"})
+    assert r.status_code == 409 and "@ralf" in r.json()["detail"]
+
+
+def test_who_may_edit_a_role(login):
+    (owner, koen, lisa), pid, _ = _project(login, ("ralf@ict.nl", "Ralf"), ("koen@ict.nl", "Koen"),
+                                           ("lisa@ict.nl", "Lisa"))
+    ids = {e: m["user_id"] for e, m in _members(owner, pid).items()}
+    url = f"/api/projects/{pid}/members/{{}}"
+    assert koen.patch(url.format(ids["koen@ict.nl"]), json={"description": "Architect"}).status_code == 200
+    assert owner.patch(url.format(ids["lisa@ict.nl"]), json={"description": "Tester"}).status_code == 200
+    assert koen.patch(url.format(ids["lisa@ict.nl"]), json={"description": "x"}).status_code == 403
+    assert koen.patch(url.format(ids["koen@ict.nl"]), json={"description": "x" * 2001}).status_code == 400
+    m = _members(lisa, pid)
+    assert m["koen@ict.nl"]["description"] == "Architect" and m["lisa@ict.nl"]["description"] == "Tester"
+    assert login("x@ict.nl").patch(url.format(ids["koen@ict.nl"]), json={"description": "x"}).status_code == 404
+
+
+def test_bots_know_the_team_and_who_asks(login, agent_env):
+    (owner, koen), pid, chat = _project(login, ("ralf@ict.nl", "Ralf van Meer"), ("koen@ict.nl", "Koen van Wijk"))
+    ids = {e: m["user_id"] for e, m in _members(owner, pid).items()}
+    owner.patch(f"/api/projects/{pid}/members/{ids['koen@ict.nl']}", json={"description": "Productowner, wil korte samenvattingen"})
+    make_bot(owner, pid)
+    koen.post(f"/api/chats/{chat}/messages", json={"content": "@dev hoi"})
+    wait_for(lambda: bot_texts(koen, chat))
+    system = mock_llm.SEEN["requests"][-1]["messages"][0]["content"]
+    assert "Ralf van Meer (@ralf)" in system and "Koen van Wijk (@koen): Productowner, wil korte samenvattingen" in system
+    assert "addressed by Koen van Wijk (@koen)" in system
+
+
+def test_mentioning_a_person_starts_no_bot(login, agent_env):
+    (owner, koen), pid, chat = _project(login, ("ralf@ict.nl", "Ralf"), ("koen@ict.nl", "Koen"))
+    make_bot(owner, pid)
+    owner.post(f"/api/chats/{chat}/messages", json={"content": "@koen kijk jij even?"})
+    import time
+    time.sleep(0.5)
+    assert owner.get(f"/api/chats/{chat}/turns").json() == []
+
+
+def test_old_database_gets_the_new_membership_columns(tmp_path):
+    path = tmp_path / "old.db"
+    con = sqlite3.connect(path)
+    con.execute("CREATE TABLE membership (id INTEGER PRIMARY KEY, project_id INTEGER, user_id INTEGER, "
+                "role VARCHAR, removed_at DATETIME)")
+    con.execute("INSERT INTO membership (project_id, user_id, role) VALUES (1, 1, 'owner')")
+    con.commit()
+    con.close()
+    old = db._engine
+    try:
+        db.configure(f"sqlite:///{path}")
+        db.init_db()
+        cols = {c["name"] for c in inspect(db.get_engine()).get_columns("membership")}
+        assert {"handle", "description"} <= cols
+        with db.Session(db.get_engine()) as s:
+            m = s.get(db.Membership, 1)
+            assert (m.handle, m.description) == ("", "")
+    finally:
+        db._engine = old
