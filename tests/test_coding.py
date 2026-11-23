@@ -131,6 +131,7 @@ info = {"prompt": prompt, "resume": opt("--resume"), "model": opt("--model"),
         "foundry": os.environ.get("CLAUDE_CODE_USE_FOUNDRY"), "base": os.environ.get("ANTHROPIC_FOUNDRY_BASE_URL"),
         "key": os.environ.get("ANTHROPIC_FOUNDRY_API_KEY", "")[:4], "system": "Team" in opt("--append-system-prompt"),
         "conf": conf, "sid": sid, "tasks": os.environ.get("CLAUDE_CODE_ENABLE_TODO_TOOLS"),
+        "mcp_timeout": os.environ.get("MCP_TOOL_TIMEOUT"),
         "chat": os.environ.get("TB_CHAT_ID"), "handle": os.environ.get("TB_BOT_HANDLE"),
         "worktree_rule": "tb-worktree" in opt("--append-system-prompt")}
 out({"type": "result", "subtype": "success", "is_error": False, "session_id": sid, "result": "KLAAR " + json.dumps(info)})
@@ -170,6 +171,7 @@ def test_coding_bot_runs_claude_code_and_resumes(login, fake_claude):
     assert first["prompt_tool"] == "mcp__teambots__approve" and not first["skip"]
     assert first["mcp_url"].endswith(":8091/mcp") and first["mcp_auth"] and first["system"]
     assert first["tasks"] == "1"
+    assert int(first["mcp_timeout"]) >= 60 * 60 * 1000  # waiting for a person's approval must not time out
     assert first["foundry"] == "1" and first["base"].endswith(":8091/anthropic") and first["key"] == "tbt_"
     assert first["chat"] == str(chat) and first["handle"] == "coder" and first["worktree_rule"]
     steps = [m for m in messages(a, chat) if m["kind"] == "step" and not m["meta"].get("note")]

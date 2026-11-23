@@ -154,8 +154,8 @@ def _start_turn(session: Session, project: db.Project, bot: db.Bot, message: db.
 
 
 def on_human_message(session: Session, project: db.Project, message: db.Message) -> list[db.Turn]:
-    """Start a queued turn for every bot named in a person's message, or, when it names no bot, for every bot
-    whose open question this person answers. Must run on the event loop."""
+    """Start a queued turn for every bot named in a person's message, or, when it names no bot, for the bot that
+    most recently asked this person something here. Must run on the event loop."""
     bots = session.exec(select(db.Bot).where(db.Bot.project_id == project.id)).all()
     named = parse_mentions(message.content, bots)
     if named:
@@ -165,15 +165,13 @@ def on_human_message(session: Session, project: db.Project, message: db.Message)
         db.Question.chat_id == message.chat_id, db.Question.user_id == message.author_user_id,
         db.Question.answered_at == None, db.Question.created_at >= since)  # noqa: E711
         .order_by(db.Question.id)).all()
-    turns, done = [], set()
+    turns = []
     for q in open_qs:
-        q.answered_at = db.now()
+        q.answered_at = db.now()  # one answer closes every open question here
         session.add(q)
-        bot = session.get(db.Bot, q.bot_id)
-        if bot is None or bot.deleted_at is not None or bot.id in done:
-            continue
-        done.add(bot.id)
-        turns.append((bot, q.requester_id))
+    bot = session.get(db.Bot, open_qs[-1].bot_id) if open_qs else None
+    if bot is not None and bot.deleted_at is None:  # only the bot that asked last continues
+        turns.append((bot, open_qs[-1].requester_id))
     session.commit()
     return [_start_turn(session, project, bot, message, requester_id) for bot, requester_id in turns]
 
@@ -345,6 +343,7 @@ def _finish(session: Session, turn: db.Turn, status: str) -> None:
     session.add(turn)
     session.commit()
     chat = session.get(db.Chat, turn.chat_id)
+    _expire_approvals(session, turn.id, chat.project_id)
     _publish_turn(chat.project_id, turn)
     _cancelled.pop(turn.id, None)
 
@@ -373,6 +372,28 @@ async def _wait_for_slot(session: Session, turn: db.Turn, project: db.Project, c
             await asyncio.sleep(SLOT_POLL_SECONDS)
     finally:
         _slot_info.pop(turn.id, None)
+
+
+def _expire_approvals(session: Session, turn_id: int | None = None, project_id: int | None = None) -> None:
+    """Approval cards still open when their turn has ended (or at startup: all of them) can never be answered."""
+    q = select(db.Message).where(db.Message.kind == "approval")
+    if turn_id is not None:
+        q = q.where(db.Message.turn_id == turn_id)
+    for msg in session.exec(q).all():
+        if (msg.meta or {}).get("status") != "pending":
+            continue
+        msg.meta = {**msg.meta, "status": "expired"}
+        session.add(msg)
+        approval = session.get(db.Approval, msg.meta.get("approval_id"))
+        if approval is not None and approval.status == "pending":
+            approval.status = "expired"
+            session.add(approval)
+            event = _decisions.get(approval.id)
+            if event:  # a call still waiting on it (e.g. Claude Code's MCP request) gets its answer
+                _wake(event)
+        session.commit()
+        if project_id is not None:
+            _publish_message(session, project_id, msg, "message_update")
 
 
 async def _run_turn(turn_id: int) -> None:
@@ -510,3 +531,4 @@ def abandon_unfinished_turns() -> None:
             t.status, t.finished_at = "error", db.now()
             session.add(t)
         session.commit()
+        _expire_approvals(session)

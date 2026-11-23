@@ -21,6 +21,9 @@ def project_events(project_id: int, request: Request):
     async def stream():
         yield ": connected\n\n"
         async for event in events.subscribe(project_id):
+            if event is None:
+                yield ": ping\n\n"  # keeps the connection alive through proxies and Azure's idle timeout
+                continue
             with Session(db.get_engine()) as s:  # a removed member or an archived project stops the stream
                 p = s.get(db.Project, project_id)
                 if p is None or p.archived_at is not None or access.membership(s, user, project_id) is None:

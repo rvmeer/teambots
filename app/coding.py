@@ -275,7 +275,9 @@ async def run(session: Session, ctx: tools.TurnContext, cancel: asyncio.Event) -
     env = {"CLAUDE_CONFIG_DIR": conf, "CLAUDE_CODE_USE_FOUNDRY": "1", "ANTHROPIC_FOUNDRY_BASE_URL": f"{BRIDGE_URL}/anthropic",
            "ANTHROPIC_FOUNDRY_API_KEY": token, "ANTHROPIC_MODEL": bot.model,
            "ANTHROPIC_DEFAULT_OPUS_MODEL": bot.model, "ANTHROPIC_DEFAULT_SONNET_MODEL": bot.model,
-           "ANTHROPIC_DEFAULT_HAIKU_MODEL": bot.model, "DISABLE_AUTOUPDATER": "1", "DISABLE_TELEMETRY": "1",
+           "ANTHROPIC_DEFAULT_HAIKU_MODEL": bot.model, "DISABLE_AUTOUPDATER": "1",
+           # MCP calls wait for a person's approval: Claude Code's default would give up after about a minute
+           "MCP_TOOL_TIMEOUT": str(MAX_MINUTES * 60 * 1000), "DISABLE_TELEMETRY": "1",
            "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1", "CLAUDE_CODE_ENABLE_TODO_TOOLS": "1",
            "TB_WORKSPACE": workspace, "TB_CHAT_ID": str(ctx.chat.id), "TB_BOT_HANDLE": bot.handle}
     script = (f"cd {shlex.quote(workspace)}\n" + "".join(f"export {k}={shlex.quote(v)}\n" for k, v in env.items())

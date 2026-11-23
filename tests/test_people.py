@@ -137,3 +137,23 @@ def test_bots_are_told_they_can_ask_people(login, agent_env):
     wait_for(lambda: bot_texts(ralf, chat))
     system = mock_llm.SEEN["requests"][-1]["messages"][0]["content"]
     assert "comes back to you" in system
+
+
+def test_an_answer_goes_only_to_the_bot_that_asked_last(login, agent_env):
+    import time
+    (ralf,), pid, chat = _project(login, ("ralf@ict.nl", "Ralf"))
+    make_bot(ralf, pid)
+    make_bot(ralf, pid, name="Ops")
+    ralf.post(f"/api/chats/{chat}/messages", json={"content": "@dev vraag @ralf iets"})
+    wait_for(lambda: len(bot_texts(ralf, chat)) == 1)
+    ralf.post(f"/api/chats/{chat}/messages", json={"content": "@ops vraag @ralf ook iets"})
+    wait_for(lambda: len(bot_texts(ralf, chat)) == 2)
+    ralf.post(f"/api/chats/{chat}/messages", json={"content": "antwoord"})
+    wait_for(lambda: len(_turns(ralf, chat)) == 3)
+    time.sleep(0.5)
+    turns = _turns(ralf, chat)
+    assert len(turns) == 3 and turns[2]["bot_id"] == turns[1]["bot_id"]  # only ops, which asked last
+    wait_for(lambda: len(bot_texts(ralf, chat)) == 3)
+    ralf.post(f"/api/chats/{chat}/messages", json={"content": "en verder"})  # dev's older question is closed
+    time.sleep(0.5)
+    assert len(_turns(ralf, chat)) == 3
