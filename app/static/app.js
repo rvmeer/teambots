@@ -4,7 +4,7 @@
 
 const S = {
   me: null, config: {}, projects: [], project: null, bots: [], chatId: null, messages: [], turns: [],
-  view: 'empty', models: null, es: null,
+  view: 'empty', models: null, es: null, showArchived: false,
 };
 
 // ---------------------------------------------------------------- helpers
@@ -208,7 +208,7 @@ async function openProject(id, chatId = null) {
   try { localStorage.setItem('tb_project', id); } catch (e) {}
   connectEvents(id);
   if (chatId || S.view === 'chat' || S.view === 'empty' || !S.chatId) {
-    await openChat(chatId || (S.project.chats[0] && S.project.chats[0].id));
+    await openChat(chatId || firstChatId());
   } else render();
 }
 
@@ -219,10 +219,15 @@ async function refreshProject() {
   S.members = await api(`/api/projects/${S.project.id}/members`);
   if (S.view === 'chat' && !S.project.chats.some((c) => c.id === S.chatId)) {
     S.chatId = null;
-    await openChat(S.project.chats[0] && S.project.chats[0].id);
+    await openChat(firstChatId());
     return;
   }
   render();
+}
+
+function firstChatId() {
+  const c = S.project.chats.find((x) => !x.archived) || S.project.chats[0];
+  return c && c.id;
 }
 
 async function openChat(chatId) {
@@ -387,12 +392,21 @@ function renderSide() {
   }
   if (p) {
     sc.append(h(`<div class="sec">Chats <button class="ib" id="newChat" title="Nieuwe chat">+</button></div>`));
-    for (const c of p.chats) {
-      const it = h(`<div class="item ${S.view === 'chat' && S.chatId === c.id ? 'on' : ''}"><span class="lead">#</span><span class="grow">${esc(c.name)}</span>
+    const chatItem = (c) => {
+      const it = h(`<div class="item ${c.archived ? 'archived' : ''} ${S.view === 'chat' && S.chatId === c.id ? 'on' : ''}"><span class="lead">#</span><span class="grow">${esc(c.name)}</span>
         ${badge(c.unread)}<button class="ib more" title="Chat-opties">⋯</button></div>`);
       it.onclick = guard(() => { closeSide(); return openChat(c.id); });
       it.querySelector('.more').onclick = (ev) => { ev.stopPropagation(); chatMenu(ev.currentTarget, c); };
-      sc.append(it);
+      return it;
+    };
+    const archived = p.chats.filter((c) => c.archived);
+    for (const c of p.chats.filter((x) => !x.archived)) sc.append(chatItem(c));
+    if (archived.length) {
+      const open = S.showArchived || archived.some((c) => S.view === 'chat' && c.id === S.chatId);
+      const tog = h(`<button class="item archtoggle" aria-expanded="${open}"><span class="lead">${open ? '▾' : '▸'}</span><span class="grow">Gearchiveerd (${archived.length})</span></button>`);
+      tog.onclick = () => { S.showArchived = !open; renderSide(); };
+      sc.append(tog);
+      if (open) for (const c of archived) sc.append(chatItem(c));
     }
     sc.append(h(`<div class="sec">Bots <button class="ib" id="newBot" title="Nieuwe bot">+</button></div>`));
     if (!S.bots.length) sc.append(h(`<div class="emptyhint">Nog geen bots.</div>`));
@@ -441,7 +455,7 @@ function closeSide() { const a = $('#app'); if (a) a.classList.remove('sideopen'
 function renderTop() {
   const top = $('#top');
   const chat = S.project && S.project.chats.find((c) => c.id === S.chatId);
-  const titles = { chat: chat ? `# ${chat.name}` : '', files: 'Bestanden', settings: 'Instellingen', admin: 'Beheer', empty: '' };
+  const titles = { chat: chat ? `# ${chat.name}${chat.archived ? ' (gearchiveerd)' : ''}` : '', files: 'Bestanden', settings: 'Instellingen', admin: 'Beheer', empty: '' };
   top.innerHTML = `<button class="ib" id="menuBtn" title="Menu">☰</button>
     <span class="title">${esc(titles[S.view] || '')}</span>
     <span class="sub grow">${S.project && S.view !== 'admin' ? esc(S.project.name) : ''}</span>
@@ -454,9 +468,23 @@ function renderTop() {
 function chatMenu(anchor, chat) {
   popMenu(anchor, [
     ['Hernoemen', () => renameChatDialog(chat)],
+    chat.archived ? ['Terughalen', () => unarchiveChat(chat)] : ['Archiveren', () => archiveChatDialog(chat)],
     ...(chat.can_delete ? [['Verwijderen', () => deleteChatDialog(chat)]] : []),
   ]);
 }
+
+function archiveChatDialog(chat) {
+  dialog('Chat archiveren', `<p>Chat <b># ${esc(chat.name)}</b> archiveren? De chat blijft leesbaar onder <i>Gearchiveerd</i>, maar niemand kan er nog berichten in plaatsen; lopende bot-beurten worden gestopt. Je kunt hem later terughalen.</p>`, {
+    ok: 'Archiveren',
+    onOk: async () => { await api(`/api/chats/${chat.id}/archive`, { method: 'POST' }); await refreshProject(); },
+  });
+}
+
+const unarchiveChat = guard(async (chat) => {
+  await api(`/api/chats/${chat.id}/archive`, { method: 'DELETE' });
+  await refreshProject();
+  toast(`# ${chat.name} teruggehaald`);
+});
 
 function deleteChatDialog(chat) {
   dialog('Chat verwijderen', `<p>Chat <b># ${esc(chat.name)}</b> verwijderen? De chat verdwijnt voor iedereen in het project; lopende bot-beurten worden gestopt.</p>`, {
@@ -583,6 +611,13 @@ function renderRunning() {
 
 function renderComposer() {
   const dock = $('#dock');
+  const chat = S.project && S.project.chats.find((c) => c.id === S.chatId);
+  if (chat && chat.archived) {
+    const note = h(`<div class="archnote"><span class="grow">Deze chat is gearchiveerd en alleen nog te lezen.</span><button class="btn sm">Terughalen</button></div>`);
+    note.querySelector('button').onclick = () => unarchiveChat(chat);
+    dock.append(note);
+    return;
+  }
   const el = h(`<form class="composer"><textarea rows="1" placeholder="Bericht aan het team, of @bot ..."></textarea>
     <div class="crow"><button type="button" class="cbtn" title="Bestand toevoegen">📎</button>
     <span class="hint">Enter verstuurt, Shift+Enter nieuwe regel. Bots reageren alleen op @naam.</span>

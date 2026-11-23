@@ -92,3 +92,24 @@ def test_only_creator_or_owner_deletes_chat(login):
     assert b.post(f"/api/projects/{pid}/chats", json={"name": "x"}).status_code == 200  # everyone may add
     assert b.delete(f"/api/chats/{by_b['id']}").status_code == 200  # creator
     assert a.delete(f"/api/chats/{by_b2}").status_code == 200  # project owner
+
+
+def test_archive_chat(login):
+    (a, b, c), pid, _ = setup_project(login, "a@ict.nl", "b@ict.nl", "c@ict.nl")  # a is owner
+    ch = b.post(f"/api/projects/{pid}/chats", json={"name": "oud"}).json()
+    assert ch["archived"] is False
+    assert a.post(f"/api/chats/{ch['id']}/messages", json={"content": "hoi"}).status_code == 200
+    assert login("d@ict.nl").post(f"/api/chats/{ch['id']}/archive").status_code == 404  # outsider
+    assert c.post(f"/api/chats/{ch['id']}/archive").json()["archived"] is True  # any member may archive
+    # still listed (flagged) and readable, but read-only
+    flags = {x["name"]: x["archived"] for x in c.get(f"/api/projects/{pid}").json()["chats"]}
+    assert flags == {"algemeen": False, "oud": True}
+    assert [x["name"] for x in c.get(f"/api/projects/{pid}/chats").json() if x["archived"]] == ["oud"]
+    assert [m["content"] for m in c.get(f"/api/chats/{ch['id']}/messages").json()] == ["hoi"]
+    assert c.post(f"/api/chats/{ch['id']}/messages", json={"content": "x"}).status_code == 409
+    assert c.delete(f"/api/chats/{ch['id']}/archive").json()["archived"] is False  # any member brings it back
+    assert c.post(f"/api/chats/{ch['id']}/messages", json={"content": "weer"}).status_code == 200
+    assert a.post(f"/api/chats/{ch['id']}/archive").status_code == 200
+    assert c.delete(f"/api/chats/{ch['id']}").status_code == 403  # deleting stays creator/owner only
+    assert b.delete(f"/api/chats/{ch['id']}").status_code == 200  # an archived chat can still be deleted
+    assert a.get(f"/api/chats/{ch['id']}/messages").status_code == 404

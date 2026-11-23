@@ -38,8 +38,8 @@ def unread_mentions(session: Session, user: db.User, chat_ids: list[int]) -> dic
 
 
 def chat_out(c: db.Chat, p: db.Project, user: db.User, unread: int = 0) -> dict:
-    return {"id": c.id, "name": c.name, "created_by": c.created_by, "can_delete": can_delete(c, p, user),
-            "unread": unread}
+    return {"id": c.id, "name": c.name, "created_by": c.created_by, "archived": c.archived_at is not None,
+            "can_delete": can_delete(c, p, user), "unread": unread}
 
 
 def chats_out(session: Session, p: db.Project, user: db.User) -> list[dict]:
@@ -112,6 +112,31 @@ def mark_read(chat_id: int, user: db.User = Depends(current_user), session: Sess
     return {"ok": True}
 
 
+@router.post("/chats/{chat_id}/archive")
+async def archive_chat(chat_id: int, user: db.User = Depends(current_user), session: Session = Depends(db.get_session)):
+    """Archive: the chat stays readable but takes no new messages; running bot turns are stopped.
+    Every project member may archive (it can be undone), unlike deleting."""
+    c, p = access.member_chat(session, user, chat_id)
+    if c.archived_at is None:
+        c.archived_at = db.now()
+        session.add(c)
+        session.commit()
+    await agent.stop_chat_turns(c.id)
+    events.publish(p.id, {"type": "chats"})
+    return chat_out(c, p, user)
+
+
+@router.delete("/chats/{chat_id}/archive")
+def unarchive_chat(chat_id: int, user: db.User = Depends(current_user), session: Session = Depends(db.get_session)):
+    """Every project member may bring an archived chat back."""
+    c, p = access.member_chat(session, user, chat_id)
+    c.archived_at = None
+    session.add(c)
+    session.commit()
+    events.publish(p.id, {"type": "chats"})
+    return chat_out(c, p, user)
+
+
 @router.get("/chats/{chat_id}/messages")
 def list_messages(chat_id: int, before: int | None = None, limit: int = 50, user: db.User = Depends(current_user),
                   session: Session = Depends(db.get_session)):
@@ -127,6 +152,8 @@ def list_messages(chat_id: int, before: int | None = None, limit: int = 50, user
 async def post_message(chat_id: int, body: MessageIn, user: db.User = Depends(current_user),
                        session: Session = Depends(db.get_session)):
     c, p = access.member_chat(session, user, chat_id)
+    if c.archived_at is not None:
+        raise HTTPException(409, "Deze chat is gearchiveerd")
     if not body.content.strip():
         raise HTTPException(400, "Leeg bericht")
     m = agent.add_message(session, p.id, chat_id=c.id, author_user_id=user.id, kind="text", content=body.content)
