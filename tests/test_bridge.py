@@ -1,0 +1,176 @@
+import asyncio
+import threading
+
+import httpx
+import pytest
+from fastapi.testclient import TestClient
+from sqlmodel import select
+
+from app import bridge, db, llm
+from tests.helpers import messages, setup_project, wait_for
+
+
+@pytest.fixture
+def turn(login, monkeypatch):
+    """A coding bot with a running turn registered on the bridge. Returns (owner client, token, ids)."""
+    monkeypatch.setenv("TB_MODELS", "gpt-4o,claude-opus-5-5")
+    (a,), pid, chat = setup_project(login, "a@ict.nl")
+    bot = a.post(f"/api/projects/{pid}/bots", json={"name": "Coder", "model": "claude-opus-5-5",
+                                                    "kind": "coding"}).json()
+    uid = a.get("/api/me").json()["id"]
+    with db.Session(db.get_engine()) as s:
+        t = db.Turn(bot_id=bot["id"], chat_id=chat, requested_by=uid, status="running")
+        s.add(t)
+        s.commit()
+        s.refresh(t)
+        turn_id = t.id
+    token = bridge.issue(turn_id, asyncio.Event())
+    yield a, token, {"project": pid, "chat": chat, "bot": bot["id"], "turn": turn_id, "user": uid}
+    bridge.revoke(token)
+
+
+@pytest.fixture
+def client():
+    with TestClient(bridge.app) as c:
+        yield c
+
+
+def _rpc(c, token, method, params=None, id_=1):
+    r = c.post("/mcp", headers={"Authorization": f"Bearer {token}"},
+               json={"jsonrpc": "2.0", "id": id_, "method": method, "params": params or {}})
+    assert r.status_code == 200, r.text
+    return r.json()["result"]
+
+
+def test_token_required_and_revoked_tokens_refused(client, turn):
+    _, token, _ = turn
+    body = {"model": "claude-opus-5-5", "messages": []}
+    assert client.post("/anthropic/v1/messages", json=body).status_code == 401
+    assert client.post("/anthropic/v1/messages", json=body, headers={"x-api-key": "nope"}).status_code == 401
+    bridge.revoke(token)
+    assert client.post("/mcp", headers={"Authorization": f"Bearer {token}"}, json={}).status_code == 401
+
+
+def test_nothing_else_is_reachable(client, turn):
+    _, token, _ = turn
+    h = {"x-api-key": token}
+    assert client.get("/anthropic/v1/messages", headers=h).status_code == 405
+    assert client.post("/anthropic/v1/complete", headers=h, json={}).status_code == 404
+    assert client.get("/api/me", headers=h).status_code == 404
+
+
+def test_proxy_forwards_claude_with_the_apps_identity(client, turn, monkeypatch):
+    _, token, _ = turn
+    monkeypatch.delenv("TB_LLM_BASE_URL", raising=False)
+    monkeypatch.setattr(llm, "_bearer", lambda scope: "mi-token")
+    seen = {}
+
+    def upstream(request: httpx.Request):
+        seen.update(url=str(request.url), auth=request.headers.get("authorization"),
+                    key=request.headers.get("x-api-key"), beta=request.headers.get("anthropic-beta"))
+        return httpx.Response(200, headers={"content-type": "text/event-stream"},
+                              content=b"event: message_start\ndata: {}\n\n")
+    monkeypatch.setattr(llm, "_transport", httpx.MockTransport(upstream))
+    r = client.post("/anthropic/v1/messages?beta=true", json={"model": "claude-opus-5-5", "messages": []},
+                    headers={"x-api-key": token, "anthropic-version": "2023-06-01", "anthropic-beta": "b1"})
+    assert r.status_code == 200 and r.text.startswith("event: message_start")
+    assert seen["url"].endswith("/anthropic/v1/messages?beta=true") and seen["auth"] == "Bearer mi-token"
+    assert seen["key"] is None and seen["beta"] == "b1"  # the turn token never leaves the bridge
+
+
+def test_proxy_refuses_other_models(client, turn):
+    _, token, _ = turn
+    r = client.post("/anthropic/v1/messages", json={"model": "gpt-4o", "messages": []}, headers={"x-api-key": token})
+    assert r.status_code == 403
+
+
+def test_mcp_offers_approve_and_scm_tools_only_when_enabled(client, turn):
+    _, token, ids = turn
+    init = _rpc(client, token, "initialize", {"protocolVersion": "2025-06-18"})
+    assert init["serverInfo"]["name"] == "teambots" and "tools" in init["capabilities"]
+    assert [t["name"] for t in _rpc(client, token, "tools/list")["tools"]] == ["approve"]
+    with db.Session(db.get_engine()) as s:
+        p = s.get(db.Project, ids["project"])
+        p.scm_provider, p.scm_org, p.scm_project = "azure-devops", "ictnv", "Center of Innovation"
+        b = s.get(db.Bot, ids["bot"])
+        b.scm_enabled = True
+        s.add(p)
+        s.add(b)
+        s.commit()
+    names = [t["name"] for t in _rpc(client, token, "tools/list")["tools"]]
+    assert names[0] == "approve" and "scm_push" in names
+
+
+def _approve_in_background(client, token, tool, tool_input):
+    out = {}
+
+    def call():
+        out["result"] = _rpc(client, token, "tools/call",
+                             {"name": "approve", "arguments": {"tool_name": tool, "input": tool_input}})
+    th = threading.Thread(target=call)
+    th.start()
+    return th, out
+
+
+@pytest.mark.parametrize("decision,behavior", [("allow_once", "allow"), ("deny", "deny")])
+def test_approve_asks_the_requester_in_the_chat(client, turn, decision, behavior):
+    a, token, ids = turn
+    th, out = _approve_in_background(client, token, "Bash", {"command": "rm -rf build"})
+    card = wait_for(lambda: next((m for m in messages(a, ids["chat"]) if m["kind"] == "approval"), None))
+    assert card["meta"]["tool"] == "Bash" and card["meta"]["args"] == {"command": "rm -rf build"}
+    assert a.post(f"/api/approvals/{card['meta']['approval_id']}", json={"decision": decision}).status_code == 200
+    th.join(10)
+    import json
+    answer = json.loads(out["result"]["content"][0]["text"])
+    assert answer["behavior"] == behavior
+    if behavior == "allow":
+        assert answer["updatedInput"] == {"command": "rm -rf build"}
+
+
+def test_allow_always_is_remembered_per_bot_and_chat(client, turn):
+    a, token, ids = turn
+    with db.Session(db.get_engine()) as s:
+        s.add(db.AlwaysAllow(bot_id=ids["bot"], chat_id=ids["chat"], tool="Edit"))
+        s.commit()
+    r = _rpc(client, token, "tools/call", {"name": "approve", "arguments": {"tool_name": "Edit", "input": {"x": 1}}})
+    assert '"allow"' in r["content"][0]["text"]
+    assert not [m for m in messages(a, ids["chat"]) if m["kind"] == "approval"]
+
+
+def test_scm_write_through_mcp_needs_approval(client, turn, monkeypatch):
+    a, token, ids = turn
+    with db.Session(db.get_engine()) as s:
+        p = s.get(db.Project, ids["project"])
+        p.scm_provider, p.scm_org, p.scm_project = "azure-devops", "ictnv", "Center of Innovation"
+        b = s.get(db.Bot, ids["bot"])
+        b.scm_enabled = True
+        s.add(p)
+        s.add(b)
+        s.commit()
+    from app import tools
+    ran = []
+
+    async def fake_execute(ctx, name, args):
+        ran.append((name, args, ctx.requester.id))
+        return "gepusht"
+    monkeypatch.setattr(tools, "execute", fake_execute)
+    out = {}
+    th = threading.Thread(target=lambda: out.update(r=_rpc(client, token, "tools/call", {
+        "name": "scm_push", "arguments": {"repo": "teambots", "branch": "main"}})))
+    th.start()
+    card = wait_for(lambda: next((m for m in messages(a, ids["chat"]) if m["kind"] == "approval"), None))
+    a.post(f"/api/approvals/{card['meta']['approval_id']}", json={"decision": "allow_once"})
+    th.join(10)
+    assert out["r"]["content"][0]["text"] == "gepusht" and ran == [("scm_push", {"repo": "teambots", "branch": "main"},
+                                                                    ids["user"])]
+    with db.Session(db.get_engine()) as s:
+        assert s.exec(select(db.Approval)).one().tool == "scm_push"
+
+
+def test_own_mcp_tools_get_no_second_card(client, turn):
+    """scm tools approve themselves; Claude Code's permission prompt for them passes straight through."""
+    a, token, ids = turn
+    r = _rpc(client, token, "tools/call", {"name": "approve", "arguments": {
+        "tool_name": "mcp__teambots__scm_push", "input": {"repo": "x"}}})
+    assert '"allow"' in r["content"][0]["text"]
+    assert not [m for m in messages(a, ids["chat"]) if m["kind"] == "approval"]

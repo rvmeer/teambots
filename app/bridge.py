@@ -1,0 +1,174 @@
+"""The bridge between a coding agent in a project computer and the app.
+
+A second HTTP server in the app process, reachable from the project containers only (published on the
+tb-sandbox gateway, see deploy/sandbox-net.sh). It offers exactly two things, each behind a token that is
+valid for one turn:
+
+- POST /anthropic/v1/messages: a proxy to the AI Foundry with the app's managed identity, for Claude
+  deployments only. The container never holds a Foundry key or an Entra token.
+- POST /mcp: an MCP server (JSON over HTTP) with `approve`, Claude Code's permission prompt, which shows the
+  usual approval card in the chat, and the bot's `scm_*` tools, which run with the requester's DevOps token
+  inside the app, the same way as for the other bots.
+"""
+import hashlib
+import json
+import os
+import secrets
+import time
+from dataclasses import dataclass
+
+import asyncio
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.responses import JSONResponse, Response, StreamingResponse
+from sqlmodel import Session
+
+from . import config, db, llm, tools
+
+PORT = int(os.environ.get("TB_BRIDGE_PORT", "8091"))
+TOKEN_HOURS = 6  # a turn never runs this long; the token is revoked when the turn ends anyway
+OWN_TOOLS = "mcp__teambots__"  # our MCP tools approve themselves where needed
+
+
+@dataclass
+class _Turn:
+    turn_id: int
+    cancel: asyncio.Event
+    expires: float
+
+
+_turns: dict[str, _Turn] = {}  # sha256(token) -> turn
+
+
+def _key(token: str) -> str:
+    return hashlib.sha256(token.encode()).hexdigest()
+
+
+def issue(turn_id: int, cancel: asyncio.Event) -> str:
+    token = "tbt_" + secrets.token_urlsafe(32)
+    _turns[_key(token)] = _Turn(turn_id, cancel, time.time() + TOKEN_HOURS * 3600)
+    return token
+
+
+def revoke(token: str) -> None:
+    _turns.pop(_key(token), None)
+
+
+def _turn(request: Request) -> _Turn:
+    auth = request.headers.get("authorization", "")
+    token = (request.headers.get("x-api-key") or request.headers.get("api-key")
+             or (auth[7:] if auth.lower().startswith("bearer ") else ""))
+    t = _turns.get(_key(token)) if token else None
+    if t is None or t.expires < time.time():
+        raise HTTPException(401, "invalid token")
+    return t
+
+
+def _context(session: Session, t: _Turn) -> tools.TurnContext:
+    from .sandbox import get_sandbox
+    turn = session.get(db.Turn, t.turn_id)
+    bot = session.get(db.Bot, turn.bot_id)
+    chat = session.get(db.Chat, turn.chat_id)
+    return tools.TurnContext(turn, bot, chat, session.get(db.Project, bot.project_id),
+                             session.get(db.User, turn.requested_by), get_sandbox())
+
+
+app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
+
+
+@app.post("/anthropic/v1/messages")
+async def messages(request: Request):
+    _turn(request)
+    raw = await request.body()
+    try:
+        model = json.loads(raw).get("model", "")
+    except (ValueError, AttributeError):
+        raise HTTPException(400, "invalid body")
+    allowed = {m.name for m in await llm.list_deployments() if m.format == "Anthropic"}
+    if model not in allowed:
+        raise HTTPException(403, f"model {model} is not available here")
+    base = (os.environ.get("TB_LLM_BASE_URL") or config.FOUNDRY_ENDPOINT).rstrip("/")
+    headers = await llm._auth_headers("x-api-key") | {"content-type": "application/json"}
+    for h in ("anthropic-version", "anthropic-beta"):
+        if request.headers.get(h):
+            headers[h] = request.headers[h]
+    client = llm._client(timeout=900)
+    upstream = await client.send(client.build_request("POST", f"{base}/anthropic/v1/messages", content=raw,
+                                                      headers=headers, params=request.query_params), stream=True)
+
+    async def body():
+        try:
+            async for chunk in upstream.aiter_bytes():  # decoded; content-encoding is not passed on
+                yield chunk
+        finally:
+            await upstream.aclose()
+            await client.aclose()
+    return StreamingResponse(body(), status_code=upstream.status_code,
+                             media_type=upstream.headers.get("content-type", "application/json"))
+
+
+APPROVE_TOOL = {"name": "approve", "description": "Ask the person who gave the task for permission.",
+                "inputSchema": {"type": "object", "properties": {"tool_name": {"type": "string"},
+                                                                 "input": {"type": "object"}},
+                                "required": ["tool_name"]}}
+
+
+def _text(text: str, error: bool = False) -> dict:
+    return {"content": [{"type": "text", "text": text}], "isError": error}
+
+
+async def _approval(session: Session, ctx: tools.TurnContext, t: _Turn, name: str, args: dict) -> str:
+    """allow | deny | cancelled, using the same approval rules and card as the other bots."""
+    from .agent import _ask_approval
+    if not tools.needs_approval(session, ctx.bot, ctx.chat.id, name, args, ctx.requester.id):
+        return "allow"
+    decision = await _ask_approval(session, ctx, name, args, t.cancel)
+    return "allow" if decision.startswith("allow") else decision
+
+
+async def _call(session: Session, t: _Turn, name: str, args: dict) -> dict:
+    ctx = _context(session, t)
+    who = ctx.requester.name or ctx.requester.email
+    if name == "approve":
+        tool, tool_input = args.get("tool_name", ""), args.get("input") or {}
+        if tool.startswith(OWN_TOOLS):
+            return _text(json.dumps({"behavior": "allow", "updatedInput": tool_input}))
+        decision = await _approval(session, ctx, t, tool, tool_input)
+        if decision == "allow":
+            return _text(json.dumps({"behavior": "allow", "updatedInput": tool_input}))
+        return _text(json.dumps({"behavior": "deny", "message": f"Geweigerd door {who}; voer dit niet uit."
+                                 if decision == "deny" else "De beurt is gestopt."}))
+    from .scm.tools import scm_definitions
+    if name not in {d["function"]["name"] for d in scm_definitions(ctx.bot, ctx.project)}:
+        return _text(f"onbekende tool: {name}", True)
+    decision = await _approval(session, ctx, t, name, args)
+    if decision != "allow":
+        return _text(f"Geweigerd door {who}; voer dit niet uit." if decision == "deny" else "De beurt is gestopt.",
+                     True)
+    return _text(str(await tools.execute(ctx, name, args)))
+
+
+@app.post("/mcp")
+async def mcp(request: Request):
+    t = _turn(request)
+    msg = await request.json()
+    method, params, id_ = msg.get("method", ""), msg.get("params") or {}, msg.get("id")
+    if id_ is None:  # a notification
+        return Response(status_code=202)
+    with Session(db.get_engine()) as session:
+        if method == "initialize":
+            result = {"protocolVersion": params.get("protocolVersion", "2025-06-18"),
+                      "capabilities": {"tools": {}}, "serverInfo": {"name": "teambots", "version": "1"}}
+        elif method == "ping":
+            result = {}
+        elif method == "tools/list":
+            from .scm.tools import scm_definitions
+            ctx = _context(session, t)
+            result = {"tools": [APPROVE_TOOL] + [
+                {"name": d["function"]["name"], "description": d["function"]["description"],
+                 "inputSchema": d["function"]["parameters"]} for d in scm_definitions(ctx.bot, ctx.project)]}
+        elif method == "tools/call":
+            result = await _call(session, t, params.get("name", ""), params.get("arguments") or {})
+        else:
+            return JSONResponse({"jsonrpc": "2.0", "id": id_,
+                                 "error": {"code": -32601, "message": f"unknown method {method}"}})
+    return JSONResponse({"jsonrpc": "2.0", "id": id_, "result": result})
