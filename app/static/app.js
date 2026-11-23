@@ -72,17 +72,100 @@ function setTheme(t) {
   try { t ? localStorage.setItem('tb_theme', t) : localStorage.removeItem('tb_theme'); } catch (e) {}
 }
 
-// Minimal markdown: fenced code, inline code, bold, links, images from /workspace, @mentions, paragraphs.
+// Markdown for chat messages: fenced code, headings, lists, tables, quotes, rules, paragraphs;
+// inline code, bold, italics, strikethrough, links, images from /workspace and @mentions.
 function md(text) {
-  const parts = String(text || '').split(/```(\w*)\n?([\s\S]*?)```/g);
+  const parts = String(text || '').replace(/\r\n?/g, '\n').split(/```([^\n`]*)\n?([\s\S]*?)(?:```|$)/g);
   let out = '';
   for (let i = 0; i < parts.length; i++) {
     if (i % 3 === 1) continue;
-    if (i % 3 === 2) { out += `<pre><code>${esc(parts[i])}</code></pre>`; continue; }
-    const paras = parts[i].split(/\n{2,}/).filter((p) => p.trim());
-    for (const p of paras) out += `<p>${inline(p)}</p>`;
+    if (i % 3 === 2) { out += `<pre><code>${esc(parts[i].replace(/\n$/, ''))}</code></pre>`; continue; }
+    out += mdBlocks(parts[i]);
   }
   return out;
+}
+const MD_LIST = /^(\s*)([-*+]|\d{1,9}[.)])\s+(.*)$/;
+const MD_TSEP = /^\s*\|?\s*:?-+:?\s*(\|\s*:?-+:?\s*)*\|?\s*$/;
+function mdRow(line) {
+  let s = line.trim();
+  if (s.startsWith('|')) s = s.slice(1);
+  if (s.endsWith('|') && !s.endsWith('\\|')) s = s.slice(0, -1);
+  const cells = [''];
+  let tick = false;  // a | inside `code` or escaped as \| stays in the cell
+  for (let k = 0; k < s.length; k++) {
+    if (s[k] === '\\' && s[k + 1] === '|') { cells[cells.length - 1] += '|'; k++; continue; }
+    if (s[k] === '`') tick = !tick;
+    if (s[k] === '|' && !tick) cells.push(''); else cells[cells.length - 1] += s[k];
+  }
+  return cells.map((c) => c.trim());
+}
+function mdBlocks(src) {
+  const L = src.split('\n');
+  let out = '', i = 0;
+  const isStart = (k) => {
+    const l = L[k];
+    return /^\s*$/.test(l) || /^#{1,6}\s/.test(l) || /^\s*>/.test(l) || /^\s*([-*_])(\s*\1){2,}\s*$/.test(l)
+      || MD_LIST.test(l) || (l.includes('|') && k + 1 < L.length && MD_TSEP.test(L[k + 1]) && L[k + 1].includes('-'));
+  };
+  while (i < L.length) {
+    const l = L[i];
+    let m;
+    if (/^\s*$/.test(l)) { i++; continue; }
+    if ((m = l.match(/^(#{1,6})\s+(.*?)\s*#*\s*$/))) {
+      const n = Math.min(m[1].length + 2, 6);  // # -> h3: headings stay modest inside a chat
+      out += `<h${n}>${inline(m[2])}</h${n}>`; i++; continue;
+    }
+    if (/^\s*([-*_])(\s*\1){2,}\s*$/.test(l)) { out += '<hr>'; i++; continue; }
+    if (l.includes('|') && i + 1 < L.length && MD_TSEP.test(L[i + 1]) && L[i + 1].includes('-')) {
+      const head = mdRow(l);
+      const align = mdRow(L[i + 1]).map((c) => (/^:-+:$/.test(c) ? 'center' : /-:$/.test(c) ? 'right' : ''));
+      const td = (tag, c, k) => `<${tag}${align[k] ? ` style="text-align:${align[k]}"` : ''}>${inline(c)}</${tag}>`;
+      let t = `<thead><tr>${head.map((c, k) => td('th', c, k)).join('')}</tr></thead><tbody>`;
+      i += 2;
+      while (i < L.length && L[i].includes('|') && !/^\s*$/.test(L[i])) {
+        const r = mdRow(L[i]);
+        t += `<tr>${head.map((_, k) => td('td', r[k] || '', k)).join('')}</tr>`;
+        i++;
+      }
+      out += `<div class="tablewrap"><table>${t}</tbody></table></div>`; continue;
+    }
+    if (/^\s*>/.test(l)) {
+      const q = [];
+      while (i < L.length && /^\s*>/.test(L[i])) q.push(L[i++].replace(/^\s*>\s?/, ''));
+      out += `<blockquote>${mdBlocks(q.join('\n'))}</blockquote>`; continue;
+    }
+    if (MD_LIST.test(l)) {
+      const items = [];
+      while (i < L.length) {
+        const lm = L[i].match(MD_LIST);
+        if (lm) { items.push({ ind: lm[1].replace(/\t/g, '    ').length, ord: /\d/.test(lm[2]), start: parseInt(lm[2], 10), text: lm[3] }); i++; continue; }
+        if (/^\s*$/.test(L[i])) {  // a blank line ends the list unless the next line continues it
+          if (i + 1 < L.length && (MD_LIST.test(L[i + 1]) || /^\s{2,}\S/.test(L[i + 1]))) { i++; continue; }
+          break;
+        }
+        if (/^\s+\S/.test(L[i]) || !isStart(i)) { items[items.length - 1].text += '\n' + L[i].trim(); i++; continue; }
+        break;
+      }
+      for (let k = 0; k < items.length;) { const r = mdList(items, k); out += r.html; k = r.k; }
+      continue;
+    }
+    const p = [];
+    while (i < L.length && (p.length === 0 || !isStart(i))) p.push(L[i++]);
+    out += `<p>${inline(p.join('\n'))}</p>`;
+  }
+  return out;
+}
+function mdList(items, k) {
+  const first = items[k], base = first.ind, ord = first.ord;
+  let html = '';
+  while (k < items.length && items[k].ind >= base) {
+    if (items[k].ind > base) { const sub = mdList(items, k); html = html.replace(/<\/li>$/, sub.html + '</li>'); k = sub.k; continue; }
+    if (items[k].ord !== ord) break;
+    html += `<li>${inline(items[k].text)}</li>`; k++;
+  }
+  const start = ord ? first.start : 1;
+  const tag = ord ? `ol${start !== 1 ? ` start="${start}"` : ''}` : 'ul';
+  return { html: `<${tag}>${html}</${ord ? 'ol' : 'ul'}>`, k };
 }
 // ![alt](/workspace/...) shows an image from the project's computer; other image URLs stay text.
 function wsImage(_, alt, path) {
@@ -92,12 +175,19 @@ function wsImage(_, alt, path) {
   return `<a href="${url}" target="_blank" rel="noopener" class="chatimg"><img src="${url}" alt="${alt}" title="${alt || esc(p)}" loading="lazy"></a>`;
 }
 function inline(s) {
+  const codes = [];
   return esc(s)
+    .replace(/`([^`]+)`/g, (_, c) => { codes.push(`<code>${c}</code>`); return `\u0000${codes.length - 1}\u0000`; })
     .replace(/!\[([^\]]*)\]\((\/workspace\/[^)\s]+)\)/g, wsImage)
-    .replace(/`([^`]+)`/g, '<code>$1</code>')
-    .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
     .replace(/\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)/g, '<a href="$2" target="_blank" rel="noopener">$1</a>')
-    .replace(/(^|[\s(])(@[a-z0-9][a-z0-9-]*)/gi, (_, pre, m) => `${pre}<span class="mention${m.slice(1).toLowerCase() === myHandle() ? ' mention-me' : ''}">${m}</span>`);
+    .replace(/(^|[^\w"=\/>])(https?:\/\/[^\s<)]+[^\s<).,;:!?'"])/g, '$1<a href="$2" target="_blank" rel="noopener">$2</a>')
+    .replace(/\*\*(?=\S)([\s\S]*?\S)\*\*/g, '<strong>$1</strong>')
+    .replace(/(^|[^\w])__(?=\S)([\s\S]*?\S)__(?!\w)/g, '$1<strong>$2</strong>')
+    .replace(/(^|[^\w*])\*(?=[^\s*])([^*\n]*?[^\s*])\*(?![\w*])/g, '$1<em>$2</em>')
+    .replace(/(^|[^\w])_(?=\S)([^_\n]*?\S)_(?!\w)/g, '$1<em>$2</em>')
+    .replace(/~~(?=\S)([^~\n]*?\S)~~/g, '<del>$1</del>')
+    .replace(/(^|[\s(])(@[a-z0-9][a-z0-9-]*)/gi, (_, pre, m) => `${pre}<span class="mention${m.slice(1).toLowerCase() === myHandle() ? ' mention-me' : ''}">${m}</span>`)
+    .replace(/\u0000(\d+)\u0000/g, (_, n) => codes[+n]);
 }
 function myHandle() {
   const me = S.me && (S.members || []).find((m) => m.user_id === S.me.id);
@@ -378,7 +468,7 @@ function renderMessage(m) {
   const el = h(`<div class="msg ${isBot ? 'bot' : 'user'} ${mine ? 'mine' : ''} ${m.kind === 'error' ? 'error' : ''} ${!mine && mentionsMe(m.content) ? 'tome' : ''}">
     <div class="who"><span class="av ${isBot ? 'bot' : ''}">${initials(m.author.name)}</span>${esc(m.author.name)}<time>${timeOf(m.created_at)}</time></div>
     <div class="body"></div></div>`);
-  el.querySelector('.body').innerHTML = isBot ? md(m.content) : inline(m.content);
+  el.querySelector('.body').innerHTML = md(m.content);
   return el;
 }
 
