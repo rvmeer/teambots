@@ -24,7 +24,8 @@ class DecisionIn(BaseModel):
 @router.get("/projects/{project_id}/chats")
 def list_chats(project_id: int, user: db.User = Depends(current_user), session: Session = Depends(db.get_session)):
     p = access.member_project(session, user, project_id)
-    rows = session.exec(select(db.Chat).where(db.Chat.project_id == p.id).order_by(db.Chat.id)).all()
+    rows = session.exec(select(db.Chat).where(db.Chat.project_id == p.id,
+                                     db.Chat.deleted_at == None).order_by(db.Chat.id)).all()  # noqa: E711
     return [{"id": c.id, "name": c.name} for c in rows]
 
 
@@ -53,6 +54,18 @@ def rename_chat(chat_id: int, body: ChatIn, user: db.User = Depends(current_user
     session.commit()
     events.publish(p.id, {"type": "chats"})
     return {"id": c.id, "name": c.name}
+
+
+@router.delete("/chats/{chat_id}")
+async def delete_chat(chat_id: int, user: db.User = Depends(current_user), session: Session = Depends(db.get_session)):
+    """Soft delete, like bots: the chat disappears for everyone; its messages stay in the database."""
+    c, p = access.member_chat(session, user, chat_id)
+    c.deleted_at = db.now()
+    session.add(c)
+    session.commit()
+    await agent.stop_chat_turns(c.id)
+    events.publish(p.id, {"type": "chats"})
+    return {"ok": True}
 
 
 @router.get("/chats/{chat_id}/messages")

@@ -31,7 +31,7 @@ def _scm(p: db.Project) -> dict | None:
 
 
 def project_out(session: Session, p: db.Project, user: db.User) -> dict:
-    chats = session.exec(select(db.Chat).where(db.Chat.project_id == p.id).order_by(db.Chat.id)).all()
+    chats = session.exec(select(db.Chat).where(db.Chat.project_id == p.id, db.Chat.deleted_at == None).order_by(db.Chat.id)).all()  # noqa: E711
     return {"id": p.id, "name": p.name, "description": p.description, "agents_md": p.agents_md,
             "owner_id": p.owner_id, "role": "owner" if p.owner_id == user.id else "member", "scm": _scm(p),
             "chats": [{"id": c.id, "name": c.name} for c in chats]}

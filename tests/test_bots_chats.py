@@ -62,3 +62,18 @@ def test_llm_url_quotes_model():
         if old[1] is None:
             os.environ.pop("TB_LLM_BASE_URL")
     assert "/openai/deployments/a%2F..%2Fb/chat/completions" in seen[0]
+
+
+def test_delete_chat(login):
+    (a, b), pid, _ = setup_project(login, "a@ict.nl", "b@ict.nl")
+    c = login("c@ict.nl")
+    other = b.post(f"/api/projects/{pid}/chats", json={"name": "weg"}).json()["id"]
+    assert a.post(f"/api/chats/{other}/messages", json={"content": "hoi"}).status_code == 200
+    assert c.delete(f"/api/chats/{other}").status_code == 404  # outsider
+    assert b.delete(f"/api/chats/{other}").json() == {"ok": True}
+    assert [x["name"] for x in a.get(f"/api/projects/{pid}/chats").json()] == ["algemeen"]
+    assert [x["name"] for x in a.get(f"/api/projects/{pid}").json()["chats"]] == ["algemeen"]
+    assert a.get(f"/api/chats/{other}/messages").status_code == 404
+    assert a.post(f"/api/chats/{other}/messages", json={"content": "x"}).status_code == 404
+    assert a.patch(f"/api/chats/{other}", json={"name": "y"}).status_code == 404
+    assert a.delete(f"/api/chats/{other}").status_code == 404
