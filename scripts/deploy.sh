@@ -113,9 +113,16 @@ TAG="$(git rev-parse --short HEAD)"
 SRC="$(mktemp -d)"
 git archive HEAD | tar -x -C "$SRC"
 az acr build -r "$ACR" -t "teambots-app:$TAG" --no-logs -o none "$SRC"
-az acr build -r "$ACR" -t "teambots-sandbox:$TAG" --no-logs -o none "$SRC/sandbox"
+# The sandbox image is tagged with the last commit that changed sandbox/ and only built when ACR does not have
+# it yet: app-only releases skip that build, and project containers keep their image (no needless recreate).
+SANDBOX_TAG="$(git log -1 --format=%h -- sandbox)"
+if az acr repository show -n "$ACR" --image "teambots-sandbox:$SANDBOX_TAG" -o none 2>/dev/null; then
+  echo "  sandbox ongewijzigd, tag $SANDBOX_TAG hergebruikt"
+else
+  az acr build -r "$ACR" -t "teambots-sandbox:$SANDBOX_TAG" --no-logs -o none "$SRC/sandbox"
+fi
 rm -rf "$SRC"
-echo "  tag $TAG"
+echo "  tag $TAG, sandbox $SANDBOX_TAG"
 
 log "Wachten op cloud-init van $VM"
 az vm run-command invoke -g "$RG" -n "$VM" --command-id RunShellScript \
@@ -132,7 +139,7 @@ TB_FOUNDRY_ENDPOINT=https://tandi-openai.cognitiveservices.azure.com/
 TB_FOUNDRY_RESOURCE_ID=$FOUNDRY_ID
 TB_TIMEZONE=Europe/Amsterdam
 EOF
-printf 'ACR=%s\nTAG=%s\nTB_DOMAIN=%s\n' "$ACR_SERVER" "$TAG" "$FQDN" > "$STATE/compose.env"
+printf 'ACR=%s\nTAG=%s\nSANDBOX_TAG=%s\nTB_DOMAIN=%s\n' "$ACR_SERVER" "$TAG" "$SANDBOX_TAG" "$FQDN" > "$STATE/compose.env"
 cat > "$STATE/remote.sh" <<EOF
 set -e
 mkdir -p /opt/teambots /etc/teambots /datadisk/teambots/data
@@ -146,7 +153,7 @@ cd /opt/teambots
 az login --identity -o none
 az acr login -n $ACR -o none
 docker compose pull -q
-docker pull -q $ACR_SERVER/teambots-sandbox:$TAG
+docker pull -q $ACR_SERVER/teambots-sandbox:$SANDBOX_TAG
 sh /opt/teambots/sandbox-net.sh
 systemctl enable teambots-net.service >/dev/null 2>&1 || true
 docker compose up -d --remove-orphans
