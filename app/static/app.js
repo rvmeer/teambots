@@ -386,7 +386,7 @@ function renderTop() {
 function chatMenu(anchor, chat) {
   popMenu(anchor, [
     ['Hernoemen', () => renameChatDialog(chat)],
-    ['Verwijderen', () => deleteChatDialog(chat)],
+    ...(chat.can_delete ? [['Verwijderen', () => deleteChatDialog(chat)]] : []),
   ]);
 }
 
