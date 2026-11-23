@@ -21,6 +21,7 @@ from .sandbox import get_sandbox
 AGENTS_MD_LIMIT = 12_000
 QUESTION_HOURS = 72  # a bot's question to a person stays open this long
 REPLY_RESERVE_TOKENS = 8192
+NOTE_LIMIT = 500  # characters of a bot's in-between text shown in the run bar
 _MENTION = re.compile(r"(?<![\w@.])@([a-z0-9][a-z0-9-]*)", re.IGNORECASE)
 
 _bot_locks: dict[int, asyncio.Lock] = defaultdict(asyncio.Lock)
@@ -87,7 +88,7 @@ def message_out(session: Session, m: db.Message) -> dict:
 
 def turn_out(t: db.Turn) -> dict:
     return {"id": t.id, "bot_id": t.bot_id, "chat_id": t.chat_id, "requested_by": t.requested_by,
-            "status": t.status}
+            "status": t.status, "progress": t.progress or {}}
 
 
 def _publish_message(session: Session, project_id: int, m: db.Message, type_: str = "message") -> None:
@@ -96,6 +97,14 @@ def _publish_message(session: Session, project_id: int, m: db.Message, type_: st
 
 def _publish_turn(project_id: int, t: db.Turn) -> None:
     events.publish(project_id, {"type": "turn", "chat_id": t.chat_id, "turn": turn_out(t)})
+
+
+def set_progress(session: Session, project_id: int, turn: db.Turn, **changes) -> None:
+    """Update what the bot is doing now (see db.Turn.progress) and send it to the browsers."""
+    turn.progress = {**(turn.progress or {}), **changes}
+    session.add(turn)
+    session.commit()
+    _publish_turn(project_id, turn)
 
 
 def add_message(session: Session, project_id: int, **fields) -> db.Message:
@@ -343,6 +352,7 @@ async def _run_turn(turn_id: int) -> None:
                 return
             cancel = _cancelled.setdefault(turn.id, _event())
             turn.status = "running"
+            turn.progress = {"started": db.now().isoformat(), "steps": 0}
             session.add(turn)
             session.commit()
             bot, chat = session.get(db.Bot, turn.bot_id), session.get(db.Chat, turn.chat_id)
@@ -380,6 +390,7 @@ async def _loop(session: Session, ctx: tools.TurnContext, cancel: asyncio.Event)
     for _ in range(config.MAX_STEPS):
         if cancel.is_set() or _archived(session, ctx.project):
             return "stopped"
+        set_progress(session, ctx.project.id, ctx.turn, activity="denkt na…", tool=None, since=db.now().isoformat())
         reply_task = asyncio.ensure_future(llm.chat(ctx.bot.model, messages, tool_defs))
         cancel_task = asyncio.ensure_future(cancel.wait())
         done, _ = await asyncio.wait([reply_task, cancel_task], return_when=asyncio.FIRST_COMPLETED)
@@ -394,6 +405,8 @@ async def _loop(session: Session, ctx: tools.TurnContext, cancel: asyncio.Event)
                                 turn_id=ctx.turn.id, kind="text", content=reply.get("content") or "")
             _record_questions(session, ctx, final)
             return "done"
+        if (reply.get("content") or "").strip():
+            set_progress(session, ctx.project.id, ctx.turn, note=reply["content"].strip()[:NOTE_LIMIT])
         messages.append({"role": "assistant", "content": reply.get("content"), "tool_calls": calls,
                          **({"_blocks": reply["_blocks"]} if reply.get("_blocks") else {})})  # Claude's signed thinking
         images = []
@@ -403,6 +416,8 @@ async def _loop(session: Session, ctx: tools.TurnContext, cancel: asyncio.Event)
                 args = json.loads(call["function"].get("arguments") or "{}")
             except json.JSONDecodeError:
                 args = {}
+            set_progress(session, ctx.project.id, ctx.turn, activity=f"{name}: {_summary(args)}", tool=name,
+                         since=db.now().isoformat())
             if tools.needs_approval(session, ctx.bot, ctx.chat.id, name, args, ctx.requester.id):
                 decision = await _ask_approval(session, ctx, name, args, cancel)
                 if decision == "cancelled":
@@ -418,6 +433,7 @@ async def _loop(session: Session, ctx: tools.TurnContext, cancel: asyncio.Event)
             add_message(session, ctx.project.id, chat_id=ctx.chat.id, author_bot_id=ctx.bot.id, turn_id=ctx.turn.id,
                         kind="step", content=f"{name}: {_summary(args)}",
                         meta={"tool": name, "args": args, "output": str(result)})
+            set_progress(session, ctx.project.id, ctx.turn, steps=(ctx.turn.progress or {}).get("steps", 0) + 1)
             messages.append({"role": "tool", "tool_call_id": call["id"], "content": str(result)})
             if isinstance(result, tools.ToolImage):
                 images.append(result)

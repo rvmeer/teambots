@@ -115,7 +115,18 @@ input[type=checkbox] { width:16px; height:16px; accent-color:var(--btn); flex:no
 .mrow { display:flex; align-items:center; gap:10px; width:100%; text-align:left; padding:7px 10px; border-radius:10px; font-size:14px; }
 .mrow.sel, .mrow:hover { background:var(--s2); }
 .mrow .md { flex:1; min-width:0; color:var(--muted); font-size:13px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
-.running { display:flex; align-items:center; gap:8px; font-size:13px; color:var(--muted); margin:0 auto 8px; }
+.running { font-size:13px; color:var(--muted); margin:0 auto 8px; }
+.running.live { cursor:pointer; }
+.running .rline { display:flex; align-items:center; gap:8px; }
+.running .grow { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.running b { color:var(--ink2); font-weight:550; }
+.running .act { font-family:var(--mono); font-size:12.5px; }
+.running .rnote { margin:3px 0 0 22px; font-style:italic; overflow:hidden; display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; }
+.running .rtodos { margin:4px 0 0 22px; display:flex; flex-wrap:wrap; gap:4px 12px; }
+.running .todo.completed { color:var(--ink2); }
+.running .todo.in_progress { color:var(--ink); font-weight:550; }
+.stepnote { font-size:13.5px; color:var(--ink2); padding:2px 4px; }
+.stepnote p { margin:4px 0; }
 
 /* messages */
 .msg { margin:16px 0; display:flex; flex-direction:column; align-items:flex-start; }

@@ -116,6 +116,8 @@ class Turn(SQLModel, table=True):
     requested_by: int = Field(foreign_key="user.id")
     trigger_message_id: Optional[int] = None
     status: str = "queued"  # queued | running | done | stopped | error
+    # What the bot is doing now, for the run bar: activity, tool, since, started, steps, note, todos.
+    progress: Optional[dict] = Field(default_factory=dict, sa_column=Column(JSON))
     created_at: datetime = Field(default_factory=now)
     finished_at: Optional[datetime] = None
 
@@ -194,7 +196,8 @@ _ADDED_COLUMNS = {"membership": {"handle": "VARCHAR NOT NULL DEFAULT ''",
                                  "description": "VARCHAR NOT NULL DEFAULT ''"},
                   "bot": {"kind": "VARCHAR NOT NULL DEFAULT 'chat'", "engine": "VARCHAR NOT NULL DEFAULT ''"},
                   "project": {"memory_gb": "INTEGER NOT NULL DEFAULT 2"},
-                  "chat": {"deleted_at": "DATETIME", "created_by": "INTEGER", "archived_at": "DATETIME"}}
+                  "chat": {"deleted_at": "DATETIME", "created_by": "INTEGER", "archived_at": "DATETIME"},
+                  "turn": {"progress": "JSON"}}
 
 
 def init_db() -> None:
