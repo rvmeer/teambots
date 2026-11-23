@@ -17,7 +17,11 @@ from . import config, db
 from .secrets import decrypt, encrypt, get_secret
 
 DEVOPS_RESOURCE = "499b84ac-1321-427f-aa17-267ca6975798"
-DEVOPS_SCOPE = f"{DEVOPS_RESOURCE}/user_impersonation"
+# Least privilege: only what the bots' DevOps tools need, not user_impersonation (full access).
+# project: list projects to link; code_write: clone, push, branches, pull requests;
+# work_write: work items; build_execute: view and run pipelines.
+DEVOPS_SCOPES = [f"{DEVOPS_RESOURCE}/{s}" for s in ("vso.project", "vso.code_write", "vso.work_write",
+                                                    "vso.build_execute")]
 SESSION_COOKIE = "tb_session"
 FLOW_COOKIE = "tb_flow"
 SESSION_DAYS = 30
@@ -114,7 +118,7 @@ def current_user(request: Request, session: Session = Depends(db.get_session)) -
 
 @router.get("/auth/login", dependencies=[Depends(rate_limited)])
 def login(next: str = "/"):
-    flow = _msal().initiate_auth_code_flow(["email", DEVOPS_SCOPE], redirect_uri=f"{config.PUBLIC_URL}/auth/callback")
+    flow = _msal().initiate_auth_code_flow(["email", *DEVOPS_SCOPES], redirect_uri=f"{config.PUBLIC_URL}/auth/callback")
     flow["tb_next"] = next if next.startswith("/") and not next.startswith("//") else "/"
     response = RedirectResponse(flow["auth_uri"], status_code=302)
     response.set_cookie(FLOW_COOKIE, encrypt(json.dumps(flow)), max_age=600, httponly=True,
@@ -195,7 +199,7 @@ def get_devops_token(user_id: int) -> str:
         if row is None or not row.refresh_token_enc:
             raise ReloginRequired()
         try:
-            result = _msal().acquire_token_by_refresh_token(decrypt(row.refresh_token_enc), scopes=[DEVOPS_SCOPE])
+            result = _msal().acquire_token_by_refresh_token(decrypt(row.refresh_token_enc), scopes=DEVOPS_SCOPES)
         except Exception as e:  # network or configuration trouble counts as "sign in again"
             raise ReloginRequired() from e
         if "access_token" not in result:

@@ -11,7 +11,7 @@ class FakeMsal:
         self.refresh_calls = []
 
     def initiate_auth_code_flow(self, scopes, redirect_uri):
-        assert auth.DEVOPS_SCOPE in scopes
+        self.login_scopes = scopes
         assert redirect_uri == "http://testserver/auth/callback"
         return {"auth_uri": "https://login.example/authorize?state=s1", "state": "s1"}
 
@@ -22,6 +22,7 @@ class FakeMsal:
 
     def acquire_token_by_refresh_token(self, refresh_token, scopes):
         self.refresh_calls.append(refresh_token)
+        self.refresh_scopes = scopes
         return self.refresh_result
 
 
@@ -87,3 +88,22 @@ def test_auth_rate_limit(client):
 def test_openapi_disabled(client):
     assert client.get("/openapi.json").status_code == 404
     assert client.get("/healthz").text.strip('"') == "ok"
+
+
+DEVOPS = "499b84ac-1321-427f-aa17-267ca6975798"
+EXPECTED_DEVOPS_SCOPES = {f"{DEVOPS}/vso.project", f"{DEVOPS}/vso.code_write", f"{DEVOPS}/vso.work_write",
+                          f"{DEVOPS}/vso.build_execute"}
+
+
+def test_devops_scopes_are_least_privilege(client, monkeypatch):
+    fake = FakeMsal()
+    monkeypatch.setattr(auth, "_msal", lambda: fake)
+    client.get("/auth/login", follow_redirects=False)
+    assert set(fake.login_scopes) == {"email"} | EXPECTED_DEVOPS_SCOPES
+    assert not any("user_impersonation" in s for s in fake.login_scopes)
+    client.get("/auth/callback?code=c1&state=s1", follow_redirects=False)
+    uid = client.get("/api/me").json()["id"]
+    auth._token_cache.clear()
+    fake.refresh_result = {"access_token": "at2", "expires_in": 3600}
+    auth.get_devops_token(uid)
+    assert set(fake.refresh_scopes) == EXPECTED_DEVOPS_SCOPES

@@ -52,7 +52,7 @@ Een klein team binnen ICT wil samen met AI-bots werken in gedeelde projecten. El
 - De deployer is Owner op de subscription, dus Bicep kan alle rollen toewijzen, ook op `tandi-openai` in `tandi-openai-rg`.
 - Policy-initiatief `ICTGROUP Default` op de subscription: toegestane regio's o.a. westeurope en swedencentral; Key Vault met RBAC, soft delete en purge protection; managementpoorten (SSH) dicht; alle NSG-poorten beperkt. Er is geen policy die een publiek IP blokkeert.
 - Azure DevOps-organisatie `ictnv` (`https://dev.azure.com/ictnv`) hangt aan dezelfde Entra-tenant: een Entra-token van een ICT-gebruiker voor resource `499b84ac-1321-427f-aa17-267ca6975798` (Azure DevOps) werkt direct op de REST-API (getest op 2026-11-20).
-- Mogelijk staat user consent voor de gedelegeerde Azure DevOps-permissie (`user_impersonation`) in de tenant uit; dan is eenmalig admin consent voor de app-registratie nodig.
+- Mogelijk staat user consent voor de gedelegeerde Azure DevOps-permissies in de tenant uit; dan is eenmalig admin consent voor de app-registratie nodig.
 - Klein team: tientallen gebruikers en hooguit enkele tientallen projecten, waarvan een paar tegelijk actief.
 
 ## Aanpak
@@ -163,7 +163,7 @@ Alle bots van een project delen een container. Elke bot heeft daarin een eigen, 
 
 ### Identiteit: namens de aanspreker
 
-- Bij het inloggen vraagt de app naast de OIDC-scopes ook de gedelegeerde scope `499b84ac-1321-427f-aa17-267ca6975798/user_impersonation` en `offline_access`. De app bewaart per gebruiker het refresh token versleuteld in de database (sleutel uit Key Vault) en haalt daarmee kortlevende access tokens op (MSAL, confidential client).
+- Bij het inloggen vraagt de app naast de OIDC-scopes en `offline_access` alleen de gedelegeerde Azure DevOps-scopes die de tools nodig hebben: `vso.project` (projecten lezen, voor de koppeling), `vso.code_write` (clonen, pushen, branches, pull requests), `vso.work_write` (work items) en `vso.build_execute` (pipelines bekijken en starten), alle onder resource `499b84ac-1321-427f-aa17-267ca6975798`. Geen `user_impersonation`: dat geeft volledige toegang namens de gebruiker, en een bot hoeft bijvoorbeeld geen repos te verwijderen, rechten te wijzigen of tokens aan te maken (minimale rechten; aangepast op 2026-11-23). De app bewaart per gebruiker het refresh token versleuteld in de database (sleutel uit Key Vault) en haalt daarmee kortlevende access tokens op (MSAL, confidential client).
 - Een DevOps-actie van een bot gebruikt altijd het token van de persoon die de bot in dat bericht aansprak. Heeft die persoon geen rechten in DevOps, dan faalt de actie met de foutmelding van DevOps; de bot meldt dat in de chat.
 - Is het refresh token verlopen of ingetrokken, dan toont de chat een kaart "Opnieuw inloggen voor DevOps" voor die persoon.
 
@@ -199,7 +199,7 @@ Alles in `rg-teambots`, regio **westeurope** *(keuze van de ontwerper: dichtbij 
 - **Container Registry** (Basic): images `teambots-app` en `teambots-sandbox`. De VM haalt ze op met zijn managed identity (AcrPull).
 - **Key Vault** (RBAC-modus, soft delete en purge protection aan, verplicht door policy): secrets `teambots-admins`, `teambots-secret-key` (sessie-ondertekening), `teambots-entra-client-secret`. VM-identity: Key Vault Secrets User.
 - **Rollen op `tandi-openai`** voor de VM-identity: Cognitive Services OpenAI User (chat completions) en Reader (deployments lijsten).
-- **Entra app-registratie** `TeamBots`: single-tenant, redirect URI `https://<dns-naam>/auth/callback`, client secret in Key Vault. API-permissies: Microsoft Graph `openid`, `profile`, `email`, `offline_access` en Azure DevOps `user_impersonation` (gedelegeerd). Aangemaakt door het deploy-script met `az ad app` (of handmatig door een Entra-beheerder als de rechten ontbreken).
+- **Entra app-registratie** `TeamBots`: single-tenant, redirect URI `https://<dns-naam>/auth/callback`, client secret in Key Vault. API-permissies: Microsoft Graph `openid`, `profile`, `email`, `offline_access` en Azure DevOps `vso.project`, `vso.code_write`, `vso.work_write`, `vso.build_execute` (gedelegeerd). Aangemaakt door het deploy-script met `az ad app` (of handmatig door een Entra-beheerder als de rechten ontbreken).
 - **Backup**: Azure Backup van de VM (dagelijks, 7 dagen bewaren) via een Recovery Services-kluis.
 
 ### Deployen
