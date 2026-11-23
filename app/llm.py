@@ -26,6 +26,9 @@ ANTHROPIC_VERSION = "2023-06-01"
 ARM_API_VERSION = "2024-10-01"
 MAX_COMPLETION_TOKENS = 8192
 MODELS_CACHE_SECONDS = 600
+RATE_LIMIT_RETRIES = 4     # on HTTP 429, wait as told and try again this often
+RATE_LIMIT_MAX_WAIT = 65   # seconds; the Foundry quota is per minute
+_sleep = asyncio.sleep     # replaced in tests
 _transport: httpx.AsyncBaseTransport | None = None  # replaced in tests
 
 
@@ -75,6 +78,26 @@ def _client(timeout: float = 180) -> httpx.AsyncClient:
     return httpx.AsyncClient(transport=_transport, timeout=timeout)
 
 
+async def _post(model: str, url: str, body: dict, headers: dict) -> httpx.Response:
+    """POST, waiting out rate limits (HTTP 429) as long as the server asks, a few times."""
+    for attempt in range(RATE_LIMIT_RETRIES + 1):
+        async with _client() as client:
+            r = await client.post(url, json=body, headers=headers)
+        if r.status_code != 429:
+            break
+        if attempt == RATE_LIMIT_RETRIES:
+            raise RuntimeError(f"model {model} krijgt te veel aanvragen (quotum per minuut van de AI Foundry); "
+                               "probeer het over een minuut opnieuw")
+        try:
+            wait = float(r.headers.get("retry-after", "10"))
+        except ValueError:
+            wait = 10.0
+        await _sleep(min(max(wait, 1.0), RATE_LIMIT_MAX_WAIT))
+    if r.status_code >= 400:
+        raise RuntimeError(f"model {model} gaf HTTP {r.status_code}: {r.text[:500]}")
+    return r
+
+
 async def _auth_headers(key_header: str) -> dict:
     if os.environ.get("TB_LLM_BASE_URL"):
         return {key_header: os.environ.get("TB_LLM_API_KEY", "")}
@@ -97,10 +120,7 @@ async def chat(model: str, messages: list[dict], tools: list[dict]) -> dict:
     key = "max_completion_tokens" if model_params(model).use_max_completion_tokens else "max_tokens"
     body[key] = MAX_COMPLETION_TOKENS
     url = f"{base}/openai/deployments/{quote(model, safe='')}/chat/completions?api-version={API_VERSION}"
-    async with _client() as client:
-        r = await client.post(url, json=body, headers=headers)
-    if r.status_code >= 400:
-        raise RuntimeError(f"model {model} gaf HTTP {r.status_code}: {r.text[:500]}")
+    r = await _post(model, url, body, headers)
     return r.json()["choices"][0]["message"]
 
 
@@ -140,17 +160,23 @@ def _to_anthropic(messages: list[dict]) -> tuple[str, list[dict]]:
 
 async def _chat_anthropic(base: str, model: str, messages: list[dict], tools: list[dict]) -> dict:
     system, msgs = _to_anthropic(messages)
+    # Two cache breakpoints: tools + system, and the conversation up to the newest message. The next step of a
+    # turn then reads all of it from the cache, and only the new part counts against the uncached-token quota.
+    cache = {"type": "ephemeral"}
+    if msgs:
+        last = msgs[-1]
+        if isinstance(last["content"], str):
+            last["content"] = [{"type": "text", "text": last["content"]}]
+        if last["content"]:
+            last["content"][-1] = {**last["content"][-1], "cache_control": cache}
     body: dict = {"model": model, "max_tokens": MAX_COMPLETION_TOKENS, "messages": msgs}
     if system:
-        body["system"] = system
+        body["system"] = [{"type": "text", "text": system, "cache_control": cache}]
     if tools:
         body["tools"] = [{"name": t["function"]["name"], "description": t["function"].get("description", ""),
                           "input_schema": t["function"].get("parameters") or {"type": "object"}} for t in tools]
     headers = await _auth_headers("x-api-key") | {"anthropic-version": ANTHROPIC_VERSION}
-    async with _client() as client:
-        r = await client.post(f"{base}/anthropic/v1/messages", json=body, headers=headers)
-    if r.status_code >= 400:
-        raise RuntimeError(f"model {model} gaf HTTP {r.status_code}: {r.text[:500]}")
+    r = await _post(model, f"{base}/anthropic/v1/messages", body, headers)
     blocks = r.json()["content"]
     text = "\n\n".join(b["text"] for b in blocks if b["type"] == "text")
     calls = [{"id": b["id"], "type": "function", "function": {"name": b["name"], "arguments": json.dumps(b["input"])}}

@@ -70,7 +70,8 @@ def test_anthropic_chat_uses_messages_api(mock_transport, monkeypatch):
     assert msg["content"] == "ECHO[claude-opus-5-5]: a: hoi b: ook hoi"
     assert not msg.get("tool_calls")
     body = mock_llm.SEEN["requests"][-1]
-    assert body["system"] == "Je bent Dev." and body["max_tokens"] == 8192
+    assert body["system"] == [{"type": "text", "text": "Je bent Dev.", "cache_control": {"type": "ephemeral"}}]
+    assert body["max_tokens"] == 8192
     assert body["tools"] == [{"name": "run_command", "description": "Run it",
                               "input_schema": {"type": "object", "properties": {}}}]
     assert [m["role"] for m in body["messages"]] == ["user"]  # consecutive turns of one role are merged
@@ -90,7 +91,7 @@ def test_anthropic_tool_call_round_trip(mock_transport, monkeypatch):
     assert sent[1]["role"] == "assistant" and sent[1]["content"][0] == {"type": "thinking", "thinking": "",
                                                                         "signature": "sig-mock"}
     assert sent[2] == {"role": "user", "content": [{"type": "tool_result", "tool_use_id": call["id"],
-                                                    "content": "a.txt"}]}
+                                                    "content": "a.txt", "cache_control": {"type": "ephemeral"}}]}
 
 
 def test_list_deployments_includes_anthropic(monkeypatch):
@@ -116,3 +117,51 @@ def test_anthropic_translates_image_parts():
         {"type": "tool_result", "tool_use_id": "t1", "content": "afbeelding a.png"},
         {"type": "text", "text": "a.png:"},
         {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": "QUJD"}}]}
+
+
+def test_anthropic_caches_up_to_the_newest_message(mock_transport, monkeypatch):
+    """Each tool step resends the whole conversation; cache breakpoints keep it off the uncached-token quota."""
+    monkeypatch.setenv("TB_MODELS", "claude-opus-5-5")
+    asyncio.run(llm.chat("claude-opus-5-5", [{"role": "system", "content": "S"}, {"role": "user", "content": "a"},
+                                             {"role": "assistant", "content": "b"}, {"role": "user", "content": "c"}],
+                         TOOLS))
+    msgs = mock_llm.SEEN["requests"][-1]["messages"]
+    assert msgs[-1]["content"] == [{"type": "text", "text": "c", "cache_control": {"type": "ephemeral"}}]
+    assert msgs[0]["content"] == "a" and msgs[1]["content"] == "b"  # one breakpoint for the conversation
+
+
+@pytest.mark.parametrize("model", ["gpt-4o", "claude-opus-5-5"])
+def test_rate_limit_waits_and_retries(monkeypatch, model):
+    monkeypatch.setenv("TB_LLM_BASE_URL", "http://mock/")
+    monkeypatch.setenv("TB_MODELS", "gpt-4o,claude-opus-5-5")
+    waits, calls = [], []
+
+    async def fake_sleep(seconds):
+        waits.append(seconds)
+    monkeypatch.setattr(llm, "_sleep", fake_sleep)
+
+    def handler(request: httpx.Request):
+        calls.append(1)
+        if len(calls) == 1:
+            return httpx.Response(429, headers={"retry-after": "7"}, json={"error": {"message": "Rate limit"}})
+        if "anthropic" in request.url.path:
+            return httpx.Response(200, json={"content": [{"type": "text", "text": "ok"}]})
+        return httpx.Response(200, json={"choices": [{"message": {"role": "assistant", "content": "ok"}}]})
+    monkeypatch.setattr(llm, "_transport", httpx.MockTransport(handler))
+    assert asyncio.run(llm.chat(model, [{"role": "user", "content": "hoi"}], []))["content"] == "ok"
+    assert waits == [7] and len(calls) == 2
+
+
+def test_rate_limit_gives_up_with_a_clear_message(monkeypatch):
+    monkeypatch.setenv("TB_LLM_BASE_URL", "http://mock/")
+    monkeypatch.setenv("TB_MODELS", "claude-opus-5-5")
+    waits = []
+
+    async def fake_sleep(seconds):
+        waits.append(seconds)
+    monkeypatch.setattr(llm, "_sleep", fake_sleep)
+    monkeypatch.setattr(llm, "_transport", httpx.MockTransport(
+        lambda r: httpx.Response(429, headers={"retry-after": "500"}, json={})))
+    with pytest.raises(RuntimeError, match="te veel aanvragen"):
+        asyncio.run(llm.chat("claude-opus-5-5", [{"role": "user", "content": "hoi"}], []))
+    assert len(waits) == llm.RATE_LIMIT_RETRIES and max(waits) == llm.RATE_LIMIT_MAX_WAIT
