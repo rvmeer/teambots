@@ -274,3 +274,58 @@ def test_always_allow_for_devops_writes_is_per_addresser(login, devops, agent_en
     assert len([m for m in messages(a, chat) if m["kind"] == "approval"]) == 1
     b.post(f"/api/chats/{chat}/messages", json={"content": write})  # B: needs B's own approval
     wait_for(lambda: len([m for m in messages(a, chat) if m["kind"] == "approval"]) == 2)
+
+
+# ---------------------------------------------------------------- pushes to feature branches without asking
+
+def _needs(bot_id, user_id, name, args, chat_id=1):
+    from app import tools
+    with db.Session(db.get_engine()) as s:
+        return tools.needs_approval(s, s.get(db.Bot, bot_id), chat_id, name, args, user_id)
+
+
+def test_push_auto_is_per_person_and_never_for_main(login, devops):
+    (a, b), pid, chat = setup_project(login, "a@ict.nl", "b@ict.nl")
+    bot = _linked_bot(a, pid, auto_approve=True)
+    a_id, b_id = a.get("/api/me").json()["id"], b.get("/api/me").json()["id"]
+    push = lambda branch: {"repo": "teambots", "branch": branch}
+    assert _needs(bot["id"], a_id, "scm_push", push("feature/x"))  # auto_approve alone does not cover pushes
+    r = a.put(f"/api/bots/{bot['id']}/push-auto", json={"enabled": True})
+    assert r.status_code == 200 and r.json()["my_push_auto"]
+    assert [x["my_push_auto"] for x in a.get(f"/api/projects/{pid}/bots").json()] == [True]
+    assert [x["my_push_auto"] for x in b.get(f"/api/projects/{pid}/bots").json()] == [False]  # only for A
+    assert not _needs(bot["id"], a_id, "scm_push", push("feature/x"))
+    assert not _needs(bot["id"], a_id, "scm_push", push("bot/dev/chat-1"))
+    for protected in ("main", "master", "refs/heads/main"):
+        assert _needs(bot["id"], a_id, "scm_push", push(protected))
+    assert _needs(bot["id"], b_id, "scm_push", push("feature/x"))  # B's name: B decides
+    assert _needs(bot["id"], a_id, "scm_api", {"method": "POST", "path": "x"})  # other DevOps writes still ask
+    assert a.put(f"/api/bots/{bot['id']}/push-auto", json={"enabled": False}).json()["my_push_auto"] is False
+    assert _needs(bot["id"], a_id, "scm_push", push("feature/x"))
+
+
+def test_always_allow_never_covers_a_push_to_main(login, devops):
+    (a,), pid, chat = setup_project(login, "a@ict.nl")
+    bot = _linked_bot(a, pid)
+    a_id = a.get("/api/me").json()["id"]
+    with db.Session(db.get_engine()) as s:
+        s.add(db.AlwaysAllow(bot_id=bot["id"], chat_id=chat, tool="scm_push", user_id=a_id))
+        s.commit()
+    assert not _needs(bot["id"], a_id, "scm_push", {"repo": "r", "branch": "feature/x"}, chat)
+    assert _needs(bot["id"], a_id, "scm_push", {"repo": "r", "branch": "main"}, chat)
+
+
+def test_push_card_to_main_offers_no_always_allow(login, devops, agent_env):
+    (a,), pid, chat = setup_project(login, "a@ict.nl")
+    _linked_bot(a, pid)
+    a.post(f"/api/chats/{chat}/messages", json={"content": "@dev " + tool("scm_push", repo="teambots", branch="main")})
+    card = wait_for(lambda: next((m for m in messages(a, chat) if m["kind"] == "approval"), None))
+    assert card["meta"]["always"] is False
+    url = f"/api/approvals/{card['meta']['approval_id']}"
+    assert a.post(url, json={"decision": "allow_always"}).status_code == 400
+    assert a.post(url, json={"decision": "deny"}).status_code == 200
+    wait_for(lambda: bot_texts(a, chat))
+    a.post(f"/api/chats/{chat}/messages", json={"content": "@dev " + tool("scm_push", repo="teambots", branch="f/y")})
+    card = wait_for(lambda: next((m for m in messages(a, chat) if m["kind"] == "approval"
+                                  and m["meta"]["args"]["branch"] == "f/y"), None))
+    assert card["meta"]["always"] is True

@@ -257,7 +257,7 @@ async def _ask_approval(session: Session, ctx: tools.TurnContext, name: str, arg
     msg = add_message(session, ctx.project.id, chat_id=ctx.chat.id, author_bot_id=ctx.bot.id, turn_id=ctx.turn.id,
                       kind="approval", content=f"{ctx.bot.name} wil {name} uitvoeren",
                       meta={"approval_id": approval.id, "tool": name, "args": args, "status": "pending",
-                            "requested_by": ctx.requester.id})
+                            "requested_by": ctx.requester.id, "always": tools.can_always_allow(name, args)})
     approval.message_id = msg.id
     session.add(approval)
     session.commit()

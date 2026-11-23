@@ -59,7 +59,8 @@ BASE_TOOLS = [
 ]
 
 # "never": no approval; "default": approval unless the bot auto-approves; "always": approval even then.
-# A tool marked "Always allow" for this bot in this chat needs no approval at all.
+# A tool marked "Always allow" for this bot in this chat needs no approval at all. scm_push to a feature branch also
+# needs none when the requester turned on PushAllow for the bot; a push to main or master always asks.
 APPROVAL = {"run_command": "default", "write_file": "default", "read_file": "never", "list_files": "never",
             "view_image": "never"}
 
@@ -76,8 +77,14 @@ def approval_policy(name: str, args: dict) -> str:
 
 def needs_approval(session, bot: db.Bot, chat_id: int, name: str, args: dict, requester_id: int) -> bool:
     from sqlmodel import select
+    from .scm.tools import protected_push
     policy = approval_policy(name, args)
     if policy == "never":
+        return False
+    if protected_push(name, args):
+        return True  # main and master: every push asks
+    if name == "scm_push" and session.exec(select(db.PushAllow).where(
+            db.PushAllow.bot_id == bot.id, db.PushAllow.user_id == requester_id)).first():
         return False
     q = select(db.AlwaysAllow).where(db.AlwaysAllow.bot_id == bot.id, db.AlwaysAllow.chat_id == chat_id,
                                      db.AlwaysAllow.tool == name)
@@ -87,6 +94,12 @@ def needs_approval(session, bot: db.Bot, chat_id: int, name: str, args: dict, re
     if always:
         return False
     return policy == "always" or not bot.auto_approve
+
+
+def can_always_allow(name: str, args: dict) -> bool:
+    """Whether the approval card offers "Always allow"; not for a push to a protected branch."""
+    from .scm.tools import protected_push
+    return not protected_push(name, args)
 
 
 def git_identity(user: db.User) -> dict[str, str]:

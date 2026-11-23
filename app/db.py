@@ -172,6 +172,15 @@ class AlwaysAllow(SQLModel, table=True):
     user_id: Optional[int] = Field(default=None, foreign_key="user.id")
 
 
+class PushAllow(SQLModel, table=True):
+    """A person lets this bot push to feature branches under their name without asking each time. Pushes to
+    protected branches (scm.tools.PROTECTED_BRANCHES) still ask."""
+    id: Optional[int] = Field(default=None, primary_key=True)
+    bot_id: int = Field(foreign_key="bot.id", index=True)
+    user_id: int = Field(foreign_key="user.id")
+    created_at: datetime = Field(default_factory=now)
+
+
 _engine = None
 
 

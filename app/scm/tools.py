@@ -45,6 +45,14 @@ def scm_definitions(bot, project) -> list[dict]:
     ]
 
 
+PROTECTED_BRANCHES = {"main", "master"}  # a push here always asks, also with "Always allow" or PushAllow
+
+
+def protected_push(name: str, args: dict) -> bool:
+    branch = str(args.get("branch") or "").strip().removeprefix("refs/heads/")
+    return name == "scm_push" and branch in PROTECTED_BRANCHES
+
+
 def scm_approval_policy(name: str, args: dict) -> str:
     if name == "scm_api":
         return "never" if str(args.get("method", "GET")).upper() == "GET" else "always"

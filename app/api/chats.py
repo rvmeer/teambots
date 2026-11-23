@@ -4,7 +4,7 @@ from pydantic import BaseModel
 from sqlalchemy import func
 from sqlmodel import Session, select
 
-from .. import access, agent, db, events
+from .. import access, agent, db, events, tools
 from ..auth import current_user
 
 router = APIRouter(prefix="/api")
@@ -182,6 +182,8 @@ def decide(approval_id: int, body: DecisionIn, user: db.User = Depends(current_u
         raise HTTPException(403, "Alleen wie de bot aansprak kan dit goedkeuren")
     if approval.status != "pending":
         raise HTTPException(409, "Al beslist")
+    if body.decision == "allow_always" and not tools.can_always_allow(approval.tool, approval.args or {}):
+        raise HTTPException(400, "Een push naar main of master vraagt altijd om goedkeuring")
     agent.decide(session, approval, body.decision, user)
     return {"ok": True}
 
