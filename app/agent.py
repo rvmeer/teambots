@@ -10,7 +10,7 @@ import json
 import logging
 import re
 from collections import defaultdict
-from datetime import datetime
+from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
 from sqlmodel import Session, select
@@ -19,6 +19,7 @@ from . import config, db, events, llm, people, tools
 from .sandbox import get_sandbox
 
 AGENTS_MD_LIMIT = 12_000
+QUESTION_HOURS = 72  # a bot's question to a person stays open this long
 REPLY_RESERVE_TOKENS = 8192
 _MENTION = re.compile(r"(?<![\w@.])@([a-z0-9][a-z0-9-]*)", re.IGNORECASE)
 
@@ -57,7 +58,9 @@ the same computer. Uploaded files are in /workspace/uploads.
 - To show an image in the chat, put ![short description](/workspace/path/to/image.png) in your reply (PNG, JPG, GIF \
 or WebP). Use view_image to look at an image yourself, for example to check one you made or one someone uploaded.
 - The team section below lists the people in this project with their role. Adapt your reply to the role of the \
-person who addressed you, and address a person with their @handle when you need them.
+person who addressed you.
+- When you lack information or need a decision, ask the person whose role fits with their @handle and end your \
+reply there. Their next message in this chat comes back to you, also without mentioning you.
 - Some actions wait for approval by {requester}; if they deny it, accept that and continue or explain."""
 
 
@@ -104,23 +107,55 @@ def add_message(session: Session, project_id: int, **fields) -> db.Message:
     return m
 
 
+def _start_turn(session: Session, project: db.Project, bot: db.Bot, message: db.Message,
+                requester_id: int) -> db.Turn:
+    turn = db.Turn(bot_id=bot.id, chat_id=message.chat_id, requested_by=requester_id, trigger_message_id=message.id)
+    session.add(turn)
+    session.commit()
+    session.refresh(turn)
+    _cancelled[turn.id] = _event()
+    _publish_turn(project.id, turn)
+    task = asyncio.get_running_loop().create_task(_run_turn(turn.id))
+    _tasks.add(task)
+    task.add_done_callback(_tasks.discard)
+    return turn
+
+
 def on_human_message(session: Session, project: db.Project, message: db.Message) -> list[db.Turn]:
-    """Start a queued turn for every bot named in a person's message. Must run on the event loop."""
+    """Start a queued turn for every bot named in a person's message, or, when it names no bot, for every bot
+    whose open question this person answers. Must run on the event loop."""
     bots = session.exec(select(db.Bot).where(db.Bot.project_id == project.id)).all()
-    turns = []
-    for bot in parse_mentions(message.content, bots):
-        turn = db.Turn(bot_id=bot.id, chat_id=message.chat_id, requested_by=message.author_user_id,
-                       trigger_message_id=message.id)
-        session.add(turn)
-        session.commit()
-        session.refresh(turn)
-        _cancelled[turn.id] = _event()
-        _publish_turn(project.id, turn)
-        task = asyncio.get_running_loop().create_task(_run_turn(turn.id))
-        _tasks.add(task)
-        task.add_done_callback(_tasks.discard)
-        turns.append(turn)
-    return turns
+    named = parse_mentions(message.content, bots)
+    if named:
+        return [_start_turn(session, project, bot, message, message.author_user_id) for bot in named]
+    since = db.now() - timedelta(hours=QUESTION_HOURS)
+    open_qs = session.exec(select(db.Question).where(
+        db.Question.chat_id == message.chat_id, db.Question.user_id == message.author_user_id,
+        db.Question.answered_at == None, db.Question.created_at >= since)  # noqa: E711
+        .order_by(db.Question.id)).all()
+    turns, done = [], set()
+    for q in open_qs:
+        q.answered_at = db.now()
+        session.add(q)
+        bot = session.get(db.Bot, q.bot_id)
+        if bot is None or bot.deleted_at is not None or bot.id in done:
+            continue
+        done.add(bot.id)
+        turns.append((bot, q.requester_id))
+    session.commit()
+    return [_start_turn(session, project, bot, message, requester_id) for bot, requester_id in turns]
+
+
+def _record_questions(session: Session, ctx: "tools.TurnContext", message: db.Message) -> None:
+    """Every person the bot's reply names with @handle has an open question from this bot."""
+    handles = {h.lower() for h in _MENTION.findall(message.content or "")}
+    if not handles:
+        return
+    for user, m in people.team(session, ctx.project.id):
+        if m.handle in handles:
+            session.add(db.Question(chat_id=ctx.chat.id, bot_id=ctx.bot.id, user_id=user.id,
+                                    requester_id=ctx.requester.id, message_id=message.id))
+    session.commit()
 
 
 def _team_section(members: list[tuple[db.User, db.Membership]]) -> str:
@@ -129,12 +164,17 @@ def _team_section(members: list[tuple[db.User, db.Membership]]) -> str:
     return "## Team (people in this project)\n" + "\n".join(lines)
 
 
-def _system_prompt(session: Session, bot: db.Bot, project: db.Project, requester: db.User) -> str:
+def _system_prompt(session: Session, bot: db.Bot, project: db.Project, requester: db.User,
+                   answered_by: db.User | None = None) -> str:
     members = people.team(session, project.id)
     handle = next((m.handle for u, m in members if u.id == requester.id), "")
     who = (requester.name or requester.email) + (f" (@{handle})" if handle else "")
     parts = [WORKING_RULES.format(name=bot.name, project=project.name, requester=who, handle=bot.handle),
              _team_section(members)]
+    if answered_by is not None:
+        ah = next((m.handle for u, m in members if u.id == answered_by.id), "")
+        parts.append(f"This turn continues because {answered_by.name or answered_by.email} (@{ah}) answered your "
+                     f"question; the answer is the last message. You still work for {who}.")
     if bot.instructions.strip():
         parts.append("## Your instructions\n" + bot.instructions.strip())
     if project.agents_md.strip():
@@ -302,7 +342,10 @@ async def _run_turn(turn_id: int) -> None:
 
 async def _loop(session: Session, ctx: tools.TurnContext, cancel: asyncio.Event) -> str:
     params = llm.model_params(ctx.bot.model)
-    system = _system_prompt(session, ctx.bot, ctx.project, ctx.requester)
+    trigger = session.get(db.Message, ctx.turn.trigger_message_id) if ctx.turn.trigger_message_id else None
+    answered_by = (session.get(db.User, trigger.author_user_id)
+                   if trigger and trigger.author_user_id and trigger.author_user_id != ctx.requester.id else None)
+    system = _system_prompt(session, ctx.bot, ctx.project, ctx.requester, answered_by)
     budget = params.context_tokens - REPLY_RESERVE_TOKENS - len(system) // 4
     messages = [{"role": "system", "content": system}] + _history(
         session, ctx.bot, ctx.chat.id, ctx.turn.trigger_message_id, budget)
@@ -320,8 +363,9 @@ async def _loop(session: Session, ctx: tools.TurnContext, cancel: asyncio.Event)
         reply = reply_task.result()
         calls = reply.get("tool_calls") or []
         if not calls:
-            add_message(session, ctx.project.id, chat_id=ctx.chat.id, author_bot_id=ctx.bot.id, turn_id=ctx.turn.id,
-                        kind="text", content=reply.get("content") or "")
+            final = add_message(session, ctx.project.id, chat_id=ctx.chat.id, author_bot_id=ctx.bot.id,
+                                turn_id=ctx.turn.id, kind="text", content=reply.get("content") or "")
+            _record_questions(session, ctx, final)
             return "done"
         messages.append({"role": "assistant", "content": reply.get("content"), "tool_calls": calls,
                          **({"_blocks": reply["_blocks"]} if reply.get("_blocks") else {})})  # Claude's signed thinking

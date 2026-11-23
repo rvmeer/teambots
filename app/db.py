@@ -114,6 +114,18 @@ class Turn(SQLModel, table=True):
     finished_at: Optional[datetime] = None
 
 
+class Question(SQLModel, table=True):
+    """A bot asked a person something with @handle; that person's next message in the chat goes back to the bot."""
+    id: Optional[int] = Field(default=None, primary_key=True)
+    chat_id: int = Field(foreign_key="chat.id", index=True)
+    bot_id: int = Field(foreign_key="bot.id")
+    user_id: int = Field(foreign_key="user.id")       # who was asked
+    requester_id: int = Field(foreign_key="user.id")  # whom the bot works for
+    message_id: int
+    created_at: datetime = Field(default_factory=now)
+    answered_at: Optional[datetime] = None
+
+
 class Approval(SQLModel, table=True):
     id: Optional[int] = Field(default=None, primary_key=True)
     turn_id: int = Field(foreign_key="turn.id")

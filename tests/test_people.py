@@ -94,3 +94,46 @@ def test_old_database_gets_the_new_membership_columns(tmp_path):
             assert (m.handle, m.description) == ("", "")
     finally:
         db._engine = old
+
+
+def _turns(c, chat):
+    return sorted(c.get(f"/api/chats/{chat}/turns").json(), key=lambda t: t["id"])
+
+
+def test_answer_to_a_bots_question_goes_back_to_that_bot(login, agent_env):
+    (ralf, koen), pid, chat = _project(login, ("ralf@ict.nl", "Ralf"), ("koen@ict.nl", "Koen"))
+    make_bot(ralf, pid)
+    ralf_id = ralf.get("/api/me").json()["id"]
+    ralf.post(f"/api/chats/{chat}/messages", json={"content": "@dev vraag @koen welke branch we gebruiken"})
+    wait_for(lambda: len(bot_texts(ralf, chat)) == 1)  # the mock echoes, so the bot's reply asks @koen
+    koen.post(f"/api/chats/{chat}/messages", json={"content": "main"})
+    wait_for(lambda: len(bot_texts(ralf, chat)) == 2)
+    turns = _turns(ralf, chat)
+    assert len(turns) == 2 and turns[1]["requested_by"] == ralf_id  # still working for whoever gave the task
+    system = mock_llm.SEEN["requests"][-1]["messages"][0]["content"]
+    assert "Koen (@koen) answered your question" in system
+    koen.post(f"/api/chats/{chat}/messages", json={"content": "en nog iets"})  # the question is answered now
+    import time
+    time.sleep(0.5)
+    assert len(_turns(ralf, chat)) == 2
+
+
+def test_only_the_asked_person_reopens_the_bot(login, agent_env):
+    (ralf, koen, lisa), pid, chat = _project(login, ("ralf@ict.nl", "Ralf"), ("koen@ict.nl", "Koen"),
+                                             ("lisa@ict.nl", "Lisa"))
+    make_bot(ralf, pid)
+    ralf.post(f"/api/chats/{chat}/messages", json={"content": "@dev vraag @koen iets"})
+    wait_for(lambda: len(bot_texts(ralf, chat)) == 1)
+    lisa.post(f"/api/chats/{chat}/messages", json={"content": "ik weet het ook niet"})
+    import time
+    time.sleep(0.5)
+    assert len(_turns(ralf, chat)) == 1
+
+
+def test_bots_are_told_they_can_ask_people(login, agent_env):
+    (ralf,), pid, chat = _project(login, ("ralf@ict.nl", "Ralf"))
+    make_bot(ralf, pid)
+    ralf.post(f"/api/chats/{chat}/messages", json={"content": "@dev hoi"})
+    wait_for(lambda: bot_texts(ralf, chat))
+    system = mock_llm.SEEN["requests"][-1]["messages"][0]["content"]
+    assert "comes back to you" in system
