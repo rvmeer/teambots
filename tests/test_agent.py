@@ -234,3 +234,18 @@ def test_deleting_chat_stops_its_turns(login, agent_env):
         with Session(db.get_engine()) as s:
             return s.get(db.Turn, turn["id"]).status
     wait_for(lambda: status() == "stopped")
+
+
+def test_archiving_chat_stops_its_turns(login, agent_env):
+    from sqlmodel import Session
+    from app import db
+    (a,), pid, chat = setup_project(login, "a@ict.nl")
+    make_bot(a, pid)
+    _post(a, chat, "@dev SLOW 3 lang")
+    turn = wait_for(lambda: [t for t in a.get(f"/api/chats/{chat}/turns").json() if t["status"] == "running"])[0]
+    assert a.post(f"/api/chats/{chat}/archive").status_code == 200
+
+    def status():
+        with Session(db.get_engine()) as s:
+            return s.get(db.Turn, turn["id"]).status
+    wait_for(lambda: status() == "stopped")

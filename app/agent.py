@@ -311,7 +311,7 @@ async def stop_project_turns(project_id: int) -> None:
 
 
 async def stop_chat_turns(chat_id: int) -> None:
-    """Deleting a chat ends its queued and running turns."""
+    """Deleting or archiving a chat ends its queued and running turns."""
     with Session(db.get_engine()) as session:
         turns = session.exec(select(db.Turn).where(
             db.Turn.chat_id == chat_id, db.Turn.status.in_(["queued", "running"]))).all()

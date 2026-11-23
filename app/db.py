@@ -92,6 +92,7 @@ class Chat(SQLModel, table=True):
     project_id: int = Field(foreign_key="project.id", index=True)
     name: str
     created_by: Optional[int] = Field(default=None, foreign_key="user.id")  # None for chats from before this column
+    archived_at: Optional[datetime] = None  # read-only and listed apart; can be brought back
     deleted_at: Optional[datetime] = None
     created_at: datetime = Field(default_factory=now)
 
@@ -193,7 +194,7 @@ _ADDED_COLUMNS = {"membership": {"handle": "VARCHAR NOT NULL DEFAULT ''",
                                  "description": "VARCHAR NOT NULL DEFAULT ''"},
                   "bot": {"kind": "VARCHAR NOT NULL DEFAULT 'chat'", "engine": "VARCHAR NOT NULL DEFAULT ''"},
                   "project": {"memory_gb": "INTEGER NOT NULL DEFAULT 2"},
-                  "chat": {"deleted_at": "DATETIME", "created_by": "INTEGER"}}
+                  "chat": {"deleted_at": "DATETIME", "created_by": "INTEGER", "archived_at": "DATETIME"}}
 
 
 def init_db() -> None:
