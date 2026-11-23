@@ -37,7 +37,7 @@ def setup_project(login, *emails):
 
 
 def make_bot(c, pid, name="Dev", **kw):
-    r = c.post(f"/api/projects/{pid}/bots", json={"name": name, "model": "gpt-4o", **kw})
+    r = c.post(f"/api/projects/{pid}/bots", json={"name": name, "model": "gpt-4o"} | kw)
     assert r.status_code == 200, r.text
     return r.json()
 

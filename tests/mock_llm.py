@@ -1,4 +1,4 @@
-"""A scripted Azure OpenAI deployment for tests and local demos.
+"""A scripted Azure OpenAI deployment (and Anthropic Messages endpoint) for tests and local demos.
 
 User message contains `TOOL:{"name": ..., "arguments": {...}}`  -> answers with that tool call
 Last message is a tool result                                   -> "RESULT: <tool output>"
@@ -42,3 +42,31 @@ async def completions(deployment: str, request: Request, api_key: str = Header(d
     return {"id": "x", "object": "chat.completion", "model": deployment,
             "choices": [{"index": 0, "message": msg, "finish_reason": "stop"}],
             "usage": {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2}}
+
+
+@app.post("/anthropic/v1/messages")
+async def messages(request: Request, api_key: str = Header(default="", alias="x-api-key")):
+    """Same script as above in the Anthropic Messages format. A tool call comes with a signed thinking
+    block, which the API requires back unchanged in the next request."""
+    if api_key != API_KEY:
+        raise HTTPException(401, "bad key")
+    if request.headers.get("anthropic-version") != "2023-06-01":
+        raise HTTPException(400, "anthropic-version missing")
+    body = await request.json()
+    SEEN["requests"] = (SEEN["requests"] + [body])[-50:]
+    last = body["messages"][-1]
+    blocks = last["content"] if isinstance(last["content"], list) else [{"type": "text", "text": last["content"]}]
+    results = [b for b in blocks if b["type"] == "tool_result"]
+    text = " ".join(b.get("text", "") for b in blocks if b["type"] == "text")
+    if results:
+        content = [{"type": "text", "text": f"RESULT: {results[-1]['content']}"}]
+    elif "TOOL:" in text and body.get("tools"):
+        call = json.loads(text.split("TOOL:", 1)[1].strip())
+        content = [{"type": "thinking", "thinking": "", "signature": "sig-mock"},
+                   {"type": "tool_use", "id": "toolu_" + uuid.uuid4().hex[:12], "name": call["name"],
+                    "input": call.get("arguments", {})}]
+    else:
+        content = [{"type": "text", "text": f"ECHO[{body['model']}]: {text}"}]
+    return {"id": "msg_x", "type": "message", "role": "assistant", "model": body["model"], "content": content,
+            "stop_reason": "tool_use" if content[-1]["type"] == "tool_use" else "end_turn",
+            "usage": {"input_tokens": 1, "output_tokens": 1}}

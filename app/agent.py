@@ -309,7 +309,8 @@ async def _loop(session: Session, ctx: tools.TurnContext, cancel: asyncio.Event)
             add_message(session, ctx.project.id, chat_id=ctx.chat.id, author_bot_id=ctx.bot.id, turn_id=ctx.turn.id,
                         kind="text", content=reply.get("content") or "")
             return "done"
-        messages.append({"role": "assistant", "content": reply.get("content"), "tool_calls": calls})
+        messages.append({"role": "assistant", "content": reply.get("content"), "tool_calls": calls,
+                         **({"_blocks": reply["_blocks"]} if reply.get("_blocks") else {})})  # Claude's signed thinking
         for call in calls:
             name = call["function"]["name"]
             try:

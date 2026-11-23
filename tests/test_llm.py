@@ -1,4 +1,5 @@
 import asyncio
+import json
 
 import httpx
 import pytest
@@ -55,3 +56,50 @@ def test_list_deployments_filters_non_chat(monkeypatch):
 
 def test_models_route(login):
     assert login("a@ict.nl").get("/api/models").json() == [{"name": "gpt-4o", "model": "gpt-4o"}]
+
+
+TOOLS = [{"type": "function", "function": {"name": "run_command", "description": "Run it",
+                                            "parameters": {"type": "object", "properties": {}}}}]
+
+
+def test_anthropic_chat_uses_messages_api(mock_transport, monkeypatch):
+    monkeypatch.setenv("TB_MODELS", "gpt-4o,claude-opus-5-5")
+    msg = asyncio.run(llm.chat("claude-opus-5-5", [{"role": "system", "content": "Je bent Dev."},
+                                                   {"role": "user", "content": "a: hoi"},
+                                                   {"role": "user", "content": "b: ook hoi"}], TOOLS))
+    assert msg["content"] == "ECHO[claude-opus-5-5]: a: hoi b: ook hoi"
+    assert not msg.get("tool_calls")
+    body = mock_llm.SEEN["requests"][-1]
+    assert body["system"] == "Je bent Dev." and body["max_tokens"] == 8192
+    assert body["tools"] == [{"name": "run_command", "description": "Run it",
+                              "input_schema": {"type": "object", "properties": {}}}]
+    assert [m["role"] for m in body["messages"]] == ["user"]  # consecutive turns of one role are merged
+
+
+def test_anthropic_tool_call_round_trip(mock_transport, monkeypatch):
+    monkeypatch.setenv("TB_MODELS", "claude-opus-5-5")
+    history = [{"role": "user", "content": 'TOOL:{"name":"run_command","arguments":{"command":"ls"}}'}]
+    reply = asyncio.run(llm.chat("claude-opus-5-5", history, TOOLS))
+    call = reply["tool_calls"][0]
+    assert call["type"] == "function" and call["function"]["name"] == "run_command"
+    assert json.loads(call["function"]["arguments"]) == {"command": "ls"}
+    history += [{**reply, "role": "assistant"}, {"role": "tool", "tool_call_id": call["id"], "content": "a.txt"}]
+    final = asyncio.run(llm.chat("claude-opus-5-5", history, TOOLS))
+    assert final["content"] == "RESULT: a.txt"
+    sent = mock_llm.SEEN["requests"][-1]["messages"]
+    assert sent[1]["role"] == "assistant" and sent[1]["content"][0] == {"type": "thinking", "thinking": "",
+                                                                        "signature": "sig-mock"}
+    assert sent[2] == {"role": "user", "content": [{"type": "tool_result", "tool_use_id": call["id"],
+                                                    "content": "a.txt"}]}
+
+
+def test_list_deployments_includes_anthropic(monkeypatch):
+    monkeypatch.delenv("TB_MODELS", raising=False)
+    monkeypatch.setattr(llm.config, "FOUNDRY_RESOURCE_ID", "/subscriptions/s/resourceGroups/r/providers/Microsoft.CognitiveServices/accounts/a")
+    monkeypatch.setattr(llm, "_bearer", lambda scope: "arm-token")
+    llm._models_cache.clear()
+    monkeypatch.setattr(llm, "_transport", httpx.MockTransport(lambda r: httpx.Response(200, json={"value": [
+        {"name": "opus", "properties": {"model": {"name": "claude-opus-5-5", "format": "Anthropic"},
+                                        "capabilities": {"chatCompletion": "true"}}}]})))
+    assert asyncio.run(llm.list_deployments()) == [llm.ModelInfo("opus", "claude-opus-5-5", "Anthropic")]
+    assert llm.model_params("claude-opus-5-5").supports_temperature is False

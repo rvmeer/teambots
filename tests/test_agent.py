@@ -181,3 +181,16 @@ def test_archive_stops_running_and_queued_turns(login, agent_env):
         raise AssertionError(statuses())
     with Session(db.get_engine()) as s:
         assert not [m for m in s.exec(select(db.Message).where(db.Message.kind == "text")).all() if m.author_bot_id]
+
+
+@needs_tmux
+def test_anthropic_bot_keeps_thinking_between_tool_steps(login, agent_env, monkeypatch):
+    from tests import mock_llm
+    monkeypatch.setenv("TB_MODELS", "gpt-4o,claude-opus-5-5")
+    (a,), pid, chat = setup_project(login, "a@ict.nl")
+    make_bot(a, pid, model="claude-opus-5-5", auto_approve=True)
+    _post(a, chat, "@dev " + tool("run_command", command="echo hallo"))
+    reply = wait_for(lambda: bot_texts(a, chat), timeout=20)
+    assert reply[0].startswith("RESULT:") and "hallo" in reply[0]
+    assistant = mock_llm.SEEN["requests"][-1]["messages"][1]
+    assert assistant["content"][0]["signature"] == "sig-mock"

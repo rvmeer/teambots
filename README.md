@@ -9,7 +9,7 @@ The design is in `docs/superpowers/specs/2026-11-20-teambots-azure-design.md`, t
 - **Sign-in** with Entra ID (ICT tenant). Admins are a comma-separated list in Key Vault (`teambots-admins`).
 - **Projects** that anyone can create. Others join only through an invite link. Admins can archive and restore projects.
 - **Chats** per project that every member sees in full. A bot only responds to `@handle` in a message from a person.
-- **Bots** with their own instructions and a model from AI Foundry `tandi-openai`. Each bot has its own terminal session in the project computer. Commands and file writes need approval from the person who addressed the bot, unless the bot has "Commando's automatisch goedkeuren" turned on.
+- **Bots** with their own instructions and a model from AI Foundry `tandi-openai`: OpenAI deployments through chat completions, Claude deployments through the Anthropic Messages API. Each bot has its own terminal session in the project computer. Commands and file writes need approval from the person who addressed the bot, unless the bot has "Commando's automatisch goedkeuren" turned on.
 - **Files** upload to `/workspace/uploads` (max 25 MB).
 - **Shared project instructions** in `AGENTS.md`.
 - **Azure DevOps** (per bot, "DevOps gebruiken"):
