@@ -15,6 +15,7 @@ The design is in `docs/superpowers/specs/2026-11-20-teambots-azure-design.md`, t
 - **Markdown** in chats: headings, lists, tables, quotes, code blocks, bold, italics, strikethrough and links, for messages from people and bots.
 - **Images** in chats: `![description](/workspace/path.png)` shows a PNG, JPG, GIF or WebP from the project computer, for project members only. Pasting or dropping an image in the message box uploads it and inserts that reference. Bots can look at an image with the `view_image` tool.
 - **Shared project instructions** in `AGENTS.md`.
+- **Coding bots** run Claude Code in the project computer instead of TeamBots' own tool loop. Claude Code reaches the AI Foundry and TeamBots only through the app's bridge (`app/bridge.py`), with a token per turn: a proxy for Claude deployments with the app's identity, and an MCP server for approvals (the usual card in the chat) and the DevOps tools. TeamBots admins set the memory of each project computer (2, 4 or 8 GB).
 - **Azure DevOps** (per bot, "DevOps gebruiken"):
   - the REST API (repos, pull requests, work items, pipelines);
   - clone, fetch and push, using the delegated token of the person who addressed the bot;
@@ -78,6 +79,8 @@ Manage the VM with `az vm run-command invoke -g rg-teambots -n vm-teambots --com
 | `TB_IDLE_MINUTES` | Stop a project computer after this long without use (default 120) |
 | `TB_DEVOPS_ORG` | Default DevOps organisation (`ictnv`) |
 | `TB_DEV_LOGIN` | `1` enables the development login. Never on a server |
+| `TB_BRIDGE`, `TB_BRIDGE_PORT` | `1` starts the bridge for coding agents (default port 8091) |
+| `TB_BRIDGE_URL` | How a project container reaches the bridge (default `http://172.30.0.1:8091`) |
 
 ## Roadmap
 

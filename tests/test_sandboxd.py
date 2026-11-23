@@ -141,3 +141,20 @@ def test_concurrent_ensure_creates_container_once(fake_docker, monkeypatch):
         await asyncio.gather(sb.ensure(9), sb.ensure(9))
     asyncio.run(both())
     assert len([a for a in fake_docker if a[0] == "run"]) == 1
+
+
+def test_stopped_container_with_an_old_image_is_recreated(monkeypatch):
+    """After a release, a project computer gets the new image at its next start; /workspace is a volume."""
+    calls = []
+
+    async def fake(args, stdin=None, timeout=60):
+        calls.append(args)
+        if args[:1] == ["inspect"]:
+            return ExecResult("false acr.example/teambots-sandbox:old\n", 0)
+        return ExecResult("", 0)
+    monkeypatch.setattr(docker_backend, "docker", fake)
+    monkeypatch.setenv("TB_SANDBOX_IMAGE", "acr.example/teambots-sandbox:new")
+    docker_backend._running.clear()
+    asyncio.run(docker_backend.DockerDirectSandbox().ensure(3))
+    assert ["rm", "tb-p3"] in calls and any(c[0] == "run" for c in calls)
+    assert not any(c[:1] == ["start"] for c in calls)

@@ -42,6 +42,10 @@ def _name(project_id: int) -> str:
     return f"tb-p{project_id}"
 
 
+def _image() -> str:
+    return os.environ.get("TB_SANDBOX_IMAGE", "teambots-sandbox:latest")
+
+
 class DockerDirectSandbox(SandboxBase):
     def workspace(self, project_id: int) -> str:
         return "/workspace"
@@ -56,7 +60,7 @@ class DockerDirectSandbox(SandboxBase):
         runtime = os.environ.get("TB_SANDBOX_RUNTIME", "")
         if runtime:
             args += ["--runtime", runtime]
-        return args + [os.environ.get("TB_SANDBOX_IMAGE", "teambots-sandbox:latest"), "sleep", "infinity"]
+        return args + [_image(), "sleep", "infinity"]
 
     async def ensure(self, project_id: int) -> None:
         name = _name(project_id)
@@ -66,12 +70,17 @@ class DockerDirectSandbox(SandboxBase):
             await self._ensure_unlocked(project_id, name)
 
     async def _ensure_unlocked(self, project_id: int, name: str) -> None:
-        state = await docker(["inspect", "-f", "{{.State.Running}}", name], None, 30)
+        state = await docker(["inspect", "-f", "{{.State.Running}} {{.Config.Image}}", name], None, 30)
+        running, _, image = state.output.strip().partition(" ")
+        if state.exit_code == 0 and running != "true" and image != _image():
+            # A stopped computer from an older release: recreate it with the current image (the volume stays).
+            await docker(["rm", name], None, 60)
+            state = ExecResult("", 1)
         if state.exit_code != 0:
             r = await docker(self._run_args(project_id), None, 120)
             if r.exit_code != 0:
                 raise RuntimeError(f"kon de projectcomputer niet starten: {r.output.strip()}")
-        elif state.output.strip() != "true":
+        elif running != "true":
             r = await docker(["start", name], None, 60)
             if r.exit_code != 0:
                 raise RuntimeError(f"kon de projectcomputer niet starten: {r.output.strip()}")
