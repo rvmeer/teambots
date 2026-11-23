@@ -41,7 +41,7 @@ def test_ensure_args_contain_limits_and_network(sandboxd, fake_docker):
     joined = " ".join(run)
     for part in ["--name tb-p7", "--memory 2g", "--cpus 2", "--pids-limit 512", "--cap-drop ALL",
                  "--security-opt no-new-privileges", "--network tb-sandbox", "-v tb-p7:/workspace",
-                 "--label teambots=1"]:
+                 "--label teambots=1", "--init"]:
         assert part in joined, part
     assert run[-3:] == ["acr.example/teambots-sandbox:abc", "sleep", "infinity"]
 
@@ -158,3 +158,45 @@ def test_stopped_container_with_an_old_image_is_recreated(monkeypatch):
     asyncio.run(docker_backend.DockerDirectSandbox().ensure(3))
     assert ["rm", "tb-p3"] in calls and any(c[0] == "run" for c in calls)
     assert not any(c[:1] == ["start"] for c in calls)
+
+
+def test_stopped_container_without_init_is_recreated(monkeypatch):
+    """Without an init as PID 1 zombies pile up until the pids limit is hit and Claude Code crashes."""
+    calls = []
+
+    async def fake(args, stdin=None, timeout=60):
+        calls.append(args)
+        if args[:1] == ["inspect"]:
+            return ExecResult("false acr.example/teambots-sandbox:same <nil>\n", 0)
+        return ExecResult("", 0)
+    monkeypatch.setattr(docker_backend, "docker", fake)
+    monkeypatch.setenv("TB_SANDBOX_IMAGE", "acr.example/teambots-sandbox:same")
+    docker_backend._running.clear()
+    asyncio.run(docker_backend.DockerDirectSandbox().ensure(3))
+    assert ["rm", "tb-p3"] in calls and any(c[0] == "run" for c in calls)
+
+
+def test_stopped_current_container_is_started(monkeypatch):
+    calls = []
+
+    async def fake(args, stdin=None, timeout=60):
+        calls.append(args)
+        if args[:1] == ["inspect"]:
+            return ExecResult("false acr.example/teambots-sandbox:same true\n", 0)
+        return ExecResult("", 0)
+    monkeypatch.setattr(docker_backend, "docker", fake)
+    monkeypatch.setenv("TB_SANDBOX_IMAGE", "acr.example/teambots-sandbox:same")
+    docker_backend._running.clear()
+    asyncio.run(docker_backend.DockerDirectSandbox().ensure(3))
+    assert ["start", "tb-p3"] in calls and not any(c[0] in ("rm", "run") for c in calls)
+
+
+def test_git_worker_runs_with_init(monkeypatch):
+    calls = []
+
+    async def fake(args, stdin=None, timeout=60):
+        calls.append(args)
+        return ExecResult("", 0)
+    monkeypatch.setattr(docker_backend, "docker", fake)
+    asyncio.run(docker_backend.DockerDirectSandbox()._git_worker(3, ["status"], None))
+    assert "--init" in calls[0]

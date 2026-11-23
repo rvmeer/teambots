@@ -53,7 +53,8 @@ class DockerDirectSandbox(SandboxBase):
     def _run_args(self, project_id: int) -> list[str]:
         name = _name(project_id)
         mem = f"{_memory_gb.get(project_id, 2)}g"
-        args = ["run", "-d", "--name", name, "--hostname", name, "--memory", mem, "--memory-swap", mem, "--cpus", "2",
+        # --init: tini as PID 1 reaps orphaned processes; under `sleep infinity` their zombies fill the pids limit.
+        args = ["run", "-d", "--init", "--name", name, "--hostname", name, "--memory", mem, "--memory-swap", mem, "--cpus", "2",
                 "--pids-limit", "512", "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
                 "--network", os.environ.get("TB_SANDBOX_NETWORK", "tb-sandbox"),
                 "-v", f"{name}:/workspace", "--label", "teambots=1", "--restart", "no"]
@@ -70,10 +71,12 @@ class DockerDirectSandbox(SandboxBase):
             await self._ensure_unlocked(project_id, name)
 
     async def _ensure_unlocked(self, project_id: int, name: str) -> None:
-        state = await docker(["inspect", "-f", "{{.State.Running}} {{.Config.Image}}", name], None, 30)
-        running, _, image = state.output.strip().partition(" ")
-        if state.exit_code == 0 and running != "true" and image != _image():
-            # A stopped computer from an older release: recreate it with the current image (the volume stays).
+        state = await docker(["inspect", "-f", "{{.State.Running}} {{.Config.Image}} {{.HostConfig.Init}}", name],
+                             None, 30)
+        running, image, init = (state.output.split() + ["", "", ""])[:3]
+        if state.exit_code == 0 and running != "true" and (image != _image() or init != "true"):
+            # A stopped computer from an older release: recreate it with the current image and settings
+            # (the volume stays).
             await docker(["rm", name], None, 60)
             state = ExecResult("", 1)
         if state.exit_code != 0:
@@ -103,7 +106,7 @@ class DockerDirectSandbox(SandboxBase):
     async def _git_worker(self, project_id, args, stdin) -> ExecResult:
         """A one-off container with the project's volume: the bots' processes cannot see the token."""
         name = _name(project_id)
-        run = ["run", "--rm", "-i", "--user", "1000:1000", "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
+        run = ["run", "--rm", "-i", "--init", "--user", "1000:1000", "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
                "--pids-limit", "256", "--memory", "1g", "--cpus", "1",
                "--network", os.environ.get("TB_SANDBOX_NETWORK", "tb-sandbox"), "-v", f"{name}:/workspace",
                "--label", "teambots=1"]
