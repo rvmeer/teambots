@@ -91,16 +91,14 @@ def test_openapi_disabled(client):
 
 
 DEVOPS = "499b84ac-1321-427f-aa17-267ca6975798"
-EXPECTED_DEVOPS_SCOPES = {f"{DEVOPS}/vso.project", f"{DEVOPS}/vso.code_write", f"{DEVOPS}/vso.work_write",
-                          f"{DEVOPS}/vso.build_execute"}
+EXPECTED_DEVOPS_SCOPES = {f"{DEVOPS}/user_impersonation"}
 
 
-def test_devops_scopes_are_least_privilege(client, monkeypatch):
+def test_devops_scopes_match_app_registration(client, monkeypatch):
     fake = FakeMsal()
     monkeypatch.setattr(auth, "_msal", lambda: fake)
     client.get("/auth/login", follow_redirects=False)
     assert set(fake.login_scopes) == {"email"} | EXPECTED_DEVOPS_SCOPES
-    assert not any("user_impersonation" in s for s in fake.login_scopes)
     client.get("/auth/callback?code=c1&state=s1", follow_redirects=False)
     uid = client.get("/api/me").json()["id"]
     auth._token_cache.clear()

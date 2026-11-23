@@ -55,7 +55,7 @@ Je mag in deze tenant geen app-registratie aanmaken. Vraag een Entra-beheerder o
   1. App-registratie '$APP_NAME', alleen deze organisatie (single tenant)
   2. Redirect URI (Web): https://$FQDN/auth/callback
   3. Gedelegeerde API-permissies: Microsoft Graph openid, profile, email, offline_access;
-     Azure DevOps vso.project, vso.code_write, vso.work_write, vso.build_execute; en admin consent daarvoor
+     Azure DevOps user_impersonation; en admin consent daarvoor
   4. Een client secret
   5. Jou als eigenaar van de app-registratie (optioneel; dan kan dit script hem bijwerken)
 Draai daarna:  TB_CLIENT_ID=<application id> TB_CLIENT_SECRET=<secret> ./scripts/deploy.sh
@@ -73,10 +73,7 @@ cat > "$STATE/permissions.json" <<JSON
     {"id": "$(scope_id $GRAPH_API email)", "type": "Scope"},
     {"id": "$(scope_id $GRAPH_API offline_access)", "type": "Scope"}]},
   {"resourceAppId": "$DEVOPS_API", "resourceAccess": [
-    {"id": "$(scope_id $DEVOPS_API vso.project)", "type": "Scope"},
-    {"id": "$(scope_id $DEVOPS_API vso.code_write)", "type": "Scope"},
-    {"id": "$(scope_id $DEVOPS_API vso.work_write)", "type": "Scope"},
-    {"id": "$(scope_id $DEVOPS_API vso.build_execute)", "type": "Scope"}]}
+    {"id": "$(scope_id $DEVOPS_API user_impersonation)", "type": "Scope"}]}
 ]
 JSON
 if az ad app update --id "$APP_ID" --web-redirect-uris "https://$FQDN/auth/callback" \

@@ -80,6 +80,7 @@ Manage the VM with `az vm run-command invoke -g rg-teambots -n vm-teambots --com
 
 - App on Azure Container Apps; project computers stay on the VM.
 - Migration to AKS: project computers as pods, Pod Sandboxing.
+- Narrower Azure DevOps scopes (`vso.project`, `vso.code_write`, `vso.work_write`, `vso.build_execute`) instead of `user_impersonation`.
 - A Bitbucket provider (Atlassian) next to Azure DevOps; more than one DevOps project per TeamBots project.
 - An Azure DevOps pipeline for build and deploy.
 - Private chats, bots that decide for themselves whether to respond, a virtual screen with a browser, routines, MCP, a cost overview, an Overview bot, coding bots.

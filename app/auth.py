@@ -17,11 +17,9 @@ from . import config, db
 from .secrets import decrypt, encrypt, get_secret
 
 DEVOPS_RESOURCE = "499b84ac-1321-427f-aa17-267ca6975798"
-# Least privilege: only what the bots' DevOps tools need, not user_impersonation (full access).
-# project: list projects to link; code_write: clone, push, branches, pull requests;
-# work_write: work items; build_execute: view and run pipelines.
-DEVOPS_SCOPES = [f"{DEVOPS_RESOURCE}/{s}" for s in ("vso.project", "vso.code_write", "vso.work_write",
-                                                    "vso.build_execute")]
+# user_impersonation: a bot acts in DevOps with all rights of the person who addressed it. This is
+# what the app registration grants; the narrower vso.* scopes are on the roadmap.
+DEVOPS_SCOPES = [f"{DEVOPS_RESOURCE}/user_impersonation"]
 SESSION_COOKIE = "tb_session"
 FLOW_COOKIE = "tb_flow"
 SESSION_DAYS = 30
