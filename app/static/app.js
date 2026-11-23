@@ -72,7 +72,7 @@ function setTheme(t) {
   try { t ? localStorage.setItem('tb_theme', t) : localStorage.removeItem('tb_theme'); } catch (e) {}
 }
 
-// Minimal markdown: fenced code, inline code, bold, links, @mentions, paragraphs.
+// Minimal markdown: fenced code, inline code, bold, links, images from /workspace, @mentions, paragraphs.
 function md(text) {
   const parts = String(text || '').split(/```(\w*)\n?([\s\S]*?)```/g);
   let out = '';
@@ -84,8 +84,16 @@ function md(text) {
   }
   return out;
 }
+// ![alt](/workspace/...) shows an image from the project's computer; other image URLs stay text.
+function wsImage(_, alt, path) {
+  let p = path.replace(/&amp;/g, '&');
+  try { p = decodeURI(p); } catch (e) { /* keep as typed */ }
+  const url = `/api/projects/${S.project ? S.project.id : 0}/workspace?path=${encodeURIComponent(p)}`;
+  return `<a href="${url}" target="_blank" rel="noopener" class="chatimg"><img src="${url}" alt="${alt}" title="${alt || esc(p)}" loading="lazy"></a>`;
+}
 function inline(s) {
   return esc(s)
+    .replace(/!\[([^\]]*)\]\((\/workspace\/[^)\s]+)\)/g, wsImage)
     .replace(/`([^`]+)`/g, '<code>$1</code>')
     .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
     .replace(/\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)/g, '<a href="$2" target="_blank" rel="noopener">$1</a>')
@@ -423,7 +431,9 @@ function renderComposer() {
     for (const f of files) {
       const fd = new FormData(); fd.append('file', f);
       const r = await api(`/api/projects/${S.project.id}/files`, { method: 'POST', body: fd });
-      ta.value += `${ta.value && !ta.value.endsWith(' ') ? ' ' : ''}/workspace/${r.path} `;
+      const path = `/workspace/${r.path}`;
+      const ref = /\.(png|jpe?g|gif|webp)$/i.test(r.name) ? `![${r.name.replace(/[[\]]/g, '')}](${encodeURI(path).replace(/[()]/g, escape)})` : path;
+      ta.value += `${ta.value && !/\s$/.test(ta.value) ? '\n' : ''}${ref}\n`;
       toast(`${r.name} geupload`);
     }
     grow(); ta.focus();
@@ -433,6 +443,13 @@ function renderComposer() {
   el.ondragover = (ev) => { ev.preventDefault(); el.classList.add('drop'); };
   el.ondragleave = () => el.classList.remove('drop');
   el.ondrop = (ev) => { ev.preventDefault(); el.classList.remove('drop'); upload([...ev.dataTransfer.files]); };
+  ta.onpaste = (ev) => {
+    const imgs = [...(ev.clipboardData ? ev.clipboardData.files : [])].filter((f) => f.type.startsWith('image/'));
+    if (!imgs.length) return;
+    ev.preventDefault();
+    const stamp = new Date().toISOString().slice(0, 19).replace(/[-:]/g, '').replace('T', '-');
+    upload(imgs.map((f, i) => new File([f], `plak-${stamp}${imgs.length > 1 ? `-${i + 1}` : ''}.${(f.type.split('/')[1] || 'png').replace('jpeg', 'jpg')}`, { type: f.type })));
+  };
   ta.focus();
 }
 

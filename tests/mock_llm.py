@@ -6,6 +6,7 @@ User message contains `SLOW <seconds>`                          -> waits that lo
 Anything else                                                   -> "ECHO[<deployment>]: <last user text>"
 """
 import asyncio
+import base64
 import json
 import re
 import uuid
@@ -27,10 +28,17 @@ async def completions(deployment: str, request: Request, api_key: str = Header(d
     last = msgs[-1]
     last_user = next((m for m in reversed(msgs) if m["role"] == "user"), {"content": ""})
     text = last_user.get("content") or ""
+    if isinstance(text, list):
+        text = " ".join(p.get("text", "") for p in text)
     slow = re.search(r"SLOW (\d+(?:\.\d+)?)", text)
     if slow and last["role"] == "user":
         await asyncio.sleep(float(slow.group(1)))
-    if last["role"] == "tool":
+    images = [p["image_url"]["url"] for p in last["content"] if p.get("type") == "image_url"] \
+        if isinstance(last["content"], list) else []
+    if images:
+        header, data = images[-1].split(",", 1)
+        msg = {"role": "assistant", "content": f"IMAGE: {header[5:].split(';')[0]} {len(base64.b64decode(data))}"}
+    elif last["role"] == "tool":
         msg = {"role": "assistant", "content": f"RESULT: {last['content']}"}
     elif "TOOL:" in text and body.get("tools"):
         call = json.loads(text.split("TOOL:", 1)[1].strip())
@@ -58,7 +66,11 @@ async def messages(request: Request, api_key: str = Header(default="", alias="x-
     blocks = last["content"] if isinstance(last["content"], list) else [{"type": "text", "text": last["content"]}]
     results = [b for b in blocks if b["type"] == "tool_result"]
     text = " ".join(b.get("text", "") for b in blocks if b["type"] == "text")
-    if results:
+    images = [b["source"] for b in blocks if b["type"] == "image"]
+    if images:
+        src = images[-1]
+        content = [{"type": "text", "text": f"IMAGE: {src['media_type']} {len(base64.b64decode(src['data']))}"}]
+    elif results:
         content = [{"type": "text", "text": f"RESULT: {results[-1]['content']}"}]
     elif "TOOL:" in text and body.get("tools"):
         call = json.loads(text.split("TOOL:", 1)[1].strip())

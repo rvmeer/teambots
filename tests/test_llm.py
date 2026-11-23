@@ -103,3 +103,16 @@ def test_list_deployments_includes_anthropic(monkeypatch):
                                         "capabilities": {"chatCompletion": "true"}}}]})))
     assert asyncio.run(llm.list_deployments()) == [llm.ModelInfo("opus", "claude-opus-5-5", "Anthropic")]
     assert llm.model_params("claude-opus-5-5").supports_temperature is False
+
+
+def test_anthropic_translates_image_parts():
+    system, msgs = llm._to_anthropic([
+        {"role": "assistant", "content": None, "tool_calls": [
+            {"id": "t1", "type": "function", "function": {"name": "view_image", "arguments": "{}"}}]},
+        {"role": "tool", "tool_call_id": "t1", "content": "afbeelding a.png"},
+        {"role": "user", "content": [{"type": "text", "text": "a.png:"},
+                                     {"type": "image_url", "image_url": {"url": "data:image/png;base64,QUJD"}}]}])
+    assert msgs[1] == {"role": "user", "content": [
+        {"type": "tool_result", "tool_use_id": "t1", "content": "afbeelding a.png"},
+        {"type": "text", "text": "a.png:"},
+        {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": "QUJD"}}]}

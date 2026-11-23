@@ -5,6 +5,7 @@ Turns of the same bot run one after another (its terminal is shared across chats
 run side by side.
 """
 import asyncio
+import base64
 import json
 import logging
 import re
@@ -53,6 +54,8 @@ How you work:
 - Prefer acting over asking: use your tools to look things up and do the work, then report what you did.
 - Your terminal and files are on the project's shared computer (folder /workspace); other bots of this project use \
 the same computer. Uploaded files are in /workspace/uploads.
+- To show an image in the chat, put ![short description](/workspace/path/to/image.png) in your reply (PNG, JPG, GIF \
+or WebP). Use view_image to look at an image yourself, for example to check one you made or one someone uploaded.
 - Some actions wait for approval by {requester}; if they deny it, accept that and continue or explain."""
 
 
@@ -311,6 +314,7 @@ async def _loop(session: Session, ctx: tools.TurnContext, cancel: asyncio.Event)
             return "done"
         messages.append({"role": "assistant", "content": reply.get("content"), "tool_calls": calls,
                          **({"_blocks": reply["_blocks"]} if reply.get("_blocks") else {})})  # Claude's signed thinking
+        images = []
         for call in calls:
             name = call["function"]["name"]
             try:
@@ -331,8 +335,15 @@ async def _loop(session: Session, ctx: tools.TurnContext, cancel: asyncio.Event)
                 return "stopped"
             add_message(session, ctx.project.id, chat_id=ctx.chat.id, author_bot_id=ctx.bot.id, turn_id=ctx.turn.id,
                         kind="step", content=f"{name}: {_summary(args)}",
-                        meta={"tool": name, "args": args, "output": result})
-            messages.append({"role": "tool", "tool_call_id": call["id"], "content": result})
+                        meta={"tool": name, "args": args, "output": str(result)})
+            messages.append({"role": "tool", "tool_call_id": call["id"], "content": str(result)})
+            if isinstance(result, tools.ToolImage):
+                images.append(result)
+        if images:  # tool messages carry text only, so the images follow as one user message
+            messages.append({"role": "user", "content": [part for img in images for part in (
+                {"type": "text", "text": f"{img.path}:"},
+                {"type": "image_url", "image_url": {
+                    "url": f"data:{img.media_type};base64,{base64.b64encode(img.data).decode()}"}})]})
     add_message(session, ctx.project.id, chat_id=ctx.chat.id, author_bot_id=ctx.bot.id, turn_id=ctx.turn.id,
                 kind="text", content=f"Gestopt na {config.MAX_STEPS} stappen zonder eindantwoord.")
     return "done"

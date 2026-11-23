@@ -194,3 +194,27 @@ def test_anthropic_bot_keeps_thinking_between_tool_steps(login, agent_env, monke
     assert reply[0].startswith("RESULT:") and "hallo" in reply[0]
     assistant = mock_llm.SEEN["requests"][-1]["messages"][1]
     assert assistant["content"][0]["signature"] == "sig-mock"
+
+
+@pytest.mark.parametrize("model", ["gpt-4o", "claude-opus-5-5"])
+def test_bot_views_an_image(login, agent_env, monkeypatch, model):
+    from tests import mock_llm
+    monkeypatch.setenv("TB_MODELS", "gpt-4o,claude-opus-5-5")
+    (a,), pid, chat = setup_project(login, "a@ict.nl")
+    a.post(f"/api/projects/{pid}/files", files={"file": ("foto.png", b"\x89PNG1234", "image/png")})
+    make_bot(a, pid, model=model)
+    _post(a, chat, "@dev " + tool("view_image", path="/workspace/uploads/foto.png"))
+    reply = wait_for(lambda: bot_texts(a, chat))
+    assert reply[0] == "IMAGE: image/png 8"  # the mock describes the image part it received
+    steps = [m for m in messages(a, chat) if m["kind"] == "step"]
+    assert steps[0]["meta"]["tool"] == "view_image" and "base64" not in steps[0]["meta"]["output"]
+    assert "approval" not in [m["kind"] for m in messages(a, chat)]
+
+
+def test_view_image_refuses_other_files(login, agent_env):
+    (a,), pid, chat = setup_project(login, "a@ict.nl")
+    a.post(f"/api/projects/{pid}/files", files={"file": ("a.txt", b"hoi", "text/plain")})
+    make_bot(a, pid)
+    _post(a, chat, "@dev " + tool("view_image", path="uploads/a.txt"))
+    reply = wait_for(lambda: bot_texts(a, chat))
+    assert reply[0].startswith("RESULT: fout:")

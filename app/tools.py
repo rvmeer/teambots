@@ -1,11 +1,31 @@
 """What a bot can do, and which of it needs the requester's approval."""
 import json
+import mimetypes
 from dataclasses import dataclass
 
 from . import db
 from .sandbox import Sandbox
 
 READ_LIMIT = 20_000
+IMAGE_TYPES = {"image/png", "image/jpeg", "image/gif", "image/webp"}  # no SVG: it can carry script
+IMAGE_LIMIT = 3_750_000  # stays under the models' 5 MB per image once base64-encoded
+
+
+def workspace_path(path: str) -> str:
+    """Accept both `uploads/a.png` and `/workspace/uploads/a.png`."""
+    path = (path or "").strip()
+    return path[len("/workspace/"):] if path.startswith("/workspace/") else path
+
+
+@dataclass
+class ToolImage:
+    """A tool result the model should see as an image, not as text."""
+    path: str
+    media_type: str
+    data: bytes
+
+    def __str__(self) -> str:
+        return f"afbeelding {self.path} ({len(self.data)} bytes) volgt hieronder"
 
 
 @dataclass
@@ -32,13 +52,16 @@ BASE_TOOLS = [
     _fn("read_file", "Read a text file, path relative to /workspace.", {"path": {"type": "string"}}, ["path"]),
     _fn("write_file", "Create or overwrite a file, path relative to /workspace.",
         {"path": {"type": "string"}, "content": {"type": "string"}}, ["path", "content"]),
+    _fn("view_image", "Look at an image (PNG, JPG, GIF or WebP, max 3.75 MB), path relative to /workspace. Use it to "
+        "check an image you made or one someone uploaded.", {"path": {"type": "string"}}, ["path"]),
     _fn("list_files", "List a folder, path relative to /workspace (default: the workspace itself).",
         {"path": {"type": "string"}}, []),
 ]
 
 # "never": no approval; "default": approval unless the bot auto-approves; "always": approval even then.
 # A tool marked "Always allow" for this bot in this chat needs no approval at all.
-APPROVAL = {"run_command": "default", "write_file": "default", "read_file": "never", "list_files": "never"}
+APPROVAL = {"run_command": "default", "write_file": "default", "read_file": "never", "list_files": "never",
+            "view_image": "never"}
 
 
 def definitions(bot: db.Bot, project: db.Project) -> list[dict]:
@@ -72,7 +95,7 @@ def git_identity(user: db.User) -> dict[str, str]:
             "GIT_COMMITTER_NAME": name, "GIT_COMMITTER_EMAIL": user.email}
 
 
-async def execute(ctx: TurnContext, name: str, args: dict) -> str:
+async def execute(ctx: TurnContext, name: str, args: dict) -> str | ToolImage:
     pid = ctx.project.id
     try:
         if name == "run_command":
@@ -86,6 +109,15 @@ async def execute(ctx: TurnContext, name: str, args: dict) -> str:
             data = await ctx.sandbox.read_file(pid, args["path"])
             text = data.decode("utf-8", "replace")
             return text if len(text) <= READ_LIMIT else text[:READ_LIMIT] + f"\n... ({len(text)} tekens, ingekort)"
+        if name == "view_image":
+            path = workspace_path(args["path"])
+            media_type = mimetypes.guess_type(path)[0]
+            if media_type not in IMAGE_TYPES:
+                return f"fout: {path} is geen PNG, JPG, GIF of WebP"
+            data = await ctx.sandbox.read_file(pid, path)
+            if len(data) > IMAGE_LIMIT:
+                return f"fout: {path} is {len(data)} bytes, het maximum is {IMAGE_LIMIT}"
+            return ToolImage(path, media_type, data)
         if name == "write_file":
             content = args.get("content", "")
             await ctx.sandbox.write_file(pid, args["path"], content.encode())

@@ -177,3 +177,7 @@ dialog.dlg h2 { font-size:18px; margin:0 0 14px; letter-spacing:-.01em; }
   #menuBtn { display:inline-grid; }
   #col, #dock { padding-left:16px; padding-right:16px; }
 }
+
+.msg .body a.chatimg { display: block; margin: 6px 0; width: fit-content; max-width: 100%; }
+.msg .body a.chatimg img { display: block; max-width: min(100%, 560px); max-height: 420px; border-radius: 8px;
+  border: 1px solid var(--line); background: var(--s1); }

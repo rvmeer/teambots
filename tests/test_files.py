@@ -61,3 +61,26 @@ def test_bot_can_read_upload(login, agent_env):
     make_bot(a, pid)
     a.post(f"/api/chats/{chat}/messages", json={"content": "@dev " + tool("read_file", path="uploads/a.txt")})
     assert "inhoud-123" in wait_for(lambda: bot_texts(a, chat))[0]
+
+
+PNG = b"\x89PNG\r\n\x1a\n" + b"x" * 20
+
+
+def test_workspace_image_for_members_only(login):
+    (a, b), pid, _ = setup_project(login, "a@ict.nl", "b@ict.nl")
+    _upload(a, pid, "foto.png", PNG)
+    for path in ("uploads/foto.png", "/workspace/uploads/foto.png"):
+        r = b.get(f"/api/projects/{pid}/workspace", params={"path": path})
+        assert r.status_code == 200 and r.content == PNG
+        assert r.headers["content-type"] == "image/png" and r.headers["x-content-type-options"] == "nosniff"
+    outsider = login("c@ict.nl")
+    assert outsider.get(f"/api/projects/{pid}/workspace", params={"path": "uploads/foto.png"}).status_code == 404
+
+
+def test_workspace_route_only_serves_images(login):
+    (a,), pid, _ = setup_project(login, "a@ict.nl")
+    _upload(a, pid, "notities.txt")
+    _upload(a, pid, "plaatje.svg", b"<svg onload=alert(1)>")
+    for path, status in [("uploads/notities.txt", 415), ("uploads/plaatje.svg", 415),
+                         ("../etc/passwd.png", 404), ("uploads/weg.png", 404)]:
+        assert a.get(f"/api/projects/{pid}/workspace", params={"path": path}).status_code == status, path

@@ -104,6 +104,13 @@ async def chat(model: str, messages: list[dict], tools: list[dict]) -> dict:
     return r.json()["choices"][0]["message"]
 
 
+def _anthropic_part(part: dict) -> dict:
+    if part["type"] == "image_url":  # only data URLs: data:<media type>;base64,<data>
+        header, data = part["image_url"]["url"].split(",", 1)
+        return {"type": "image", "source": {"type": "base64", "media_type": header[5:].split(";")[0], "data": data}}
+    return {"type": "text", "text": part["text"]}
+
+
 def _to_anthropic(messages: list[dict]) -> tuple[str, list[dict]]:
     system, out = [], []
     for m in messages:
@@ -114,6 +121,8 @@ def _to_anthropic(messages: list[dict]) -> tuple[str, list[dict]]:
             role, blocks = "user", [{"type": "tool_result", "tool_use_id": m["tool_call_id"], "content": m["content"]}]
         elif m["role"] == "assistant" and m.get("_blocks"):
             role, blocks = "assistant", m["_blocks"]
+        elif isinstance(m.get("content"), list):
+            role, blocks = m["role"], [_anthropic_part(p) for p in m["content"]]
         else:
             role = m["role"]
             blocks = [{"type": "text", "text": m["content"]}] if m.get("content") else []

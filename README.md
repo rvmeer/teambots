@@ -11,6 +11,7 @@ The design is in `docs/superpowers/specs/2026-11-20-teambots-azure-design.md`, t
 - **Chats** per project that every member sees in full. A bot only responds to `@handle` in a message from a person.
 - **Bots** with their own instructions and a model from AI Foundry `tandi-openai`: OpenAI deployments through chat completions, Claude deployments through the Anthropic Messages API. Each bot has its own terminal session in the project computer. Commands and file writes need approval from the person who addressed the bot, unless the bot has "Commando's automatisch goedkeuren" turned on.
 - **Files** upload to `/workspace/uploads` (max 25 MB).
+- **Images** in chats: `![description](/workspace/path.png)` shows a PNG, JPG, GIF or WebP from the project computer, for project members only. Pasting or dropping an image in the message box uploads it and inserts that reference. Bots can look at an image with the `view_image` tool.
 - **Shared project instructions** in `AGENTS.md`.
 - **Azure DevOps** (per bot, "DevOps gebruiken"):
   - the REST API (repos, pull requests, work items, pipelines);

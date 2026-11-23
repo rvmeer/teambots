@@ -11,10 +11,11 @@ from sqlmodel import Session
 from .. import access, config, db, events
 from ..auth import current_user
 from ..sandbox import get_sandbox
+from ..tools import IMAGE_TYPES, workspace_path
 
 router = APIRouter(prefix="/api")
 UPLOADS = "uploads"
-INLINE_TYPES = {"image/png", "image/jpeg", "image/gif", "image/webp"}
+INLINE_TYPES = IMAGE_TYPES
 
 
 def safe_upload_name(name: str, existing: set[str]) -> str:
@@ -88,3 +89,20 @@ async def delete(project_id: int, name: str, user: db.User = Depends(current_use
         raise HTTPException(404, "Bestand niet gevonden")
     events.publish(project_id, {"type": "files"})
     return {"ok": True}
+
+
+@router.get("/projects/{project_id}/workspace")
+async def workspace_image(project_id: int, path: str, user: db.User = Depends(current_user),
+                          session: Session = Depends(db.get_session)):
+    """An image anywhere in /workspace, for `![...](/workspace/...)` in chat messages. Images only."""
+    access.member_project(session, user, project_id)
+    path = workspace_path(path)
+    ctype = mimetypes.guess_type(path)[0]
+    if ctype not in IMAGE_TYPES:
+        raise HTTPException(415, "Alleen PNG, JPG, GIF en WebP")
+    try:
+        data = await get_sandbox().read_file(project_id, path)
+    except (FileNotFoundError, ValueError):
+        raise HTTPException(404, "Bestand niet gevonden")
+    return Response(data, media_type=ctype, headers={"X-Content-Type-Options": "nosniff",
+                                                     "Cache-Control": "private, max-age=60"})
