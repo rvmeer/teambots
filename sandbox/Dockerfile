@@ -6,6 +6,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
         git curl jq ca-certificates tmux nodejs npm less procps \
     && rm -rf /var/lib/apt/lists/* \
     && command -v tmux && command -v git
+# Claude Code for coding bots. It reaches the AI Foundry only through the app's bridge (see app/bridge.py).
+RUN npm install -g @anthropic-ai/claude-code && claude --version
 RUN useradd -m -u 1000 bot && mkdir /workspace && chown bot:bot /workspace
 USER bot
 WORKDIR /workspace

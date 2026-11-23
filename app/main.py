@@ -1,5 +1,6 @@
 """The TeamBots web app."""
 import asyncio
+import os
 import logging
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -35,12 +36,36 @@ async def _idle_loop():
             logging.exception("idle check failed")
 
 
+async def _send_memory_settings() -> None:
+    """sandboxd keeps no state; after a restart it learns each project's memory from the app again."""
+    from sqlmodel import Session, select
+    from .sandbox import get_sandbox
+    with Session(db.get_engine()) as session:
+        rows = session.exec(select(db.Project).where(db.Project.memory_gb != 2)).all()
+    for p in rows:
+        try:
+            await get_sandbox().set_memory(p.id, p.memory_gb)
+        except Exception:
+            logging.exception("could not set memory for project %s", p.id)
+
+
 @asynccontextmanager
 async def _lifespan(app: FastAPI):
     app.state.loop = asyncio.get_running_loop()
+    await _send_memory_settings()
     task = asyncio.create_task(_idle_loop())
+    bridge_server = None
+    if os.environ.get("TB_BRIDGE") == "1":  # on the VM; the port is published on the tb-sandbox gateway only
+        import uvicorn
+        from . import bridge
+        bridge_server = uvicorn.Server(uvicorn.Config(bridge.app, host="0.0.0.0", port=bridge.PORT,
+                                                      log_level="warning"))
+        bridge_task = asyncio.create_task(bridge_server.serve())
     yield
     task.cancel()
+    if bridge_server is not None:
+        bridge_server.should_exit = True
+        await bridge_task
 
 
 def create_app() -> FastAPI:

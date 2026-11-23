@@ -26,6 +26,10 @@ class SessionReq(_Req):
     timeout: float = Field(60, gt=0, le=600)
 
 
+class MemoryReq(_Req):
+    gb: int = Field(ge=1, le=8)
+
+
 class InterruptReq(_Req):
     bot_id: int = Field(gt=0)
 
@@ -92,6 +96,11 @@ def create_app() -> FastAPI:
     @app.post("/ensure")
     async def ensure(req: _Req):
         await sb.ensure(req.project_id)
+        return {"ok": True}
+
+    @app.post("/memory")
+    async def memory(req: MemoryReq):
+        await sb.set_memory(req.project_id, req.gb)
         return {"ok": True}
 
     @app.post("/stop")

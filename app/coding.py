@@ -1,0 +1,186 @@
+"""Coding bots: a turn runs a coding agent (Claude Code) in the project computer instead of TeamBots' own
+tool loop.
+
+`claude -p` runs in the background in the project container and writes stream-json to
+/tmp/tb-cc/<turn>/out.jsonl, which this module reads every POLL_SECONDS: tool use becomes step messages, the
+result becomes the bot's reply. Claude Code reaches the AI Foundry and TeamBots (approvals, DevOps) only
+through the bridge, with a token that is valid for this turn alone (see bridge.py).
+"""
+import asyncio
+import json
+import os
+import shlex
+import time
+from datetime import datetime
+from zoneinfo import ZoneInfo
+
+from sqlmodel import Session, select
+
+from . import bridge, config, db, people, tools
+
+BRIDGE_URL = os.environ.get("TB_BRIDGE_URL", f"http://172.30.0.1:{bridge.PORT}")
+POLL_SECONDS = 1.0
+MAX_MINUTES = 90
+OUTPUT_LIMIT = 4000  # characters of a tool result kept on its step message
+FIRST_TURN_MESSAGES = 20  # chat context for the first turn in a chat
+
+CODING_RULES = """You are {name}, a coding bot in the project "{project}" of TeamBots, working in the project's \
+shared computer (folder {workspace}). People and bots talk in shared project chats that every project member can \
+see. You were addressed by {requester} with @{handle}; your final answer is posted in the chat.
+- Reply in the language of the person who addressed you. Keep the final answer short: what you did and where.
+- Other bots of this project use the same computer and files.
+- When you lack information or need a decision, ask the person whose role fits with their @handle in your final \
+answer and stop there; their next message in the chat comes back to you.
+- Azure DevOps works through the teambots MCP tools (scm_*), never with git credentials of your own."""
+
+
+def _system(session: Session, ctx: tools.TurnContext, workspace: str) -> str:
+    members = people.team(session, ctx.project.id)
+    handle = next((m.handle for u, m in members if u.id == ctx.requester.id), "")
+    who = (ctx.requester.name or ctx.requester.email) + (f" (@{handle})" if handle else "")
+    parts = [CODING_RULES.format(name=ctx.bot.name, project=ctx.project.name, workspace=workspace, requester=who,
+                                 handle=ctx.bot.handle),
+             "## Team (people in this project)\n" + "\n".join(
+                 f"- {u.name or u.email} (@{m.handle})" + (f": {m.description}" if m.description else "")
+                 for u, m in members)]
+    if ctx.bot.instructions.strip():
+        parts.append("## Your instructions\n" + ctx.bot.instructions.strip())
+    if ctx.project.agents_md.strip():
+        parts.append("## Project instructions (AGENTS.md)\n" + ctx.project.agents_md.strip())
+    now = datetime.now(ZoneInfo(config.TIMEZONE))
+    parts.append(f"Current date and time: {now:%A %d %B %Y %H:%M} ({config.TIMEZONE}).")
+    return "\n\n".join(parts)
+
+
+def _prompt(session: Session, ctx: tools.TurnContext) -> str:
+    """The chat since this bot's previous turn here (or the last messages on a first turn), newest last."""
+    prev = session.exec(select(db.Turn).where(db.Turn.bot_id == ctx.bot.id, db.Turn.chat_id == ctx.chat.id,
+                                              db.Turn.id < ctx.turn.id).order_by(db.Turn.id.desc())).first()
+    q = select(db.Message).where(db.Message.chat_id == ctx.chat.id, db.Message.kind == "text",
+                                 db.Message.id <= ctx.turn.trigger_message_id)
+    if prev and prev.trigger_message_id:
+        q = q.where(db.Message.id > prev.trigger_message_id)
+    rows = list(reversed(session.exec(q.order_by(db.Message.id.desc()).limit(FIRST_TURN_MESSAGES)).all()))
+    lines = []
+    for m in rows:
+        if m.author_bot_id == ctx.bot.id:
+            continue
+        if m.author_bot_id:
+            other = session.get(db.Bot, m.author_bot_id)
+            lines.append(f"{other.name if other else 'bot'} (bot): {m.content}")
+        else:
+            user = session.get(db.User, m.author_user_id)
+            lines.append(f"{(user.name or user.email) if user else '?'}: {m.content}")
+    return "Chat:\n" + "\n\n".join(lines)
+
+
+def _summary(args: dict) -> str:
+    text = args.get("command") or args.get("file_path") or args.get("path") or args.get("pattern") or json.dumps(args)
+    return str(text)[:200]
+
+
+async def _sh(ctx: tools.TurnContext, script: str, stdin: bytes | None = None, timeout: float = 60):
+    return await ctx.sandbox.run(ctx.project.id, ["sh", "-c", script], stdin, {}, timeout)
+
+
+async def run(session: Session, ctx: tools.TurnContext, cancel: asyncio.Event) -> str:
+    from .agent import add_message, _publish_message
+    pid, bot = ctx.project.id, ctx.bot
+    d = f"/tmp/tb-cc/{ctx.turn.id}"
+    token = bridge.issue(ctx.turn.id, cancel)
+    workspace = ctx.sandbox.workspace(pid) if hasattr(ctx.sandbox, "workspace") else "/workspace"
+    stored = session.exec(select(db.CodingSession).where(db.CodingSession.bot_id == bot.id,
+                                                         db.CodingSession.chat_id == ctx.chat.id)).first()
+    flags = ["--output-format", "stream-json", "--verbose", "--model", bot.model, "--mcp-config", f"{d}/mcp.json"]
+    flags += ["--dangerously-skip-permissions"] if bot.auto_approve else [
+        "--permission-prompt-tool", "mcp__teambots__approve"]
+    if stored:
+        flags += ["--resume", stored.session_id]
+    env = {"CLAUDE_CODE_USE_FOUNDRY": "1", "ANTHROPIC_FOUNDRY_BASE_URL": f"{BRIDGE_URL}/anthropic",
+           "ANTHROPIC_FOUNDRY_API_KEY": token, "ANTHROPIC_MODEL": bot.model,
+           "ANTHROPIC_DEFAULT_OPUS_MODEL": bot.model, "ANTHROPIC_DEFAULT_SONNET_MODEL": bot.model,
+           "ANTHROPIC_DEFAULT_HAIKU_MODEL": bot.model, "DISABLE_AUTOUPDATER": "1", "DISABLE_TELEMETRY": "1",
+           "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1"}
+    script = (f"cd {shlex.quote(workspace)}\n" + "".join(f"export {k}={shlex.quote(v)}\n" for k, v in env.items())
+              + f'exec claude -p "$(cat {d}/prompt.txt)" --append-system-prompt "$(cat {d}/system.txt)" '
+              + " ".join(shlex.quote(f) for f in flags) + f" > {d}/out.jsonl 2> {d}/err.log\n")
+    mcp = {"mcpServers": {"teambots": {"type": "http", "url": f"{BRIDGE_URL}/mcp",
+                                       "headers": {"Authorization": f"Bearer {token}"}}}}
+    steps: dict[str, db.Message] = {}
+    final, session_id, offset, buffer = None, None, 0, ""
+    try:
+        await _sh(ctx, f"rm -rf {d} && mkdir -p {d} && chmod 700 {d}")
+        for name, data in (("prompt.txt", _prompt(session, ctx)), ("system.txt", _system(session, ctx, workspace)),
+                           ("mcp.json", json.dumps(mcp)), ("run.sh", script)):
+            await _sh(ctx, f"cat > {d}/{name}", data.encode())
+        # A new session (process group), so a stop ends claude and everything it started. python3 is in the
+        # sandbox image and works the same on a development machine without setsid.
+        await _sh(ctx, "python3 -c 'import subprocess, sys; print(subprocess.Popen([\"sh\", \"-c\", sys.argv[1]], "
+                       "start_new_session=True, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, "
+                       "stderr=subprocess.DEVNULL).pid)' "
+                       + shlex.quote(f"sh {d}/run.sh; echo $? > {d}/exit") + f" > {d}/pid")
+        deadline = time.monotonic() + MAX_MINUTES * 60
+        while True:
+            if cancel.is_set() or time.monotonic() > deadline:
+                await _sh(ctx, f"kill -TERM -- -$(cat {d}/pid) 2>/dev/null; sleep 1; kill -KILL -- -$(cat {d}/pid) "
+                               "2>/dev/null; true")
+                if cancel.is_set():
+                    return "stopped"
+                final = f"Gestopt na {MAX_MINUTES} minuten zonder eindantwoord."
+                break
+            done = (await _sh(ctx, f"test -f {d}/exit && cat {d}/exit")).exit_code == 0
+            chunk = (await _sh(ctx, f"tail -c +{offset + 1} {d}/out.jsonl 2>/dev/null")).output
+            offset += len(chunk.encode("utf-8", "surrogateescape"))
+            buffer += chunk
+            *lines, buffer = buffer.split("\n")
+            for line in lines:
+                try:
+                    event = json.loads(line)
+                except ValueError:
+                    continue
+                session_id = event.get("session_id") or session_id
+                for block in (event.get("message") or {}).get("content") or []:
+                    if not isinstance(block, dict):
+                        continue
+                    if event.get("type") == "assistant" and block.get("type") == "tool_use":
+                        args = block.get("input") or {}
+                        steps[block.get("id", "")] = add_message(
+                            session, pid, chat_id=ctx.chat.id, author_bot_id=bot.id, turn_id=ctx.turn.id, kind="step",
+                            content=f"{block.get('name')}: {_summary(args)}",
+                            meta={"tool": block.get("name"), "args": args, "output": ""})
+                    elif event.get("type") == "user" and block.get("type") == "tool_result":
+                        step = steps.get(block.get("tool_use_id", ""))
+                        if step is not None:
+                            out = block.get("content")
+                            if isinstance(out, list):
+                                out = "\n".join(p.get("text", "") for p in out if isinstance(p, dict))
+                            step.meta = {**step.meta, "output": str(out)[:OUTPUT_LIMIT]}
+                            session.add(step)
+                            session.commit()
+                            _publish_message(session, pid, step, "message_update")
+                if event.get("type") == "result":
+                    final = event.get("result") or ("Claude Code stopte met een fout." if event.get("is_error")
+                                                    else "")
+            if done and final is None and not chunk:
+                err = (await _sh(ctx, f"tail -c 1500 {d}/err.log 2>/dev/null")).output.strip()
+                final = "Claude Code stopte zonder antwoord." + (f"\n\n```\n{err}\n```" if err else "")
+            if final is not None and (done or not chunk):
+                break
+            await asyncio.sleep(POLL_SECONDS)
+        if session_id:
+            if stored is None:
+                stored = db.CodingSession(bot_id=bot.id, chat_id=ctx.chat.id, session_id=session_id)
+            stored.session_id, stored.updated_at = session_id, db.now()
+            session.add(stored)
+            session.commit()
+        from .agent import _record_questions
+        reply = add_message(session, pid, chat_id=ctx.chat.id, author_bot_id=bot.id, turn_id=ctx.turn.id,
+                            kind="text", content=final or "")
+        _record_questions(session, ctx, reply)
+        return "done"
+    finally:
+        bridge.revoke(token)
+        try:
+            await _sh(ctx, f"rm -rf {d}")
+        except Exception:
+            pass

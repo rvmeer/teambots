@@ -105,10 +105,16 @@ kv_has teambots-secret-key || retry kv_set teambots-secret-key "$(openssl rand -
 kv_has teambots-admins || retry kv_set teambots-admins "$FIRST_ADMINS"
 
 log "Images bouwen in $ACR"
+# Built from a clean export of the commit, never from the working tree: edits made while this runs (or not yet
+# committed) cannot end up in an image under a commit's tag.
 TAG="$(git rev-parse --short HEAD)"
-[ -z "$(git status --porcelain -- app sandbox Dockerfile requirements.txt)" ] || TAG="$TAG-dirty-$(date +%s)"
-az acr build -r "$ACR" -t "teambots-app:$TAG" --no-logs -o none .
-az acr build -r "$ACR" -t "teambots-sandbox:$TAG" --no-logs -o none sandbox
+[ -z "$(git status --porcelain -- app sandbox Dockerfile requirements.txt)" ] || \
+  echo "  Let op: niet-gecommitte wijzigingen worden niet uitgerold"
+SRC="$(mktemp -d)"
+git archive HEAD | tar -x -C "$SRC"
+az acr build -r "$ACR" -t "teambots-app:$TAG" --no-logs -o none "$SRC"
+az acr build -r "$ACR" -t "teambots-sandbox:$TAG" --no-logs -o none "$SRC/sandbox"
+rm -rf "$SRC"
 echo "  tag $TAG"
 
 log "Wachten op cloud-init van $VM"

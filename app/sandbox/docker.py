@@ -18,6 +18,7 @@ from .base import GIT_WORKER, ExecResult, FileEntry, SandboxBase
 
 RUNNING_CACHE_SECONDS = 10
 _running: dict[int, float] = {}  # project id -> when it was last seen running
+_memory_gb: dict[int, int] = {}  # project id -> memory in GB, sent by the app (default 2)
 _ensure_locks: dict[int, asyncio.Lock] = defaultdict(asyncio.Lock)  # one docker run per project at a time
 
 
@@ -41,20 +42,25 @@ def _name(project_id: int) -> str:
     return f"tb-p{project_id}"
 
 
+def _image() -> str:
+    return os.environ.get("TB_SANDBOX_IMAGE", "teambots-sandbox:latest")
+
+
 class DockerDirectSandbox(SandboxBase):
     def workspace(self, project_id: int) -> str:
         return "/workspace"
 
     def _run_args(self, project_id: int) -> list[str]:
         name = _name(project_id)
-        args = ["run", "-d", "--name", name, "--hostname", name, "--memory", "2g", "--cpus", "2",
+        mem = f"{_memory_gb.get(project_id, 2)}g"
+        args = ["run", "-d", "--name", name, "--hostname", name, "--memory", mem, "--memory-swap", mem, "--cpus", "2",
                 "--pids-limit", "512", "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
                 "--network", os.environ.get("TB_SANDBOX_NETWORK", "tb-sandbox"),
                 "-v", f"{name}:/workspace", "--label", "teambots=1", "--restart", "no"]
         runtime = os.environ.get("TB_SANDBOX_RUNTIME", "")
         if runtime:
             args += ["--runtime", runtime]
-        return args + [os.environ.get("TB_SANDBOX_IMAGE", "teambots-sandbox:latest"), "sleep", "infinity"]
+        return args + [_image(), "sleep", "infinity"]
 
     async def ensure(self, project_id: int) -> None:
         name = _name(project_id)
@@ -64,16 +70,31 @@ class DockerDirectSandbox(SandboxBase):
             await self._ensure_unlocked(project_id, name)
 
     async def _ensure_unlocked(self, project_id: int, name: str) -> None:
-        state = await docker(["inspect", "-f", "{{.State.Running}}", name], None, 30)
+        state = await docker(["inspect", "-f", "{{.State.Running}} {{.Config.Image}}", name], None, 30)
+        running, _, image = state.output.strip().partition(" ")
+        if state.exit_code == 0 and running != "true" and image != _image():
+            # A stopped computer from an older release: recreate it with the current image (the volume stays).
+            await docker(["rm", name], None, 60)
+            state = ExecResult("", 1)
         if state.exit_code != 0:
             r = await docker(self._run_args(project_id), None, 120)
             if r.exit_code != 0:
                 raise RuntimeError(f"kon de projectcomputer niet starten: {r.output.strip()}")
-        elif state.output.strip() != "true":
+        elif running != "true":
             r = await docker(["start", name], None, 60)
             if r.exit_code != 0:
                 raise RuntimeError(f"kon de projectcomputer niet starten: {r.output.strip()}")
         _running[project_id] = time.monotonic()
+
+    async def set_memory(self, project_id: int, gb: int) -> None:
+        """Remembered for when the container is created; a running or stopped one is updated in place."""
+        _memory_gb[project_id] = gb
+        name = _name(project_id)
+        if (await docker(["inspect", "-f", "{{.State.Running}}", name], None, 30)).exit_code == 0:
+            mem = f"{gb}g"
+            r = await docker(["update", "--memory", mem, "--memory-swap", mem, name], None, 60)
+            if r.exit_code != 0:
+                raise RuntimeError(f"kon het geheugen niet aanpassen: {r.output.strip()}")
 
     async def stop(self, project_id: int) -> None:
         _running.pop(project_id, None)
@@ -121,6 +142,9 @@ class DockerSandbox:
 
     async def stop(self, project_id):
         await self._post("/stop", {"project_id": project_id})
+
+    async def set_memory(self, project_id, gb):
+        await self._post("/memory", {"project_id": project_id, "gb": gb})
 
     async def interrupt(self, project_id, bot_id):
         await self._post("/interrupt", {"project_id": project_id, "bot_id": bot_id})

@@ -82,3 +82,27 @@ Het token van de gebruiker komt nu alleen in losse git-commando's terecht. Twee 
 3. Coding-runner in `agent.py` (stream-json, sessies, stop).
 4. Goedkeuringen via MCP en DevOps-integratie.
 5. Resource-limieten per project.
+
+## Besluiten (2026-11-23)
+
+- Goedkeuring: zonder "automatisch goedkeuren" via `--permission-prompt-tool mcp__teambots__approve`, dus
+  dezelfde goedkeuringskaart in de chat. Met "automatisch goedkeuren": `--dangerously-skip-permissions`.
+- DevOps: de bestaande `scm_*`-tools via dezelfde MCP-server, met dezelfde goedkeuring. Het DevOps-token
+  komt nooit in de container.
+- Geheugen per project: alleen TeamBots-admins kiezen 2, 4 of 8 GB (Beheer). Standaard 2 GB.
+
+## Uitwerking
+
+- **Brug** (`app/bridge.py`): een tweede HTTP-server in het app-proces op poort 8091, gepubliceerd op
+  alleen `172.30.0.1` (gateway van tb-sandbox). Twee routes, verder niets:
+  `POST /anthropic/v1/messages` (proxy naar Foundry met het MI-token, alleen Claude-deployments, streaming)
+  en `POST /mcp` (MCP over HTTP: `approve` en de `scm_*`-tools). Toegang met een token per beurt dat
+  vervalt als de beurt klaar is.
+- **Netwerk**: `sandbox-net.sh` laat van br-tbsandbox alleen tcp/8091 naar de app door, plus antwoordverkeer.
+- **Bot**: velden `kind` (`chat` | `coding`) en `engine` (`claude-code`). Een coding-bot heeft een
+  Claude-deployment als model.
+- **Runner** (`app/coding.py`): start `claude -p ... --output-format stream-json` op de achtergrond in de
+  projectcontainer, schrijft naar `/tmp/tb-cc/<beurt>/out.jsonl` en leest dat elke seconde bij. Tool-gebruik
+  wordt stappen in de chat, het resultaat het antwoord. Session-id per bot en chat (tabel `codingsession`)
+  voor `--resume`. Stop = het proces killen.
+- **Project**: veld `memory_gb`; sandboxd past een draaiende container aan met `docker update`.
