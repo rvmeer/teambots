@@ -596,7 +596,7 @@ function renderApproval(m) {
   const labels = { allow_once: 'Eenmalig toegestaan', allow_always: 'Altijd toegestaan in deze chat', deny: 'Geweigerd' };
   const el = h(`<div class="askbox ${pending ? '' : 'done'}"><span class="t">${esc(m.content)}${pending && !mine ? ' <span class="muted">(wacht op wie de bot aansprak)</span>' : ''}${!pending ? ` · <b>${esc(labels[meta.status] || meta.status)}</b>` : ''}</span>
     ${pending ? `<button class="btn sm" data-d="allow_once" ${mine ? '' : 'disabled'}>Eenmalig toestaan</button>
-    <button class="btn sm" data-d="allow_always" ${mine ? '' : 'disabled'}>Altijd toestaan</button>
+    ${meta.always === false ? '' : `<button class="btn sm" data-d="allow_always" ${mine ? '' : 'disabled'}>Altijd toestaan</button>`}
     <button class="btn sm danger" data-d="deny" ${mine ? '' : 'disabled'}>Weigeren</button>` : ''}<pre></pre></div>`);
   el.querySelector('pre').textContent = meta.tool === 'run_command' ? meta.args.command : JSON.stringify(meta.args, null, 2);
   el.querySelectorAll('[data-d]').forEach((b) => {
@@ -795,9 +795,11 @@ async function botDialog(bot) {
       <small>Deployments in AI Foundry tandi-openai.</small></label>
     <label class="field"><span>Instructies</span><textarea name="instructions" rows="5">${esc(bot ? bot.instructions : '')}</textarea></label>
     <label class="check"><input type="checkbox" name="auto_approve" ${bot && bot.auto_approve ? 'checked' : ''}><span>Commando's automatisch goedkeuren
-      <small>Terminal-commando's en het schrijven van bestanden vragen dan geen goedkeuring. Schrijfacties in DevOps vragen altijd goedkeuring.</small></span></label>
+      <small>Terminal-commando's en het schrijven van bestanden vragen dan geen goedkeuring. Dit geldt niet voor pushes en wijzigingen in DevOps: die vragen om goedkeuring van wie de bot aanspreekt.</small></span></label>
     <label class="check"><input type="checkbox" name="scm_enabled" ${bot && bot.scm_enabled ? 'checked' : ''}><span>DevOps gebruiken
       <small>${linked ? `De bot werkt in ${esc(S.project.scm.org)} / ${esc(S.project.scm.project)}, altijd namens wie hem aanspreekt.` : 'Het project is nog niet gekoppeld aan DevOps (Instellingen).'}</small></span></label>
+    ${bot ? `<label class="check"><input type="checkbox" name="push_auto" ${bot.my_push_auto ? 'checked' : ''}><span>Mijn pushes naar feature-branches automatisch toestaan
+      <small>Alleen voor jou: pusht deze bot in jouw opdracht naar een feature-branch, dan vraagt hij niet om je goedkeuring. Pushes naar main en master en andere wijzigingen in DevOps vragen wel om goedkeuring.</small></span></label>` : ''}
     ${bot ? '<div class="rowbtns"><button type="button" class="btn sm danger" data-del>Bot verwijderen</button></div>' : ''}`, {
     ok: bot ? 'Opslaan' : 'Aanmaken',
     onOk: async (dl) => {
@@ -810,6 +812,10 @@ async function botDialog(bot) {
       if (!body.model) throw new Error('Kies een model');
       if (bot) await api(`/api/bots/${bot.id}`, { method: 'PATCH', body });
       else await api(`/api/projects/${S.project.id}/bots`, { method: 'POST', body });
+      const pushAuto = dl.querySelector('[name=push_auto]');
+      if (bot && pushAuto && pushAuto.checked !== !!bot.my_push_auto) {
+        await api(`/api/bots/${bot.id}/push-auto`, { method: 'PUT', body: { enabled: pushAuto.checked } });
+      }
       await refreshProject();
     },
   });

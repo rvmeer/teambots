@@ -29,10 +29,20 @@ class BotPatch(BaseModel):
     scm_enabled: bool | None = None
 
 
-def bot_out(b: db.Bot) -> dict:
+class PushAutoIn(BaseModel):
+    enabled: bool
+
+
+def bot_out(b: db.Bot, my_push_auto: bool = False) -> dict:
+    """my_push_auto: whether the asking person lets this bot push to feature branches without approval."""
     return {"id": b.id, "project_id": b.project_id, "name": b.name, "handle": b.handle, "model": b.model,
             "instructions": b.instructions, "auto_approve": b.auto_approve, "scm_enabled": b.scm_enabled,
-            "kind": b.kind, "engine": b.engine}
+            "kind": b.kind, "engine": b.engine, "my_push_auto": my_push_auto}
+
+
+def _push_allowed(session: Session, user: db.User, bot_ids: list[int]) -> set[int]:
+    return set(session.exec(select(db.PushAllow.bot_id).where(db.PushAllow.user_id == user.id,
+                                                             db.PushAllow.bot_id.in_(bot_ids))).all())
 
 
 async def _check_model(model: str, kind: str = "chat") -> None:
@@ -64,7 +74,8 @@ def list_bots(project_id: int, user: db.User = Depends(current_user), session: S
     p = access.member_project(session, user, project_id)
     rows = session.exec(select(db.Bot).where(db.Bot.project_id == p.id, db.Bot.deleted_at == None)  # noqa: E711
                         .order_by(db.Bot.name)).all()
-    return [bot_out(b) for b in rows]
+    mine = _push_allowed(session, user, [b.id for b in rows])
+    return [bot_out(b, b.id in mine) for b in rows]
 
 
 @router.post("/projects/{project_id}/bots")
@@ -100,7 +111,22 @@ async def patch_bot(bot_id: int, body: BotPatch, user: db.User = Depends(current
     session.add(b)
     session.commit()
     events.publish(p.id, {"type": "bots"})
-    return bot_out(b)
+    return bot_out(b, b.id in _push_allowed(session, user, [b.id]))
+
+
+@router.put("/bots/{bot_id}/push-auto")
+def set_push_auto(bot_id: int, body: PushAutoIn, user: db.User = Depends(current_user),
+                  session: Session = Depends(db.get_session)):
+    """Each person decides for themselves: pushes run under their name. main and master keep asking."""
+    b, _ = access.member_bot(session, user, bot_id)
+    rows = session.exec(select(db.PushAllow).where(db.PushAllow.bot_id == b.id, db.PushAllow.user_id == user.id)).all()
+    if body.enabled and not rows:
+        session.add(db.PushAllow(bot_id=b.id, user_id=user.id))
+    if not body.enabled:
+        for r in rows:
+            session.delete(r)
+    session.commit()
+    return bot_out(b, body.enabled)
 
 
 @router.delete("/bots/{bot_id}")
