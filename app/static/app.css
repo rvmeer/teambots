@@ -215,3 +215,10 @@ dialog.dlg h2 { font-size:18px; margin:0 0 14px; letter-spacing:-.01em; }
 .pswitch .popt.add { font-size: 13.5px; }
 .pswitch .popt .plus { width: 18px; text-align: center; color: var(--muted); }
 .pswitch .psep { height: 1px; background: var(--line); margin: 4px 2px; }
+
+/* unread mentions: a red count like a chat app */
+.badge { flex: none; min-width: 18px; height: 18px; padding: 0 5px; border-radius: 9px; background: var(--bad); color: #fff;
+  font-size: 11px; font-weight: 600; line-height: 18px; text-align: center; }
+.item.on .badge { opacity: .85; }
+#menuBtn { position: relative; }
+#menuBtn.dot::after { content: ''; position: absolute; top: 3px; right: 3px; width: 8px; height: 8px; border-radius: 50%; background: var(--bad); }

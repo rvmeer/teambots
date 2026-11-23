@@ -229,6 +229,7 @@ async function openChat(chatId) {
   if (!chatId) { S.view = 'empty'; render(); return; }
   S.chatId = chatId; S.view = 'chat';
   [S.messages, S.turns] = await Promise.all([api(`/api/chats/${chatId}/messages?limit=200`), api(`/api/chats/${chatId}/turns`)]);
+  if (seeing(chatId)) markRead(chatId);
   render();
   scrollDown();
 }
@@ -256,12 +257,53 @@ function onEvent(e) {
     const i = S.turns.findIndex((t) => t.id === e.turn.id);
     if (i >= 0) S.turns[i] = e.turn; else S.turns.unshift(e.turn);
     if (S.view === 'chat') renderRunning();
+  } else if (e.type === 'mention' && S.me && e.user_id === S.me.id) {
+    const c = chatById(e.chat_id);
+    if (!c) return;
+    c.unread = (c.unread || 0) + 1;
+    if (seeing(c.id)) markRead(c.id); else { renderSide(); syncUnread(); }
+  } else if (e.type === 'mention_read' && S.me && e.user_id === S.me.id) {
+    const c = chatById(e.chat_id);
+    if (c && c.unread) { c.unread = 0; renderSide(); syncUnread(); }
   } else if (['bots', 'chats', 'project', 'members'].includes(e.type)) {
     guard(refreshProject)();
   } else if (e.type === 'files' && S.view === 'files') {
     guard(showFiles)();
   }
 }
+
+// ---------------------------------------------------------------- unread mentions (red badges)
+// A person named with @handle gets a badge on that chat until they look at it, like a chat app.
+const seeing = (chatId) => S.view === 'chat' && S.chatId === chatId && document.visibilityState === 'visible';
+const chatById = (id) => S.project && S.project.chats.find((c) => c.id === id);
+const badge = (n) => (n > 0 ? `<span class="badge" title="${n} keer genoemd">${n > 99 ? '99+' : n}</span>` : '');
+
+function syncUnread() {
+  const cur = S.project && S.projects.find((x) => x.id === S.project.id);
+  if (cur) cur.unread = S.project.chats.reduce((n, c) => n + (c.unread || 0), 0);
+  const total = S.projects.reduce((n, x) => n + (x.unread || 0), 0);
+  document.title = total ? `(${total}) TeamBots` : 'TeamBots';
+  const mb = $('#menuBtn'); if (mb) mb.classList.toggle('dot', total > 0);
+}
+
+function markRead(chatId) {
+  const c = chatById(chatId);
+  if (!c || !c.unread) return;
+  c.unread = 0;
+  if ($('#side')) { renderSide(); syncUnread(); }
+  api(`/api/chats/${chatId}/read`, { method: 'POST' }).catch(() => {});
+}
+
+document.addEventListener('visibilitychange', () => { if (S.chatId && seeing(S.chatId)) markRead(S.chatId); });
+
+// Projects other than the open one have no live stream here; look at their badges now and then.
+setInterval(guard(async () => {
+  if (!S.me || !$('#side')) return;
+  const before = JSON.stringify(S.projects.map((x) => [x.id, x.unread]));
+  await loadProjects();
+  syncUnread();
+  if (JSON.stringify(S.projects.map((x) => [x.id, x.unread])) !== before) renderSide();
+}), 60000);
 
 // ---------------------------------------------------------------- render: shell
 function render() {
@@ -273,7 +315,7 @@ function render() {
       <main id="main"><div id="top"></div><div id="view"><div id="col"></div></div><div id="dock"></div></main>
     </div>`));
   }
-  renderSide(); renderTop(); renderView();
+  renderSide(); renderTop(); renderView(); syncUnread();
 }
 
 function renderAuth() {
@@ -303,6 +345,7 @@ function renderAuth() {
 function renderSide() {
   const side = $('#side');
   const p = S.project;
+  syncUnread();
   side.innerHTML = `
     <div class="brand"><img class="logo" src="/static/icon.svg" alt=""><strong>TeamBots</strong>
       <button class="ib" id="newProject" title="Nieuw project">+</button></div>
@@ -318,11 +361,11 @@ function renderSide() {
     const chev = '<svg class="chev" width="14" height="14" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 6l4 4 4-4" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>';
     const pick = h(`<div class="pswitch"><button class="project on" aria-haspopup="listbox" aria-expanded="false">
       <span class="pname"><b>${esc(cur ? cur.name : 'Kies een project')}</b><small>${cur ? sub(cur) : `${S.projects.length} projecten`}</small></span>
-      ${chev}</button><div class="plist" role="listbox" hidden></div></div>`);
+      ${badge(S.projects.reduce((n, x) => n + (cur && x.id === cur.id ? 0 : x.unread || 0), 0))}${chev}</button><div class="plist" role="listbox" hidden></div></div>`);
     const btn = pick.querySelector('button'); const list = pick.querySelector('.plist');
     for (const pr of S.projects) {
       const on = !!cur && pr.id === cur.id;
-      const o = h(`<button class="popt ${on ? 'on' : ''}" role="option" aria-selected="${on}"><span class="pname"><b>${esc(pr.name)}</b><small>${sub(pr)}</small></span>${on ? '<span class="check">✓</span>' : ''}</button>`);
+      const o = h(`<button class="popt ${on ? 'on' : ''}" role="option" aria-selected="${on}"><span class="pname"><b>${esc(pr.name)}</b><small>${sub(pr)}</small></span>${on ? '<span class="check">✓</span>' : badge(pr.unread)}</button>`);
       o.onclick = guard(() => { close(); if (on) return; closeSide(); return openProject(pr.id); });
       list.append(o);
     }
@@ -346,7 +389,7 @@ function renderSide() {
     sc.append(h(`<div class="sec">Chats <button class="ib" id="newChat" title="Nieuwe chat">+</button></div>`));
     for (const c of p.chats) {
       const it = h(`<div class="item ${S.view === 'chat' && S.chatId === c.id ? 'on' : ''}"><span class="lead">#</span><span class="grow">${esc(c.name)}</span>
-        <button class="ib more" title="Chat-opties">⋯</button></div>`);
+        ${badge(c.unread)}<button class="ib more" title="Chat-opties">⋯</button></div>`);
       it.onclick = guard(() => { closeSide(); return openChat(c.id); });
       it.querySelector('.more').onclick = (ev) => { ev.stopPropagation(); chatMenu(ev.currentTarget, c); };
       sc.append(it);
