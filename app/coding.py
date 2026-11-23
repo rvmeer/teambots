@@ -79,6 +79,18 @@ def _summary(args: dict) -> str:
     return str(text)[:200]
 
 
+# Ends every process in a session (pkill -s is not on every platform); python3 is in the sandbox image.
+KILL_SESSION = """import os, subprocess, sys
+sid = int(sys.argv[1])
+for pid in map(int, subprocess.run(["ps", "-A", "-o", "pid="], capture_output=True, text=True).stdout.split()):
+    try:
+        if pid != os.getpid() and os.getsid(pid) == sid:
+            os.kill(pid, 9)
+    except OSError:
+        pass
+"""
+
+
 async def _sh(ctx: tools.TurnContext, script: str, stdin: bytes | None = None, timeout: float = 60):
     return await ctx.sandbox.run(ctx.project.id, ["sh", "-c", script], stdin, {}, timeout)
 
@@ -181,6 +193,8 @@ async def run(session: Session, ctx: tools.TurnContext, cancel: asyncio.Event) -
     finally:
         bridge.revoke(token)
         try:
-            await _sh(ctx, f"rm -rf {d}")
+            # Background tasks claude started may sit in their own process group, but they stay in its session:
+            # end them all so they cannot pile up across turns.
+            await _sh(ctx, f"test -s {d}/pid && python3 -c {shlex.quote(KILL_SESSION)} $(cat {d}/pid); rm -rf {d}")
         except Exception:
             pass

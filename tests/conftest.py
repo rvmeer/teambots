@@ -31,6 +31,8 @@ def fresh_db(tmp_path, monkeypatch):
     auth._redeemed.clear()
     from app import admins
     admins._loaded_at = None  # re-read the admin list from the env per test
+    from app import agent
+    agent._bot_locks.clear()  # bot ids repeat too, and a lock stays bound to the previous test's event loop
     yield
 
 

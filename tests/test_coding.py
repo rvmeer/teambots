@@ -72,6 +72,11 @@ def opt(name):
 prompt = a[a.index("-p") + 1]
 if "SLOW" in prompt:
     time.sleep(60)
+if "LEAK" in prompt:  # a background task in its own process group that outlives claude, like Bash(run_in_background)
+    import subprocess
+    marker = prompt.split("LEAK ")[1].split()[0]
+    subprocess.Popen([sys.executable, "-c", "import time; time.sleep(300)", marker], preexec_fn=os.setpgrp,
+                     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 sid = opt("--resume") or "s-new"
 mcp = json.load(open(opt("--mcp-config")))["mcpServers"]["teambots"]
 def out(o):
@@ -152,3 +157,19 @@ def test_stop_kills_claude_code(login, fake_claude):
     assert time.monotonic() - started < 8
     import subprocess
     assert "SLOW" not in subprocess.run(["ps", "ax", "-o", "command"], capture_output=True, text=True).stdout
+
+
+def test_turn_end_cleans_up_left_behind_processes(login, fake_claude):
+    import subprocess
+    import uuid
+    marker = f"tb-leak-{uuid.uuid4().hex[:8]}"
+    (a,), pid, chat = setup_project(login, "a@ict.nl")
+    _coder(a, pid)
+    a.post(f"/api/chats/{chat}/messages", json={"content": f"@coder LEAK {marker} klaar"})
+    wait_for(lambda: bot_texts(a, chat))
+    wait_for(lambda: a.get(f"/api/chats/{chat}/turns").json()[0]["status"] != "running", timeout=10)
+    ps = lambda: subprocess.run(["ps", "ax", "-o", "command"], capture_output=True, text=True).stdout
+    try:
+        assert marker not in ps()
+    finally:
+        subprocess.run(["pkill", "-f", marker])
