@@ -27,16 +27,30 @@ retry() { local n=0; until "$@"; do n=$((n + 1)); [ "$n" -ge 12 ] && return 1; e
 log "Subscription en resource group"
 az account set --subscription "$SUBSCRIPTION"
 TENANT_ID="$(az account show --query tenantId -o tsv)"
-az group create -n "$RG" -l "$LOCATION" -o none
+# Only create: on an existing group `az group create` can replace its tags, and the infra tag below lives there.
+az group show -n "$RG" -o none 2>/dev/null || az group create -n "$RG" -l "$LOCATION" -o none
 
 KEY="$STATE/teambots_ed25519"
 [ -f "$KEY.pub" ] || ssh-keygen -q -t ed25519 -N "" -C "teambots-admin" -f "$KEY"
 DEPLOYER="$(az ad signed-in-user show --query id -o tsv)"
 
 log "Infrastructuur (Bicep)"
-OUT="$(az deployment group create -g "$RG" -n teambots -f infra/main.bicep -p infra/main.bicepparam \
-  -p sshPublicKey="$(cat "$KEY.pub")" deployerObjectId="$DEPLOYER" location="$LOCATION" \
-  --query properties.outputs -o json)"
+# Skipped when infra/ and its parameters are unchanged since the last successful run (a tag on the group):
+# the outputs then come from that run. TB_FORCE_INFRA=1 always deploys.
+INFRA="$(printf '%s\n' "$(git rev-parse HEAD:infra)" "$(cat "$KEY.pub")" "$DEPLOYER" "$LOCATION" | shasum | cut -c1-16)"
+[ -z "$(git status --porcelain -- infra)" ] || INFRA="dirty-$(date +%s)"
+if [ "${TB_FORCE_INFRA:-}" != 1 ] \
+   && [ "$(az group show -n "$RG" --query "tags.\"teambots-infra\"" -o tsv 2>/dev/null)" = "$INFRA" ] \
+   && [ "$(az deployment group show -g "$RG" -n teambots --query properties.provisioningState -o tsv 2>/dev/null)" \
+        = Succeeded ]; then
+  echo "  infra ongewijzigd, overgeslagen"
+  OUT="$(az deployment group show -g "$RG" -n teambots --query properties.outputs -o json)"
+else
+  OUT="$(az deployment group create -g "$RG" -n teambots -f infra/main.bicep -p infra/main.bicepparam \
+    -p sshPublicKey="$(cat "$KEY.pub")" deployerObjectId="$DEPLOYER" location="$LOCATION" \
+    --query properties.outputs -o json)"
+  az group update -n "$RG" --set "tags.teambots-infra=$INFRA" -o none
+fi
 out() { echo "$OUT" | jq -r ".$1.value"; }
 FQDN="$(out fqdn)"; ACR="$(out acrName)"; ACR_SERVER="$(out acrLoginServer)"
 KV="$(out keyVaultName)"; KV_URL="$(out keyVaultUrl)"; VM="$(out vmName)"; FOUNDRY_ID="$(out foundryResourceId)"
