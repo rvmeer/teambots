@@ -1,6 +1,7 @@
 """Project chats: people talk with each other and address bots with @handle."""
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
+from sqlalchemy import func
 from sqlmodel import Session, select
 
 from .. import access, agent, db, events
@@ -26,16 +27,32 @@ def can_delete(c: db.Chat, p: db.Project, user: db.User) -> bool:
     return user.id in (c.created_by, p.owner_id)
 
 
-def chat_out(c: db.Chat, p: db.Project, user: db.User) -> dict:
-    return {"id": c.id, "name": c.name, "created_by": c.created_by, "can_delete": can_delete(c, p, user)}
+def unread_mentions(session: Session, user: db.User, chat_ids: list[int]) -> dict[int, int]:
+    """Per chat: how many messages naming this person they have not seen yet."""
+    if not chat_ids:
+        return {}
+    rows = session.exec(select(db.Mention.chat_id, func.count()).where(
+        db.Mention.user_id == user.id, db.Mention.read_at == None,  # noqa: E711
+        db.Mention.chat_id.in_(chat_ids)).group_by(db.Mention.chat_id)).all()
+    return dict(rows)
+
+
+def chat_out(c: db.Chat, p: db.Project, user: db.User, unread: int = 0) -> dict:
+    return {"id": c.id, "name": c.name, "created_by": c.created_by, "can_delete": can_delete(c, p, user),
+            "unread": unread}
+
+
+def chats_out(session: Session, p: db.Project, user: db.User) -> list[dict]:
+    rows = session.exec(select(db.Chat).where(db.Chat.project_id == p.id,
+                                     db.Chat.deleted_at == None).order_by(db.Chat.id)).all()  # noqa: E711
+    unread = unread_mentions(session, user, [c.id for c in rows])
+    return [chat_out(c, p, user, unread.get(c.id, 0)) for c in rows]
 
 
 @router.get("/projects/{project_id}/chats")
 def list_chats(project_id: int, user: db.User = Depends(current_user), session: Session = Depends(db.get_session)):
     p = access.member_project(session, user, project_id)
-    rows = session.exec(select(db.Chat).where(db.Chat.project_id == p.id,
-                                     db.Chat.deleted_at == None).order_by(db.Chat.id)).all()  # noqa: E711
-    return [chat_out(c, p, user) for c in rows]
+    return chats_out(session, p, user)
 
 
 @router.post("/projects/{project_id}/chats")
@@ -77,6 +94,21 @@ async def delete_chat(chat_id: int, user: db.User = Depends(current_user), sessi
     session.commit()
     await agent.stop_chat_turns(c.id)
     events.publish(p.id, {"type": "chats"})
+    return {"ok": True}
+
+
+@router.post("/chats/{chat_id}/read")
+def mark_read(chat_id: int, user: db.User = Depends(current_user), session: Session = Depends(db.get_session)):
+    """The person has seen this chat: their mentions in it are no longer unread."""
+    c, p = access.member_chat(session, user, chat_id)
+    rows = session.exec(select(db.Mention).where(db.Mention.chat_id == c.id, db.Mention.user_id == user.id,
+                                                 db.Mention.read_at == None)).all()  # noqa: E711
+    for m in rows:
+        m.read_at = db.now()
+        session.add(m)
+    session.commit()
+    if rows:  # other tabs of the same person clear the badge too
+        events.publish(p.id, {"type": "mention_read", "chat_id": c.id, "user_id": user.id})
     return {"ok": True}
 
 

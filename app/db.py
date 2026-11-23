@@ -131,6 +131,16 @@ class Question(SQLModel, table=True):
     answered_at: Optional[datetime] = None
 
 
+class Mention(SQLModel, table=True):
+    """A person named with @handle in a chat message; unread until they open that chat."""
+    id: Optional[int] = Field(default=None, primary_key=True)
+    user_id: int = Field(foreign_key="user.id", index=True)
+    chat_id: int = Field(foreign_key="chat.id", index=True)
+    message_id: int = Field(foreign_key="message.id")
+    created_at: datetime = Field(default_factory=now)
+    read_at: Optional[datetime] = None
+
+
 class CodingSession(SQLModel, table=True):
     """The coding agent's own session per bot and chat, so a conversation continues (--resume)."""
     id: Optional[int] = Field(default=None, primary_key=True)

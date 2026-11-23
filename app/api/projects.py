@@ -7,7 +7,7 @@ from sqlmodel import Session, select
 
 from .. import access, config, db, events, people
 from ..auth import current_user
-from .chats import chat_out
+from .chats import chats_out, unread_mentions
 
 router = APIRouter(prefix="/api")
 
@@ -32,10 +32,9 @@ def _scm(p: db.Project) -> dict | None:
 
 
 def project_out(session: Session, p: db.Project, user: db.User) -> dict:
-    chats = session.exec(select(db.Chat).where(db.Chat.project_id == p.id, db.Chat.deleted_at == None).order_by(db.Chat.id)).all()  # noqa: E711
     return {"id": p.id, "name": p.name, "description": p.description, "agents_md": p.agents_md,
             "owner_id": p.owner_id, "role": "owner" if p.owner_id == user.id else "member", "scm": _scm(p),
-            "chats": [chat_out(c, p, user) for c in chats]}
+            "chats": chats_out(session, p, user)}
 
 
 @router.get("/projects")
@@ -43,8 +42,15 @@ def list_projects(user: db.User = Depends(current_user), session: Session = Depe
     rows = session.exec(select(db.Project).join(db.Membership, db.Membership.project_id == db.Project.id).where(
         db.Membership.user_id == user.id, db.Membership.removed_at == None,  # noqa: E711
         db.Project.archived_at == None).order_by(db.Project.name)).all()  # noqa: E711
+    chats = session.exec(select(db.Chat.id, db.Chat.project_id).where(
+        db.Chat.project_id.in_([p.id for p in rows]), db.Chat.deleted_at == None)).all()  # noqa: E711
+    per_chat = unread_mentions(session, user, [cid for cid, _ in chats])
+    unread: dict[int, int] = {}
+    for cid, pid in chats:
+        unread[pid] = unread.get(pid, 0) + per_chat.get(cid, 0)
     return [{"id": p.id, "name": p.name, "description": p.description,
-             "role": "owner" if p.owner_id == user.id else "member", "scm": _scm(p)} for p in rows]
+             "role": "owner" if p.owner_id == user.id else "member", "scm": _scm(p),
+             "unread": unread.get(p.id, 0)} for p in rows]
 
 
 @router.post("/projects")

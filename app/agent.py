@@ -104,7 +104,23 @@ def add_message(session: Session, project_id: int, **fields) -> db.Message:
     session.commit()
     session.refresh(m)
     _publish_message(session, project_id, m)
+    if m.kind == "text":
+        _record_mentions(session, project_id, m)
     return m
+
+
+def _record_mentions(session: Session, project_id: int, message: db.Message) -> None:
+    """Every person a message names with @handle (except its author) gets an unread mention in that chat."""
+    handles = {h.lower() for h in _MENTION.findall(message.content or "")}
+    if not handles:
+        return
+    named = [u.id for u, m in people.team(session, project_id)
+             if m.handle in handles and u.id != message.author_user_id]
+    for user_id in named:
+        session.add(db.Mention(user_id=user_id, chat_id=message.chat_id, message_id=message.id))
+    session.commit()
+    for user_id in named:
+        events.publish(project_id, {"type": "mention", "chat_id": message.chat_id, "user_id": user_id})
 
 
 def _start_turn(session: Session, project: db.Project, bot: db.Bot, message: db.Message,
