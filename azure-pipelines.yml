@@ -1,4 +1,5 @@
-# CI/CD: every push to main (so every merge) runs the tests and, when they pass, deploys the app.
+# CI/CD: every push to main (so every merge) runs the tests and, when they pass, deploys the app. A pull request
+# to main runs the tests only (build validation in the branch policy).
 #
 # The deploy logs in through the service connection `teambots-deploy`: Azure Resource Manager with workload
 # identity federation on the managed identity `id-teambots-deploy`, Contributor on rg-teambots only. The
@@ -39,6 +40,8 @@ stages:
   - stage: deploy
     displayName: Uitrol
     dependsOn: test
+    # Not for a pull request's validation build (branch policy on main): only a push to main deploys
+    condition: and(succeeded(), eq(variables['Build.SourceBranch'], 'refs/heads/main'), ne(variables['Build.Reason'], 'PullRequest'))
     jobs:
       - job: deploy
         displayName: Uitrollen naar Azure
