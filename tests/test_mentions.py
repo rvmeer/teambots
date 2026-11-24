@@ -42,3 +42,16 @@ def test_a_bot_asking_a_person_is_a_mention(login, agent_env):
     ralf.post(f"/api/chats/{chat}/messages", json={"content": "@dev vraag het aan @koen"})  # the mock echoes it
     wait_for(lambda: _unread(koen, pid)[chat] == 2)  # Ralf's message and the bot's reply
     assert _unread(ralf, pid)[chat] == 0
+
+
+def test_a_chat_shows_which_bot_turns_are_busy(login, agent_env):
+    ralf, koen, pid, chat = _project(login)
+    other = ralf.post(f"/api/projects/{pid}/chats", json={"name": "Ander"}).json()["id"]
+    make_bot(ralf, pid, "Dev")
+    live = lambda c: {ch["id"]: ch["live_turns"] for ch in c.get(f"/api/projects/{pid}").json()["chats"]}  # noqa: E731
+    assert live(koen) == {chat: [], other: []}
+    ralf.post(f"/api/chats/{chat}/messages", json={"content": "@dev SLOW 1"})
+    busy = wait_for(lambda: live(koen)[chat])
+    assert len(busy) == 1 and live(koen)[other] == []  # every member sees it, only in that chat
+    assert koen.get(f"/api/projects/{pid}/chats").json()[0]["live_turns"] == busy
+    wait_for(lambda: live(koen)[chat] == [])

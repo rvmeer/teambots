@@ -235,5 +235,10 @@ dialog.dlg h2 { font-size:18px; margin:0 0 14px; letter-spacing:-.01em; }
 .badge { flex: none; min-width: 18px; height: 18px; padding: 0 5px; border-radius: 9px; background: var(--bad); color: #fff;
   font-size: 11px; font-weight: 600; line-height: 18px; text-align: center; }
 .item.on .badge { opacity: .85; }
+.busy { flex: none; width: 8px; height: 8px; margin: 0 4px; border-radius: 50%; background: var(--ok);
+  animation: bubble 2.4s ease-in-out infinite; }
+@keyframes bubble { 0%, 100% { opacity: .35; transform: scale(.75); box-shadow: 0 0 0 0 transparent; }
+  50% { opacity: 1; transform: scale(1.1); box-shadow: 0 0 0 4px color-mix(in srgb, var(--ok) 25%, transparent); } }
+@media (prefers-reduced-motion: reduce) { .busy { animation: none; } }
 #menuBtn { position: relative; }
 #menuBtn.dot::after { content: ''; position: absolute; top: 3px; right: 3px; width: 8px; height: 8px; border-radius: 50%; background: var(--bad); }
