@@ -19,6 +19,11 @@ from .base import RESPONSE_LIMIT, ScmProvider, check_path
 _OWNER = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$")
 _REPO = re.compile(r"^[A-Za-z0-9._-]{1,100}$")
 _transport: httpx.AsyncBaseTransport | None = None  # replaced in tests
+_DENIED_GIT = re.compile(r"repository not found|error: 40[34]|permission to .* denied|not granted", re.I)
+
+
+class AppNotInstalled(ValueError):
+    """The TeamBots GitHub App is not installed on this account or organisation (or the person cannot see it)."""
 
 
 def _api() -> str:
@@ -73,6 +78,10 @@ class GitHubProvider(ScmProvider):
         url = _api() + quote(path, safe="/?&=$%:,;+@-_.~!*'()")
         async with httpx.AsyncClient(transport=_transport, timeout=60, follow_redirects=False) as client:
             r = await client.request(method, url, headers=headers, **kwargs)
+        if r.status_code == 401:  # revoked, or the app's authorization was removed: link again
+            from .. import auth, github_auth
+            github_auth.forget(user_id)
+            raise auth.ReloginRequired()
         text = r.text
         if len(text) > RESPONSE_LIMIT:
             text = text[:RESPONSE_LIMIT] + f"\n... (antwoord ingekort, {len(r.text)} tekens)"
@@ -88,9 +97,12 @@ class GitHubProvider(ScmProvider):
         """The repos of this owner where the GitHub App is installed and the person has access."""
         owner = check_owner(org).lower()
         names: list[str] = []
-        for inst in (await self._get(user_id, "user/installations?per_page=100")).get("installations", []):
-            if (inst.get("account") or {}).get("login", "").lower() != owner:
-                continue
+        installs = (await self._get(user_id, "user/installations?per_page=100")).get("installations", [])
+        installs = [i for i in installs if (i.get("account") or {}).get("login", "").lower() == owner]
+        if not installs:
+            raise AppNotInstalled(f"de TeamBots GitHub App is niet geïnstalleerd op {org}, of je GitHub-account "
+                                  "ziet die installatie niet. Een owner van het account moet de App daar installeren.")
+        for inst in installs:
             page = 1
             while True:
                 data = await self._get(user_id, f"user/installations/{int(inst['id'])}/repositories"
@@ -109,8 +121,8 @@ class GitHubProvider(ScmProvider):
         visible = {n.lower(): n for n in await self.list_projects(user_id, org)}
         missing = [n for n in wanted if n.lower() not in visible]
         if missing:
-            raise ValueError(f"niet gevonden bij {org} (of de GitHub App is daar niet geïnstalleerd): "
-                             + ", ".join(missing))
+            raise ValueError(f"niet bereikbaar in {org}: {', '.join(missing)}. De TeamBots GitHub App is daar niet "
+                             "(meer) geïnstalleerd voor die repo, of je GitHub-account heeft er geen toegang.")
         return ",".join(visible[n.lower()] for n in wanted)
 
     def repos(self, project: str) -> list[str] | None:
@@ -126,6 +138,26 @@ class GitHubProvider(ScmProvider):
             raise ValueError(f"repo {repo} hoort niet bij dit project; gekoppeld: {', '.join(allowed.values())}")
         return f"{_web()}{check_owner(org)}/{allowed[repo.lower()]}.git"
 
+    async def denied_hint(self, user_id: int, org: str, repo: str, status: int) -> str:
+        from .. import github_auth
+        login = github_auth.account(user_id)
+        who = f"GitHub-account @{login}" if login else "het GitHub-account van wie de bot aanspreekt"
+        where = f"{org}/{repo}" if repo else org
+        if status == 403:
+            return (f"Let op: {who} mag dit niet in {where}. Op GitHub zijn schrijfrechten op de repo nodig om te "
+                    "pushen of een PR te maken, en de TeamBots GitHub App moet die actie toestaan.")
+        return (f"Let op: {who} heeft geen toegang tot {where}, of de TeamBots GitHub App is daar niet (meer) "
+                "geïnstalleerd. Op GitHub moet dat account de repo kunnen zien en moet een owner van "
+                f"{org} de App voor deze repo installeren. Gebruikt {org} SAML SSO, koppel GitHub dan opnieuw met een "
+                "actieve SSO-sessie.")
+
+    def denied(self, status: int, output: str = "") -> int:
+        if status in (403, 404):
+            return status
+        if output and _DENIED_GIT.search(output):
+            return 403 if re.search(r"error: 403|denied|not granted", output, re.I) else 404
+        return 0
+
     def web_url(self, org: str, project: str) -> str:
         return f"https://github.com/{org}"
 
@@ -139,4 +171,5 @@ class GitHubProvider(ScmProvider):
                 f"{repos}. You act there as the person who addressed you, with their rights. Use scm_api for "
                 "branches, pull requests, issues and Actions; scm_clone, scm_fetch and scm_push for git, only for "
                 "these repos. Clones live in /workspace/repos/<repo>. Commits you make carry the name of the person "
-                "who addressed you. Writes to GitHub wait for their approval.")
+                "who addressed you. Writes to GitHub wait for their approval. When a result ends with \"Let op:\", "
+                "tell the person what is missing in their words.")

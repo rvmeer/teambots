@@ -4,9 +4,10 @@ Sign-in to TeamBots stays Entra; this only gets a GitHub token for the person, s
 The app registration lives on GitHub. Its client id, slug (the app's URL name) and client secret come from Key Vault
 (`teambots-github-client-id`, `teambots-github-app-slug`, `teambots-github-client-secret`); TB_GITHUB_CLIENT_ID
 and TB_GITHUB_APP_SLUG override the first two. Without a client id GitHub stays hidden. With "Expire user authorization tokens" on, an access token
-lasts 8 hours and comes with a refresh token, which is stored encrypted per person (UserToken, provider "github").
+lasts 8 hours and comes with a refresh token, which is stored encrypted per person (UserToken, provider "github"),
+with the GitHub login it belongs to, so people see which account they linked.
 
-TB_GITHUB_OAUTH_URL replaces https://github.com/ (tests)."""
+TB_GITHUB_OAUTH_URL replaces https://github.com/ and TB_GITHUB_API_URL https://api.github.com/ (tests)."""
 import json
 import os
 import secrets as pysecrets
@@ -82,9 +83,21 @@ def _exchange(params: dict) -> dict:
     return r.json()
 
 
-def _store(session: Session, user_id: int, result: dict) -> str:
+def _whoami(token: str) -> str:
+    """The GitHub login of a token; "" when GitHub does not say."""
+    api = os.environ.get("TB_GITHUB_API_URL", "https://api.github.com/").rstrip("/") + "/"
+    try:
+        with httpx.Client(transport=_transport, timeout=30) as c:
+            r = c.get(api + "user", headers={"Authorization": f"Bearer {token}",
+                                             "Accept": "application/vnd.github+json"})
+        return str(r.json().get("login") or "") if r.status_code == 200 else ""
+    except Exception:
+        return ""
+
+
+def _store(session: Session, user_id: int, result: dict, account: str | None = None) -> str:
     """Keeps the access token in memory and the refresh token (or, without expiring tokens, the access token
-    itself) encrypted in the database."""
+    itself) encrypted in the database. `account` (the GitHub login) is set on linking; a refresh keeps it."""
     token = result["access_token"]
     refresh = result.get("refresh_token")
     keep = "refresh:" + refresh if refresh else "access:" + token
@@ -92,6 +105,8 @@ def _store(session: Session, user_id: int, result: dict) -> str:
                                                   db.UserToken.provider == PROVIDER)).first()
     row = row or db.UserToken(user_id=user_id, provider=PROVIDER, refresh_token_enc="")
     row.refresh_token_enc, row.updated_at = encrypt(keep), db.now()
+    if account is not None:
+        row.account = account
     session.add(row)
     session.commit()
     expires = int(result.get("expires_in") or 8 * 3600)
@@ -99,11 +114,21 @@ def _store(session: Session, user_id: int, result: dict) -> str:
     return token
 
 
-def linked(user_id: int) -> bool:
+def account(user_id: int) -> str | None:
+    """The GitHub login this person linked: None when not linked, "" when linked but the login is unknown."""
     with Session(db.get_engine()) as session:
         row = session.exec(select(db.UserToken).where(db.UserToken.user_id == user_id,
                                                       db.UserToken.provider == PROVIDER)).first()
-        return bool(row and row.refresh_token_enc)
+        return row.account if row and row.refresh_token_enc else None
+
+
+def linked(user_id: int) -> bool:
+    return account(user_id) is not None
+
+
+def forget(user_id: int) -> None:
+    """Drops the cached access token, e.g. after GitHub answered 401 with it."""
+    _cache.pop(user_id, None)
 
 
 def get_token(user_id: int) -> str:
@@ -162,7 +187,7 @@ def callback(request: Request, user: db.User = Depends(current_user), session: S
         except Exception:
             result = {}
         if "access_token" in result:
-            _store(session, user.id, result)
+            _store(session, user.id, result, account=_whoami(result["access_token"]))
             target = nxt
         else:
             target = f"{nxt}{sep}github_error={result.get('error', 'mislukt')}"
