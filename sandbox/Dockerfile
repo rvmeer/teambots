@@ -9,7 +9,9 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 # Claude Code for coding bots. It reaches the AI Foundry only through the app's bridge (see app/bridge.py).
 RUN npm install -g @anthropic-ai/claude-code && claude --version
 # Each chat of a coding bot works in its own git worktree (see the script).
-COPY --chmod=755 tb-worktree /usr/local/bin/tb-worktree
+# No COPY --chmod: ACR builds with the classic builder, which needs BuildKit for that
+COPY tb-worktree /usr/local/bin/tb-worktree
+RUN chmod 755 /usr/local/bin/tb-worktree
 RUN useradd -m -u 1000 bot && mkdir /workspace && chown bot:bot /workspace
 USER bot
 WORKDIR /workspace
