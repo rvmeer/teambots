@@ -51,6 +51,17 @@ def scm_providers(user: db.User = Depends(current_user)):
     return out
 
 
+@router.get("/scm/github/accounts")
+async def github_accounts(user: db.User = Depends(current_user)):
+    """Where the TeamBots GitHub App is installed, as this person sees it: the choices for a project link."""
+    try:
+        return await get_provider("github").accounts(user.id)
+    except auth.ReloginRequired:
+        raise HTTPException(401, "relogin")
+    except Exception as e:
+        raise HTTPException(502, f"Kon de GitHub-installaties niet ophalen: {e}")
+
+
 @router.get("/scm/projects")
 async def scm_projects(org: str = config.DEVOPS_ORG, provider: str = "azure-devops",
                        user: db.User = Depends(current_user)):

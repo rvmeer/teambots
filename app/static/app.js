@@ -1067,11 +1067,13 @@ function renderScm(owner) {
         return;
       }
       fields.innerHTML = `<div class="none">${gh.account ? `Je bent gekoppeld als <b>@${esc(gh.account)}</b>. ` : ''}Eerst installeert een owner van het GitHub-account of de organisatie de TeamBots GitHub App, voor alle repo's of een selectie. Daarna kies je hier welke van die repo's de bots mogen gebruiken.</div>
-        <label class="field"><span>GitHub-account of organisatie</span><input name="org" required placeholder="bijv. koen"></label>
-        <div class="field"><span>Repo's</span><div id="ghrepos"><small>Vul eerst het account in.</small></div>
-        <small>Alleen repo's waar de TeamBots GitHub App is geïnstalleerd en waar jouw GitHub-account bij kan.${gh.install_url ? ` <a href="${esc(gh.install_url)}" target="_blank" rel="noopener">App installeren of repo's toevoegen</a>` : ''}</small></div>`;
+        <label class="field"><span>GitHub-account of organisatie</span><select name="org" required><option value="">Laden ...</option></select></label>
+        <div id="ghaccounts"></div>
+        <div class="field"><span>Repo's</span><div id="ghrepos"><small>Kies eerst het account.</small></div>
+        <small>Alleen repo's waar de TeamBots GitHub App is geïnstalleerd en waar jouw GitHub-account bij kan.${gh.install_url ? ` <a href="${esc(gh.install_url)}" target="_blank" rel="noopener">App installeren of repo's toevoegen</a>, daarna <a href="#" data-refresh>lijst verversen</a>.` : ''}</small></div>`;
       const list = $('#ghrepos');
       f.org.onchange = guard(async () => {
+        if (!f.org.value) return;
         list.innerHTML = '<small>Laden ...</small>';
         try {
           const repos = await api(`/api/scm/projects?provider=github&org=${encodeURIComponent(f.org.value.trim())}`, { allow401: true });
@@ -1088,6 +1090,32 @@ function renderScm(owner) {
           } else list.innerHTML = `<small>${esc(e.message)}</small>`;
         }
       });
+      // The accounts where the app is installed (and this person sees it); one is picked right away.
+      const note = $('#ghaccounts');
+      const loadAccounts = guard(async () => {
+        note.innerHTML = '';
+        let accounts;
+        try { accounts = await api('/api/scm/github/accounts', { allow401: true }); } catch (e) {
+          f.org.innerHTML = '<option value="">Niet gelukt</option>';
+          note.innerHTML = e.status === 401 ? `<small>Je GitHub-koppeling is verlopen. <a href="${esc(gh.login)}?next=${encodeURIComponent(next)}">Koppel GitHub opnieuw</a></small>` : `<small>${esc(e.message)}</small>`;
+          return;
+        }
+        const was = f.org.value;
+        f.org.innerHTML = accounts.length ? accounts.map((a) => `<option>${esc(a)}</option>`).join('') : '<option value="">Nog nergens geïnstalleerd</option>';
+        const mine = accounts.find((a) => a.toLowerCase() === (gh.account || '').toLowerCase());
+        if (accounts.includes(was)) f.org.value = was; else if (mine) f.org.value = mine;  // your own account first
+        if (!accounts.length) {
+          list.innerHTML = '<small>Kies eerst het account.</small>';
+          note.innerHTML = `<small class="warnnote">De TeamBots GitHub App is nog op geen enkel account of organisatie geïnstalleerd die jij kunt zien. Installeer hem eerst, bij een organisatie doet een owner dat.</small>
+            <div class="rowbtns">${gh.install_url ? `<a class="btn sm primary" href="${esc(gh.install_url)}" target="_blank" rel="noopener">App installeren</a>` : ''}<button type="button" class="btn sm" data-reload>Opnieuw zoeken</button></div>`;
+          note.querySelector('[data-reload]').onclick = loadAccounts;
+          return;
+        }
+        f.org.onchange();
+      });
+      loadAccounts();
+      const refresh = fields.querySelector('[data-refresh]');
+      if (refresh) refresh.onclick = (ev) => { ev.preventDefault(); loadAccounts(); };
     };
     const show = () => (f.provider.value === 'github' ? github() : devops());
     if (f.provider.tagName === 'SELECT') f.provider.onchange = show;

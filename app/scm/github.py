@@ -93,6 +93,11 @@ class GitHubProvider(ScmProvider):
             raise RuntimeError(f"GitHub gaf HTTP {status}")
         return json.loads(text)
 
+    async def accounts(self, user_id: int) -> list[str]:
+        """The accounts and organisations where the GitHub App is installed and this person sees the installation."""
+        installs = (await self._get(user_id, "user/installations?per_page=100")).get("installations", [])
+        return sorted({(i.get("account") or {}).get("login", "") for i in installs} - {""}, key=str.lower)
+
     async def list_projects(self, user_id: int, org: str) -> list[str]:
         """The repos of this owner where the GitHub App is installed and the person has access."""
         owner = check_owner(org).lower()

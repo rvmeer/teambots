@@ -226,3 +226,10 @@ def test_a_revoked_token_asks_to_link_again(login, gh, agent_env):
     wait_for(lambda: bot_texts(a, chat))
     assert any(m["kind"] == "relogin" for m in messages(a, chat))
     assert uid not in github_auth._cache
+
+
+def test_settings_list_the_accounts_where_the_app_is_installed(login, gh):
+    c = login("a@ict.nl")
+    assert c.get("/api/scm/github/accounts").status_code == 401  # account not linked yet
+    _link_github(c)
+    assert c.get("/api/scm/github/accounts").json() == ["Koen", "someone-else"]
