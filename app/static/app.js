@@ -286,6 +286,7 @@ function setDraft(chatId, text) {
 }
 
 function onEvent(e) {
+  if (e.type === 'turn') trackBusy(e.turn);
   if (e.type === 'message' && e.chat_id === S.chatId) {
     if (!S.messages.some((m) => m.id === e.message.id)) {
       const near = nearBottom();
@@ -315,6 +316,19 @@ function onEvent(e) {
   } else if (e.type === 'files' && S.view === 'files') {
     guard(showFiles)();
   }
+}
+
+// ---------------------------------------------------------------- busy bots (pulsing dot per chat)
+// A chat with a queued or running bot turn gets a slowly pulsing dot in the sidebar.
+const busyDot = (c) => ((c.live_turns || []).length ? '<span class="busy" title="Een bot is bezig in deze chat" aria-label="Bot bezig"></span>' : '');
+
+function trackBusy(t) {
+  const c = chatById(t.chat_id);
+  if (!c) return;
+  const ids = c.live_turns || [];
+  const was = ids.length > 0;
+  c.live_turns = isLive(t) ? (ids.includes(t.id) ? ids : [...ids, t.id]) : ids.filter((id) => id !== t.id);
+  if (was !== c.live_turns.length > 0 && $('#side')) renderSide();
 }
 
 // ---------------------------------------------------------------- unread mentions (red badges)
@@ -434,7 +448,7 @@ function renderSide() {
     sc.append(h(`<div class="sec">Chats <button class="ib" id="newChat" title="Nieuwe chat">+</button></div>`));
     const chatItem = (c) => {
       const it = h(`<div class="item ${c.archived ? 'archived' : ''} ${S.view === 'chat' && S.chatId === c.id ? 'on' : ''}"><span class="lead">#</span><span class="grow">${esc(c.name)}</span>
-        ${badge(c.unread)}<button class="ib more" title="Chat-opties">⋯</button></div>`);
+        ${busyDot(c)}${badge(c.unread)}<button class="ib more" title="Chat-opties">⋯</button></div>`);
       it.onclick = guard(() => { closeSide(); return openChat(c.id); });
       it.querySelector('.more').onclick = (ev) => { ev.stopPropagation(); chatMenu(ev.currentTarget, c); };
       return it;

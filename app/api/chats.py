@@ -40,16 +40,28 @@ def unread_mentions(session: Session, user: db.User, chat_ids: list[int]) -> dic
     return dict(rows)
 
 
-def chat_out(c: db.Chat, p: db.Project, user: db.User, unread: int = 0) -> dict:
+def live_turns(session: Session, chat_ids: list[int]) -> dict[int, list[int]]:
+    """Per chat: the bot turns that are queued or running, so the sidebar can show that a bot is busy there."""
+    if not chat_ids:
+        return {}
+    out: dict[int, list[int]] = {}
+    for turn_id, chat_id in session.exec(select(db.Turn.id, db.Turn.chat_id).where(
+            db.Turn.chat_id.in_(chat_ids), db.Turn.status.in_(["queued", "running"]))).all():
+        out.setdefault(chat_id, []).append(turn_id)
+    return out
+
+
+def chat_out(c: db.Chat, p: db.Project, user: db.User, unread: int = 0, live: list[int] | None = None) -> dict:
     return {"id": c.id, "name": c.name, "created_by": c.created_by, "archived": c.archived_at is not None,
-            "can_delete": can_delete(c, p, user), "unread": unread}
+            "can_delete": can_delete(c, p, user), "unread": unread, "live_turns": live or []}
 
 
 def chats_out(session: Session, p: db.Project, user: db.User) -> list[dict]:
     rows = session.exec(select(db.Chat).where(db.Chat.project_id == p.id,
                                      db.Chat.deleted_at == None).order_by(db.Chat.id)).all()  # noqa: E711
-    unread = unread_mentions(session, user, [c.id for c in rows])
-    return [chat_out(c, p, user, unread.get(c.id, 0)) for c in rows]
+    ids = [c.id for c in rows]
+    unread, live = unread_mentions(session, user, ids), live_turns(session, ids)
+    return [chat_out(c, p, user, unread.get(c.id, 0), live.get(c.id)) for c in rows]
 
 
 @router.get("/projects/{project_id}/chats")
