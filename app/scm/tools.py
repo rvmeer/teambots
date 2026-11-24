@@ -1,4 +1,4 @@
-"""Source-control tools for bots with "DevOps gebruiken" in a linked project, the same for every provider
+"""Source-control tools for bots with "Repo's gebruiken" in a project with a repo link, the same for every provider
 (app/scm/base.py).
 
 The person who acts in the turn is who acts in the provider: every call uses their delegated token. Git

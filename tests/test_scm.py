@@ -33,10 +33,18 @@ def test_link_requires_owner(login, devops):
     assert _link(b, pid).status_code == 403
     assert _link(a, pid, "Bestaat niet").status_code == 400
     assert _link(a, pid).status_code == 200
-    assert b.get(f"/api/projects/{pid}").json()["scm"] == {"provider": "azure-devops", "org": "ictnv",
-                                                            "project": "Center of Innovation"}
+    assert b.get(f"/api/projects/{pid}").json()["scm"] == {"provider": "azure-devops", "label": "Azure DevOps",
+                                                            "org": "ictnv", "project": "Center of Innovation"}
     assert a.delete(f"/api/projects/{pid}/scm").status_code == 200
     assert a.get(f"/api/projects/{pid}").json()["scm"] is None
+
+
+def test_repos_on_by_default_for_a_new_bot_in_a_linked_project(login, devops):
+    (a,), pid, _ = setup_project(login, "a@ict.nl")
+    assert make_bot(a, pid, "Een")["scm_enabled"] is False  # no repo link yet
+    _link(a, pid)
+    assert make_bot(a, pid, "Twee")["scm_enabled"] is True
+    assert make_bot(a, pid, "Drie", scm_enabled=False)["scm_enabled"] is False
 
 
 def test_tools_absent_without_scm_enabled_or_link(login, devops):

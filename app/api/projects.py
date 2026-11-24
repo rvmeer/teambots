@@ -8,6 +8,7 @@ from sqlmodel import Session, select
 from .. import access, coding, config, db, events, people
 from ..auth import current_user
 from .chats import chats_out, unread_mentions
+from ..scm.base import get_provider
 
 router = APIRouter(prefix="/api")
 
@@ -29,7 +30,13 @@ class TransferIn(BaseModel):
 
 
 def _scm(p: db.Project) -> dict | None:
-    return {"provider": p.scm_provider, "org": p.scm_org, "project": p.scm_project} if p.scm_provider else None
+    if not p.scm_provider:
+        return None
+    try:
+        label = get_provider(p.scm_provider).label
+    except ValueError:
+        label = p.scm_provider
+    return {"provider": p.scm_provider, "label": label, "org": p.scm_org, "project": p.scm_project}
 
 
 def project_out(session: Session, p: db.Project, user: db.User) -> dict:
