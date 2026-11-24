@@ -34,6 +34,10 @@ def _handler(request: httpx.Request) -> httpx.Response:
                                          "refresh_token": "refresh-1"})
     if not request.headers.get("authorization", "").startswith("Bearer gh-access"):
         return httpx.Response(401, json={"message": "Bad credentials"})
+    if path == "/user":
+        return httpx.Response(200, json={"login": "koen-gh"})
+    if request.headers["authorization"] == "Bearer gh-access-revoked":
+        return httpx.Response(401, json={"message": "Bad credentials"})
     if path == "/user/installations":
         return httpx.Response(200, json={"installations": [{"id": 7, "account": {"login": "Koen"}},
                                                           {"id": 8, "account": {"login": "someone-else"}}]})
@@ -84,10 +88,11 @@ def test_github_is_hidden_until_the_app_is_registered(login, monkeypatch):
 
 def test_a_person_links_their_github_account(login, gh):
     c = login("a@ict.nl")
-    assert _providers(c)["github"]["linked"] is False
+    assert _providers(c)["github"]["linked"] is False and _providers(c)["github"]["account"] == ""
     assert _providers(c)["github"]["install_url"] == "http://gh/apps/teambots-test/installations/new"
     assert _link_github(c) == "/?project=1&view=settings"
     assert _providers(c)["github"]["linked"] is True
+    assert _providers(c)["github"]["account"] == "koen-gh"  # the login GET /user gave, shown as "Gekoppeld als"
     uid = c.get("/api/me").json()["id"]
     assert github_auth.get_token(uid) == "gh-access-1"
     github_auth._cache.clear()  # expired: the refresh token gives a new one, and rotates
@@ -114,7 +119,8 @@ def test_link_a_project_to_github_repos(login, gh):
     assert put("TestRepo").status_code == 401  # account not linked yet
     _link_github(a)
     assert a.get("/api/scm/projects", params={"provider": "github", "org": "koen"}).json() == ["other", "TestRepo"]
-    assert a.get("/api/scm/projects", params={"provider": "github", "org": "nobody"}).json() == []
+    r = a.get("/api/scm/projects", params={"provider": "github", "org": "nobody"})
+    assert r.status_code == 409 and "niet geïnstalleerd op nobody" in r.json()["detail"]  # UI: "Installeer de App"
     assert put("Missing").status_code == 400
     assert put("").status_code == 400
     assert put("testrepo, TestRepo").status_code == 200  # names as GitHub has them, without duplicates
@@ -171,3 +177,52 @@ def test_missing_github_link_asks_to_link(login, gh, agent_env):
     wait_for(lambda: bot_texts(a, chat))
     card = next(m for m in messages(a, chat) if m["kind"] == "relogin")
     assert card["meta"]["login"] == "/auth/github/login" and "GitHub" in card["content"]
+
+
+def test_project_settings_warn_when_the_link_stopped_working(login, gh):
+    (a,), pid, _ = setup_project(login, "a@ict.nl")
+    assert a.get(f"/api/projects/{pid}/scm/check").json() == {"ok": None}  # not linked
+    _github_project(pid)
+    assert a.get(f"/api/projects/{pid}/scm/check").json() == {"ok": None, "relogin": True}
+    _link_github(a)
+    assert a.get(f"/api/projects/{pid}/scm/check").json() == {"ok": True}
+    with Session(db.get_engine()) as s:  # the repo was taken out of the app's selection on GitHub
+        p = s.get(db.Project, pid)
+        p.scm_project = "TestRepo,removed"
+        s.add(p)
+        s.commit()
+    r = a.get(f"/api/projects/{pid}/scm/check").json()
+    assert r["ok"] is False and "removed" in r["message"]
+
+
+def test_refusals_say_what_is_missing(login, gh, agent_env):
+    (a,), pid, chat = setup_project(login, "a@ict.nl")
+    _link_github(a)
+    _github_project(pid)
+    make_bot(a, pid)
+    a.post(f"/api/chats/{chat}/messages", json={"content": "@dev " + tool(
+        "scm_api", method="GET", path="repos/koen/TestRepo/issues")})
+    reply = wait_for(lambda: bot_texts(a, chat))[0]
+    assert "HTTP 404" in reply and "@koen-gh heeft geen toegang tot koen/TestRepo" in reply and "SSO" in reply
+
+
+def test_denied_recognises_git_and_api_refusals():
+    p = github.GitHubProvider()
+    assert p.denied(404) == 404 and p.denied(403) == 403 and p.denied(200) == 0
+    assert p.denied(0, "remote: Repository not found.\nfatal: repository 'https://github.com/koen/x.git/'") == 404
+    assert p.denied(0, "remote: Permission to koen/x.git denied to pawan-v.\nfatal: ... error: 403") == 403
+    assert p.denied(0, "fatal: couldn't find remote ref nope") == 0
+
+
+def test_a_revoked_token_asks_to_link_again(login, gh, agent_env):
+    (a,), pid, chat = setup_project(login, "a@ict.nl")
+    _link_github(a)
+    _github_project(pid)
+    uid = a.get("/api/me").json()["id"]
+    github_auth._cache[uid] = ("gh-access-revoked", 9e12)
+    make_bot(a, pid)
+    a.post(f"/api/chats/{chat}/messages", json={"content": "@dev " + tool(
+        "scm_api", method="GET", path="repos/koen/TestRepo/pulls")})
+    wait_for(lambda: bot_texts(a, chat))
+    assert any(m["kind"] == "relogin" for m in messages(a, chat))
+    assert uid not in github_auth._cache

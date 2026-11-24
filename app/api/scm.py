@@ -6,6 +6,7 @@ from sqlmodel import Session
 from .. import access, auth, config, db, events
 from ..auth import current_user
 from ..scm.base import all_providers, get_provider
+from ..scm.github import AppNotInstalled
 
 router = APIRouter(prefix="/api")
 
@@ -25,6 +26,8 @@ async def _projects(provider: str, user: db.User, org: str) -> list[str]:
         return await p.list_projects(user.id, org)
     except auth.ReloginRequired:
         raise HTTPException(401, "relogin")
+    except AppNotInstalled as e:  # the UI then offers to install the app there
+        raise HTTPException(409, str(e))
     except ValueError as e:
         raise HTTPException(400, str(e))
     except Exception as e:
@@ -42,7 +45,8 @@ def scm_providers(user: db.User = Depends(current_user)):
             continue
         item = {"name": p.name, "label": p.label, "login": p.login_path}
         if p.name == "github":
-            item |= {"linked": github_auth.linked(user.id), "install_url": github_auth.install_url()}
+            account = github_auth.account(user.id)
+            item |= {"linked": account is not None, "account": account or "", "install_url": github_auth.install_url()}
         out.append(item)
     return out
 
@@ -70,6 +74,24 @@ async def link(project_id: int, body: LinkIn, user: db.User = Depends(current_us
     session.add(p)
     session.commit()
     events.publish(p.id, {"type": "project"})
+    return {"ok": True}
+
+
+@router.get("/projects/{project_id}/scm/check")
+async def check(project_id: int, user: db.User = Depends(current_user), session: Session = Depends(db.get_session)):
+    """Whether the project's link still works for this person: on GitHub the app may have been removed from the
+    account, or a repo from its selection, and then every bot call fails. ok is None when it cannot be checked."""
+    p = access.member_project(session, user, project_id)
+    if not p.scm_provider:
+        return {"ok": None}
+    try:
+        await get_provider(p.scm_provider).check_link(user.id, p.scm_org, p.scm_project)
+    except auth.ReloginRequired:
+        return {"ok": None, "relogin": True}
+    except ValueError as e:
+        return {"ok": False, "message": str(e)}
+    except Exception as e:
+        return {"ok": None, "message": f"Kon {p.scm_org} niet controleren: {e}"}
     return {"ok": True}
 
 

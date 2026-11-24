@@ -169,7 +169,7 @@ def git_origin(tmp_path, monkeypatch):
                     "--allow-empty", "-m", "eerste"], check=True)
     subprocess.run(["git", "-C", str(seed), "push", "-q", "origin", "main"], check=True)
 
-    class LocalProvider:
+    class LocalProvider(azure_devops.AzureDevOpsProvider):
         async def git_auth_header(self, uid):
             return "Authorization: Bearer token-5"
 

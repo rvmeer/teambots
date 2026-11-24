@@ -1033,6 +1033,7 @@ function renderScm(owner) {
       ${owner ? '<div class="li-act"><button class="btn sm danger" id="unlink">Ontkoppelen</button></div>' : ''}</div>`;
     if (owner) $('#unlink').onclick = guard(async () => { await api(`/api/projects/${p.id}/scm`, { method: 'DELETE' }); await loadProjects(); await refreshProject(); });
     if (p.scm.provider === 'github') renderGithubAccount(box);
+    checkScm(box);
     return;
   }
   if (!owner) { box.innerHTML = '<div class="none">Niet gekoppeld. Alleen de eigenaar kan dit project koppelen.</div>'; return; }
@@ -1065,9 +1066,10 @@ function renderScm(owner) {
           <div class="rowbtns"><a class="btn" href="${esc(gh.login)}?next=${encodeURIComponent(next)}">Koppel GitHub</a></div>`;
         return;
       }
-      fields.innerHTML = `<label class="field"><span>GitHub-account of organisatie</span><input name="org" required placeholder="bijv. koen"></label>
+      fields.innerHTML = `<div class="none">${gh.account ? `Je bent gekoppeld als <b>@${esc(gh.account)}</b>. ` : ''}Eerst installeert een owner van het GitHub-account of de organisatie de TeamBots GitHub App, voor alle repo's of een selectie. Daarna kies je hier welke van die repo's de bots mogen gebruiken.</div>
+        <label class="field"><span>GitHub-account of organisatie</span><input name="org" required placeholder="bijv. koen"></label>
         <div class="field"><span>Repo's</span><div id="ghrepos"><small>Vul eerst het account in.</small></div>
-        <small>Alleen repo's waar de TeamBots GitHub App is geïnstalleerd.${gh.install_url ? ` <a href="${esc(gh.install_url)}" target="_blank" rel="noopener">App installeren of repo's toevoegen</a>` : ''}</small></div>`;
+        <small>Alleen repo's waar de TeamBots GitHub App is geïnstalleerd en waar jouw GitHub-account bij kan.${gh.install_url ? ` <a href="${esc(gh.install_url)}" target="_blank" rel="noopener">App installeren of repo's toevoegen</a>` : ''}</small></div>`;
       const list = $('#ghrepos');
       f.org.onchange = guard(async () => {
         list.innerHTML = '<small>Laden ...</small>';
@@ -1076,7 +1078,14 @@ function renderScm(owner) {
           list.innerHTML = repos.map((n) => `<label class="check"><input type="checkbox" name="repo" value="${esc(n)}"><span>${esc(n)}</span></label>`).join('')
             || '<small>Geen repo\'s gevonden. Is de GitHub App op dit account geïnstalleerd?</small>';
         } catch (e) {
-          list.innerHTML = e.status === 401 ? `<small>Je GitHub-koppeling is verlopen. <a href="${esc(gh.login)}?next=${encodeURIComponent(next)}">Koppel GitHub opnieuw</a></small>` : `<small>${esc(e.message)}</small>`;
+          const org = f.org.value.trim();
+          if (e.status === 401) list.innerHTML = `<small>Je GitHub-koppeling is verlopen. <a href="${esc(gh.login)}?next=${encodeURIComponent(next)}">Koppel GitHub opnieuw</a></small>`;
+          else if (e.status === 409) {
+            list.innerHTML = `<small class="warnnote">De TeamBots GitHub App is niet geïnstalleerd op ${esc(org)}${gh.account ? `, of @${esc(gh.account)} ziet die installatie niet` : ''}. Bij een organisatie doet een owner dat; een gewoon lid kan het alleen aanvragen.</small>
+              ${gh.install_url ? `<div class="rowbtns"><a class="btn sm primary" href="${esc(gh.install_url)}" target="_blank" rel="noopener">Installeer de App op ${esc(org)}</a><button type="button" class="btn sm" data-again>Opnieuw zoeken</button></div>` : ''}`;
+            const again = list.querySelector('[data-again]');
+            if (again) again.onclick = () => f.org.onchange();
+          } else list.innerHTML = `<small>${esc(e.message)}</small>`;
         }
       });
     };
@@ -1103,12 +1112,24 @@ function renderGithubAccount(box) {
     const gh = (await api('/api/scm/providers')).find((x) => x.name === 'github');
     if (!gh) return;
     const next = `/?project=${S.project.id}&view=settings`;
-    const row = h(`<div class="li"><div class="tx">Jouw GitHub-account<small>${gh.linked ? 'Gekoppeld: bots werken op GitHub namens jou als jij ze aanspreekt.' : 'Niet gekoppeld: bots kunnen op GitHub niets voor jou doen.'}</small></div>
-      <div class="li-act">${gh.linked ? '<button class="btn sm" data-off>Ontkoppel</button>' : `<a class="btn sm primary" href="${esc(gh.login)}?next=${encodeURIComponent(next)}">Koppel GitHub</a>`}</div></div>`);
+    const linkUrl = `${esc(gh.login)}?next=${encodeURIComponent(next)}`;
+    const as = gh.account ? `Gekoppeld als <b>@${esc(gh.account)}</b>` : 'Gekoppeld';
+    const row = h(`<div class="li"><div class="tx">Jouw GitHub-account<small>${gh.linked ? `${as}: bots werken op GitHub namens dit account als jij ze aanspreekt, met de rechten die het daar heeft. Verkeerd account? Log op github.com eerst in met het goede en koppel opnieuw.` : 'Niet gekoppeld: bots kunnen op GitHub niets voor jou doen.'}</small></div>
+      <div class="li-act">${gh.linked ? `<a class="btn sm" href="${linkUrl}">Opnieuw koppelen</a><button class="btn sm" data-off>Ontkoppel</button>` : `<a class="btn sm primary" href="${linkUrl}">Koppel GitHub</a>`}</div></div>`);
     const off = row.querySelector('[data-off]');
     if (off) off.onclick = guard(async () => { await api('/api/scm/github/link', { method: 'DELETE' }); renderScm(S.project.owner_id === S.me.id); });
     box.append(row);
   })();
+}
+
+// The app may have been removed from the GitHub account or a repo from its selection; then every bot call fails.
+// Checked with this person's own token, so it also shows when they themselves cannot reach a linked repo.
+function checkScm(box) {
+  const pid = S.project.id;
+  api(`/api/projects/${pid}/scm/check`).then((r) => {
+    if (r.ok !== false || !S.project || S.project.id !== pid || !box.isConnected) return;
+    box.prepend(h(`<div class="li"><div class="tx"><span class="tag warn">De koppeling werkt niet (meer) voor jou</span><small class="warnnote">${esc(r.message || '')}</small></div></div>`));
+  }).catch(() => {});
 }
 
 async function renderMembers(owner) {

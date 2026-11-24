@@ -35,6 +35,7 @@ class UserToken(SQLModel, table=True):
     user_id: int = Field(foreign_key="user.id", index=True)
     provider: str  # "azure-devops"
     refresh_token_enc: str
+    account: str = ""  # the person's login at the provider, where it differs from TeamBots (GitHub)
     updated_at: datetime = Field(default_factory=now)
 
 
@@ -213,7 +214,8 @@ _ADDED_COLUMNS = {"membership": {"handle": "VARCHAR NOT NULL DEFAULT ''",
                   "bot": {"kind": "VARCHAR NOT NULL DEFAULT 'chat'", "engine": "VARCHAR NOT NULL DEFAULT ''"},
                   "project": {"memory_gb": "INTEGER NOT NULL DEFAULT 2", "max_parallel_coding": "INTEGER"},
                   "chat": {"deleted_at": "DATETIME", "created_by": "INTEGER", "archived_at": "DATETIME"},
-                  "turn": {"progress": "JSON", "waiting_for": "VARCHAR NOT NULL DEFAULT ''", "task_by": "INTEGER"}}
+                  "turn": {"progress": "JSON", "waiting_for": "VARCHAR NOT NULL DEFAULT ''", "task_by": "INTEGER"},
+                  "usertoken": {"account": "VARCHAR NOT NULL DEFAULT ''"}}
 
 
 def init_db() -> None:

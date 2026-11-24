@@ -48,6 +48,15 @@ class ScmProvider(ABC):
             raise ValueError(f"{self.label}-project '{project}' niet gevonden in {org}")
         return project
 
+    def denied(self, status: int, output: str = "") -> int:
+        """403 or 404 when an API status (or the output of a failed git command) means the person may not do this
+        there; 0 otherwise. Providers that know the reasons say so in denied_hint."""
+        return 0
+
+    async def denied_hint(self, user_id: int, org: str, repo: str, status: int) -> str:
+        """A line for the bot explaining why access was refused, with the condition that is missing."""
+        return ""
+
     def prompt(self, org: str, project: str) -> str:
         return (f"## {self.label}\nThis project is linked to {self.label} organisation `{org}`, project `{project}` "
                 f"({self.web_url(org, project)}). You act there as the person who addressed you, with their rights. "
