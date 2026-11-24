@@ -85,9 +85,29 @@ Manage the VM with `az vm run-command invoke -g rg-teambots -n vm-teambots --com
 
 ## Roadmap
 
+Platform
 - App on Azure Container Apps; project computers stay on the VM.
 - Migration to AKS: project computers as pods, Pod Sandboxing.
-- Narrower Azure DevOps scopes (`vso.project`, `vso.code_write`, `vso.work_write`, `vso.build_execute`) instead of `user_impersonation`.
+- An Azure DevOps pipeline for build and deploy (today: `scripts/deploy.sh`).
+
+Source control
+- Narrower Azure DevOps scopes (`vso.project`, `vso.code_write`, `vso.work_write`, `vso.build_execute`) instead of `user_impersonation`. Tried once and reverted: the app registration only has admin consent for `user_impersonation`.
 - A Bitbucket provider (Atlassian) next to Azure DevOps; more than one DevOps project per TeamBots project.
-- An Azure DevOps pipeline for build and deploy.
-- Private chats, bots that decide for themselves whether to respond, a virtual screen with a browser, routines, MCP, a cost overview, an Overview bot, coding bots.
+
+Bots and chats
+- One kind of bot: drop the chat/coding choice; a bot answers itself and hands real code or repo work to Claude Code in the same chat (proposal, awaiting a decision).
+- Private chats.
+- Bots that decide for themselves whether to respond, without `@handle`.
+- Handoff between bots.
+- An Overview bot (personal bot with its own computer).
+- Routines.
+- MCP servers for chat bots (coding bots already use the app's MCP bridge).
+- A virtual screen with a browser (computer use).
+- Knowledge base in git, bot memory, skills, learning from conversations.
+- Secrets per project.
+
+Insight and access
+- A cost overview and budgets.
+- An activity feed.
+- App roles in Entra and a group filter for sign-in.
+- Voice, an external API, a PWA.
