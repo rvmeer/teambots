@@ -157,3 +157,16 @@ def test_an_answer_goes_only_to_the_bot_that_asked_last(login, agent_env):
     ralf.post(f"/api/chats/{chat}/messages", json={"content": "en verder"})  # dev's older question is closed
     time.sleep(0.5)
     assert len(_turns(ralf, chat)) == 3
+
+
+def test_a_message_to_a_person_is_no_answer_to_a_bot(login, agent_env):
+    import time
+    (ralf, koen), pid, chat = _project(login, ("ralf@ict.nl", "Ralf"), ("koen@ict.nl", "Koen"))
+    make_bot(ralf, pid)
+    ralf.post(f"/api/chats/{chat}/messages", json={"content": "@dev vraag @ralf iets"})
+    wait_for(lambda: len(bot_texts(ralf, chat)) == 1)
+    ralf.post(f"/api/chats/{chat}/messages", json={"content": "@koen wat vind jij van de architectuur?"})
+    time.sleep(0.5)
+    assert len(_turns(ralf, chat)) == 1  # addressed to Koen, the bot does not start
+    ralf.post(f"/api/chats/{chat}/messages", json={"content": "antwoord"})  # the question is still open
+    wait_for(lambda: len(_turns(ralf, chat)) == 2)

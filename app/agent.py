@@ -154,12 +154,15 @@ def _start_turn(session: Session, project: db.Project, bot: db.Bot, message: db.
 
 
 def on_human_message(session: Session, project: db.Project, message: db.Message) -> list[db.Turn]:
-    """Start a queued turn for every bot named in a person's message, or, when it names no bot, for the bot that
-    most recently asked this person something here. Must run on the event loop."""
+    """Start a queued turn for every bot named in a person's message, or, when it names no bot and no person, for
+    the bot that most recently asked this person something here. Must run on the event loop."""
     bots = session.exec(select(db.Bot).where(db.Bot.project_id == project.id)).all()
     named = parse_mentions(message.content, bots)
     if named:
         return [_start_turn(session, project, bot, message, message.author_user_id) for bot in named]
+    handles = {h.lower() for h in _MENTION.findall(message.content or "")}
+    if any(m.handle in handles for _, m in people.team(session, project.id)):
+        return []  # addressed to a person, so not an answer; the bot's question stays open
     since = db.now() - timedelta(hours=QUESTION_HOURS)
     open_qs = session.exec(select(db.Question).where(
         db.Question.chat_id == message.chat_id, db.Question.user_id == message.author_user_id,
