@@ -24,7 +24,7 @@ from zoneinfo import ZoneInfo
 
 from sqlmodel import Session, select
 
-from . import bridge, config, db, people, tools
+from . import bridge, config, db, people, telemetry, tools
 from .sandbox.base import cpus_for_memory
 
 BRIDGE_URL = os.environ.get("TB_BRIDGE_URL", f"http://172.30.0.1:{bridge.PORT}")
@@ -250,6 +250,16 @@ class Progress:
             self.set(since=_when(seconds))
 
 
+def _record_result(model: str, event: dict) -> None:
+    """Claude Code's totals for the run (its model calls go through the bridge as a stream, unread there)."""
+    span = telemetry.trace.get_current_span()
+    telemetry.record_usage(model, event.get("usage"), span)
+    attrs = {"teambots.coding.num_turns": event.get("num_turns"), "teambots.coding.cost_usd": event.get("total_cost_usd"),
+             "teambots.coding.duration_api_ms": event.get("duration_api_ms"),
+             "teambots.coding.is_error": event.get("is_error")}
+    span.set_attributes({k: v for k, v in attrs.items() if isinstance(v, (int, float, bool))})
+
+
 async def _sh(ctx: tools.TurnContext, script: str, stdin: bytes | None = None, timeout: float = 60):
     return await ctx.sandbox.run(ctx.project.id, ["sh", "-c", script], stdin, {}, timeout)
 
@@ -272,6 +282,7 @@ async def run(session: Session, ctx: tools.TurnContext, cancel: asyncio.Event) -
         "--permission-prompt-tool", "mcp__teambots__approve"]
     if resume:
         flags += ["--resume", resume]
+    telemetry.trace.get_current_span().set_attribute("teambots.coding.resumed", bool(resume))
     env = {"CLAUDE_CONFIG_DIR": conf, "CLAUDE_CODE_USE_FOUNDRY": "1", "ANTHROPIC_FOUNDRY_BASE_URL": f"{BRIDGE_URL}/anthropic",
            "ANTHROPIC_FOUNDRY_API_KEY": token, "ANTHROPIC_MODEL": bot.model,
            "ANTHROPIC_DEFAULT_OPUS_MODEL": bot.model, "ANTHROPIC_DEFAULT_SONNET_MODEL": bot.model,
@@ -360,6 +371,7 @@ async def run(session: Session, ctx: tools.TurnContext, cancel: asyncio.Event) -
                             session.commit()
                             _publish_message(session, pid, step, "message_update")
                 if event.get("type") == "result":
+                    _record_result(bot.model, event)
                     final = event.get("result") or ""
                     if not final and event.get("is_error"):
                         err = (await _sh(ctx, f"tail -c 1500 {d}/err.log 2>/dev/null")).output.strip()
@@ -368,6 +380,7 @@ async def run(session: Session, ctx: tools.TurnContext, cancel: asyncio.Event) -
                 set_progress(session, pid, ctx.turn, **progress.data)
                 progress.changed = False
             if done and final is None and not chunk:
+                telemetry.trace.get_current_span().set_attribute("teambots.coding.exit_code", exit_code)
                 err = (await _sh(ctx, f"tail -c 1500 {d}/err.log 2>/dev/null")).output.strip()
                 final = (_oom_text(ctx.project) if exit_code == str(OOM_EXIT) else "Claude Code stopte zonder antwoord."
                          ) + (f"\n\n```\n{err}\n```" if err else "")

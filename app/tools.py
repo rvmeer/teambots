@@ -3,7 +3,7 @@ import json
 import mimetypes
 from dataclasses import dataclass
 
-from . import db
+from . import db, telemetry
 from .sandbox import Sandbox
 
 READ_LIMIT = 20_000
@@ -109,6 +109,15 @@ def git_identity(user: db.User) -> dict[str, str]:
 
 
 async def execute(ctx: TurnContext, name: str, args: dict) -> str | ToolImage:
+    """Runs a tool in a span; the outcome (not the arguments or output) goes to telemetry."""
+    async with telemetry.tool_span(name) as record:
+        result = await _execute(ctx, name, args)
+        if isinstance(result, str) and result.startswith(("fout:", "onbekende tool:")):
+            record["outcome"] = "error"
+        return result
+
+
+async def _execute(ctx: TurnContext, name: str, args: dict) -> str | ToolImage:
     pid = ctx.project.id
     try:
         if name == "run_command":

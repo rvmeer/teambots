@@ -75,6 +75,7 @@ fi
 out() { echo "$OUT" | jq -r ".$1.value"; }
 FQDN="$(out fqdn)"; ACR="$(out acrName)"; ACR_SERVER="$(out acrLoginServer)"
 KV="$(out keyVaultName)"; KV_URL="$(out keyVaultUrl)"; VM="$(out vmName)"; FOUNDRY_ID="$(out foundryResourceId)"
+APPINSIGHTS="$(out appInsightsConnectionString)"; [ "$APPINSIGHTS" != null ] || APPINSIGHTS=""
 echo "  $FQDN, $ACR, $KV, $VM"
 
 if [ "$APP_ONLY" = 1 ]; then
@@ -183,6 +184,8 @@ TB_KEYVAULT_URL=$KV_URL
 TB_FOUNDRY_ENDPOINT=https://tandi-openai.cognitiveservices.azure.com/
 TB_FOUNDRY_RESOURCE_ID=$FOUNDRY_ID
 TB_TIMEZONE=Europe/Amsterdam
+TB_VERSION=$TAG
+APPLICATIONINSIGHTS_CONNECTION_STRING=$APPINSIGHTS
 EOF
 printf 'ACR=%s\nTAG=%s\nSANDBOX_TAG=%s\nTB_DOMAIN=%s\n' "$ACR_SERVER" "$TAG" "$SANDBOX_TAG" "$FQDN" > "$STATE/compose.env"
 cat > "$STATE/remote.sh" <<EOF

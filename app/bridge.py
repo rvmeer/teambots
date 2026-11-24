@@ -22,7 +22,7 @@ from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 from sqlmodel import Session
 
-from . import config, db, llm, tools
+from . import config, db, llm, telemetry, tools
 
 PORT = int(os.environ.get("TB_BRIDGE_PORT", "8091"))
 TOKEN_HOURS = 6  # a turn never runs this long; the token is revoked when the turn ends anyway
@@ -68,8 +68,9 @@ def _context(session: Session, t: _Turn) -> tools.TurnContext:
     turn = session.get(db.Turn, t.turn_id)
     bot = session.get(db.Bot, turn.bot_id)
     chat = session.get(db.Chat, turn.chat_id)
-    return tools.TurnContext(turn, bot, chat, session.get(db.Project, bot.project_id),
-                             session.get(db.User, turn.requested_by), get_sandbox())
+    project = session.get(db.Project, bot.project_id)
+    telemetry.bind_turn(telemetry.turn_attributes(turn, bot, chat, project))
+    return tools.TurnContext(turn, bot, chat, project, session.get(db.User, turn.requested_by), get_sandbox())
 
 
 app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
@@ -77,7 +78,7 @@ app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
 
 @app.post("/anthropic/v1/messages")
 async def messages(request: Request):
-    _turn(request)
+    telemetry.trace.get_current_span().set_attribute("teambots.turn.id", _turn(request).turn_id)
     raw = await request.body()
     try:
         model = json.loads(raw).get("model", "")
