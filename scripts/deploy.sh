@@ -6,6 +6,11 @@
 #
 # Needs: az CLI signed in to the ICT tenant, Owner on the subscription, the right to create app
 # registrations, git. Settings below can be overridden with environment variables.
+#
+#   TB_APP_ONLY=1 TB_CLIENT_ID=<id> ./scripts/deploy.sh
+#
+# App only (the CI/CD pipeline): images and the app on the VM, nothing else. Needs only Contributor on the
+# resource group. Stops when infra/ differs from what was last deployed: that stays a full run by an Owner.
 set -euo pipefail
 
 SUBSCRIPTION="${TB_SUBSCRIPTION:-T&I Experimentation}"
@@ -27,7 +32,21 @@ retry() { local n=0; until "$@"; do n=$((n + 1)); [ "$n" -ge 12 ] && return 1; e
 log "Subscription en resource group"
 az account set --subscription "$SUBSCRIPTION"
 TENANT_ID="$(az account show --query tenantId -o tsv)"
-# Only create: on an existing group `az group create` can replace its tags, and the infra tag below lives there.
+APP_ONLY="${TB_APP_ONLY:-}"
+INFRA_TREE="$(git rev-parse HEAD:infra)"
+if [ "$APP_ONLY" = 1 ]; then
+  [ -n "${TB_CLIENT_ID:-}" ] || { echo "TB_APP_ONLY=1 heeft TB_CLIENT_ID nodig"; exit 1; }
+  log "Infrastructuur (alleen controle)"
+  if [ "$(az group show -n "$RG" --query "tags.\"teambots-infra-tree\"" -o tsv)" != "$INFRA_TREE" ] \
+     || [ "$(az deployment group show -g "$RG" -n teambots --query properties.provisioningState -o tsv)" \
+          != Succeeded ]; then
+    echo "  infra/ is gewijzigd sinds de laatste uitrol: draai scripts/deploy.sh lokaal (Owner) en daarna deze opnieuw"
+    exit 1
+  fi
+  echo "  infra ongewijzigd"
+  OUT="$(az deployment group show -g "$RG" -n teambots --query properties.outputs -o json)"
+else
+# Only create: on an existing group `az group create` can replace its tags, and the infra tags below live there.
 az group show -n "$RG" -o none 2>/dev/null || az group create -n "$RG" -l "$LOCATION" -o none
 
 KEY="$STATE/teambots_ed25519"
@@ -37,7 +56,7 @@ DEPLOYER="$(az ad signed-in-user show --query id -o tsv)"
 log "Infrastructuur (Bicep)"
 # Skipped when infra/ and its parameters are unchanged since the last successful run (a tag on the group):
 # the outputs then come from that run. TB_FORCE_INFRA=1 always deploys.
-INFRA="$(printf '%s\n' "$(git rev-parse HEAD:infra)" "$(cat "$KEY.pub")" "$DEPLOYER" "$LOCATION" | shasum | cut -c1-16)"
+INFRA="$(printf '%s\n' "$INFRA_TREE" "$(cat "$KEY.pub")" "$DEPLOYER" "$LOCATION" | shasum | cut -c1-16)"
 [ -z "$(git status --porcelain -- infra)" ] || INFRA="dirty-$(date +%s)"
 if [ "${TB_FORCE_INFRA:-}" != 1 ] \
    && [ "$(az group show -n "$RG" --query "tags.\"teambots-infra\"" -o tsv 2>/dev/null)" = "$INFRA" ] \
@@ -49,13 +68,18 @@ else
   OUT="$(az deployment group create -g "$RG" -n teambots -f infra/main.bicep -p infra/main.bicepparam \
     -p sshPublicKey="$(cat "$KEY.pub")" deployerObjectId="$DEPLOYER" location="$LOCATION" \
     --query properties.outputs -o json)"
-  az group update -n "$RG" --set "tags.teambots-infra=$INFRA" -o none
+  # teambots-infra-tree tells an app-only run (the pipeline) which infra/ is live
+  az group update -n "$RG" --set "tags.teambots-infra=$INFRA" "tags.teambots-infra-tree=$INFRA_TREE" -o none
+fi
 fi
 out() { echo "$OUT" | jq -r ".$1.value"; }
 FQDN="$(out fqdn)"; ACR="$(out acrName)"; ACR_SERVER="$(out acrLoginServer)"
 KV="$(out keyVaultName)"; KV_URL="$(out keyVaultUrl)"; VM="$(out vmName)"; FOUNDRY_ID="$(out foundryResourceId)"
 echo "  $FQDN, $ACR, $KV, $VM"
 
+if [ "$APP_ONLY" = 1 ]; then
+APP_ID="$TB_CLIENT_ID"
+else
 log "Entra app-registratie"
 # Never pick an app by display name alone: that could be someone else's registration. Use, in order,
 # TB_CLIENT_ID, the id saved by an earlier run, or one of your own apps with this name; otherwise create it.
@@ -123,6 +147,7 @@ elif ! kv_has teambots-entra-client-secret; then
 fi
 kv_has teambots-secret-key || retry kv_set teambots-secret-key "$(openssl rand -hex 32)"
 kv_has teambots-admins || retry kv_set teambots-admins "$FIRST_ADMINS"
+fi
 
 log "Images bouwen in $ACR"
 # Built from a clean export of the commit, never from the working tree: edits made while this runs (or not yet

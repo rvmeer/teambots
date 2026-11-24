@@ -66,6 +66,14 @@ az keyvault secret set --vault-name <kv-teambots-...> -n teambots-admins --value
 
 The app picks up the change within 5 minutes.
 
+### CI/CD
+
+Every push to `main` (so every merge) runs the pipeline in `azure-pipelines.yml`: the tests, and when they pass, `TB_APP_ONLY=1 scripts/deploy.sh`. That builds the images and rolls out the app; it skips Bicep, the app registration and Key Vault. A merge during a run waits for it.
+
+The pipeline signs in through the service connection `teambots-deploy`: Azure Resource Manager with workload identity federation on the managed identity `id-teambots-deploy` in `rg-teambots`. Each run gets a short-lived OIDC token, so there is no password or secret in DevOps that can leak or expire. The identity has Contributor on `rg-teambots` only, so it cannot hand out roles.
+
+A change in `infra/` stops the pipeline's deploy: run `./scripts/deploy.sh` locally as an Owner first. That run records the deployed `infra/` in the tag `teambots-infra-tree` on the resource group; the pipeline compares against it.
+
 Manage the VM with `az vm run-command invoke -g rg-teambots -n vm-teambots --command-id RunShellScript --scripts "..."`. SSH is closed in the NSG. For real SSH, temporarily add a rule for your own IP; the key is in `.deploy/`.
 
 ## Configuration (environment)
@@ -88,7 +96,6 @@ Manage the VM with `az vm run-command invoke -g rg-teambots -n vm-teambots --com
 Platform
 - App on Azure Container Apps; project computers stay on the VM.
 - Migration to AKS: project computers as pods, Pod Sandboxing.
-- An Azure DevOps pipeline for build and deploy (today: `scripts/deploy.sh`).
 
 Source control
 - Narrower Azure DevOps scopes (`vso.project`, `vso.code_write`, `vso.work_write`, `vso.build_execute`) instead of `user_impersonation`. Tried once and reverted: the app registration only has admin consent for `user_impersonation`.
