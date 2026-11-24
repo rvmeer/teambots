@@ -392,10 +392,10 @@ function trackBusy(t) {
 }
 
 // ---------------------------------------------------------------- unread mentions (red badges)
-// A person named with @handle gets a badge on that chat until they look at it, like a chat app.
+// A person named with @handle, or asked to approve a bot's action, gets a badge on that chat until they look at it.
 const seeing = (chatId) => S.view === 'chat' && S.chatId === chatId && document.visibilityState === 'visible';
 const chatById = (id) => S.project && S.project.chats.find((c) => c.id === id);
-const badge = (n) => (n > 0 ? `<span class="badge" title="${n} keer genoemd">${n > 99 ? '99+' : n}</span>` : '');
+const badge = (n) => (n > 0 ? `<span class="badge" title="${n} ${n === 1 ? 'melding' : 'meldingen'}: genoemd of goedkeuring gevraagd">${n > 99 ? '99+' : n}</span>` : '');
 
 function syncUnread() {
   const cur = S.project && S.projects.find((x) => x.id === S.project.id);

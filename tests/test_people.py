@@ -103,19 +103,38 @@ def _turns(c, chat):
 def test_answer_to_a_bots_question_goes_back_to_that_bot(login, agent_env):
     (ralf, koen), pid, chat = _project(login, ("ralf@ict.nl", "Ralf"), ("koen@ict.nl", "Koen"))
     make_bot(ralf, pid)
-    ralf_id = ralf.get("/api/me").json()["id"]
+    ralf_id, koen_id = ralf.get("/api/me").json()["id"], koen.get("/api/me").json()["id"]
     ralf.post(f"/api/chats/{chat}/messages", json={"content": "@dev vraag @koen welke branch we gebruiken"})
     wait_for(lambda: len(bot_texts(ralf, chat)) == 1)  # the mock echoes, so the bot's reply asks @koen
     koen.post(f"/api/chats/{chat}/messages", json={"content": "main"})
     wait_for(lambda: len(bot_texts(ralf, chat)) == 2)
     turns = _turns(ralf, chat)
-    assert len(turns) == 2 and turns[1]["requested_by"] == ralf_id  # still working for whoever gave the task
+    assert len(turns) == 2
+    assert turns[0]["requested_by"] == ralf_id and turns[0]["task_by"] is None
+    # Koen answered, so Koen acts now (approvals, DevOps token); the task is still Ralf's.
+    assert turns[1]["requested_by"] == koen_id and turns[1]["task_by"] == ralf_id
     system = mock_llm.SEEN["requests"][-1]["messages"][0]["content"]
-    assert "Koen (@koen) answered your question" in system
+    assert "You were addressed by Ralf (@ralf)" in system
+    assert "Koen (@koen) answered your question" in system and "task Ralf (@ralf) gave you" in system
+    assert "DevOps and git run on their account" in system
     koen.post(f"/api/chats/{chat}/messages", json={"content": "en nog iets"})  # the question is answered now
     import time
     time.sleep(0.5)
     assert len(_turns(ralf, chat)) == 2
+
+
+def test_naming_the_bot_closes_its_open_question(login, agent_env):
+    (ralf, koen), pid, chat = _project(login, ("ralf@ict.nl", "Ralf"), ("koen@ict.nl", "Koen"))
+    make_bot(ralf, pid)
+    ralf.post(f"/api/chats/{chat}/messages", json={"content": "@dev vraag @koen iets"})
+    wait_for(lambda: len(bot_texts(ralf, chat)) == 1)  # an open question from Ralf's task to Koen
+    koen.post(f"/api/chats/{chat}/messages", json={"content": "@dev zeg hallo"})  # Koen's own task
+    wait_for(lambda: len(bot_texts(ralf, chat)) == 2)
+    koen.post(f"/api/chats/{chat}/messages", json={"content": "dank je"})  # no @: the old question is closed
+    import time
+    time.sleep(0.5)
+    turns = _turns(ralf, chat)
+    assert len(turns) == 2 and all(t["task_by"] is None for t in turns)
 
 
 def test_only_the_asked_person_reopens_the_bot(login, agent_env):

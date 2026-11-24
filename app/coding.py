@@ -107,13 +107,16 @@ and write a short line of text when you move to the next part."""
 
 def _system(session: Session, ctx: tools.TurnContext, workspace: str) -> str:
     members = people.team(session, ctx.project.id)
-    handle = next((m.handle for u, m in members if u.id == ctx.requester.id), "")
-    who = (ctx.requester.name or ctx.requester.email) + (f" (@{handle})" if handle else "")
+    owner = ctx.task_owner or ctx.requester
+    handle = next((m.handle for u, m in members if u.id == owner.id), "")
+    who = (owner.name or owner.email) + (f" (@{handle})" if handle else "")
     parts = [CODING_RULES.format(name=ctx.bot.name, project=ctx.project.name, workspace=workspace, requester=who,
                                  handle=ctx.bot.handle),
              "## Team (people in this project)\n" + "\n".join(
                  f"- {u.name or u.email} (@{m.handle})" + (f": {m.description}" if m.description else "")
                  for u, m in members)]
+    if ctx.task_owner is not None:
+        parts.append(people.continuation_note(members, ctx.requester, ctx.task_owner))
     if ctx.bot.instructions.strip():
         parts.append("## Your instructions\n" + ctx.bot.instructions.strip())
     if ctx.project.agents_md.strip():

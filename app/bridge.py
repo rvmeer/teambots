@@ -7,7 +7,7 @@ valid for one turn:
 - POST /anthropic/v1/messages: a proxy to the AI Foundry with the app's managed identity, for Claude
   deployments only. The container never holds a Foundry key or an Entra token.
 - POST /mcp: an MCP server (JSON over HTTP) with `approve`, Claude Code's permission prompt, which shows the
-  usual approval card in the chat, and the bot's `scm_*` tools, which run with the requester's DevOps token
+  usual approval card in the chat, and the bot's `scm_*` tools, which run with the DevOps token of whoever acts in the turn
   inside the app, the same way as for the other bots.
 """
 import hashlib
@@ -69,7 +69,8 @@ def _context(session: Session, t: _Turn) -> tools.TurnContext:
     bot = session.get(db.Bot, turn.bot_id)
     chat = session.get(db.Chat, turn.chat_id)
     return tools.TurnContext(turn, bot, chat, session.get(db.Project, bot.project_id),
-                             session.get(db.User, turn.requested_by), get_sandbox())
+                             session.get(db.User, turn.requested_by), get_sandbox(),
+                             session.get(db.User, turn.task_by) if turn.task_by else None)
 
 
 app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)

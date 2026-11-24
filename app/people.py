@@ -53,3 +53,14 @@ def team(session: Session, project_id: int) -> list[tuple[db.User, db.Membership
         db.Membership.project_id == project_id, db.Membership.removed_at == None)  # noqa: E711
         .order_by(db.Membership.id)).all()
     return [(u, m) for m, u in rows]
+
+
+def continuation_note(members: list, actor: db.User, task_owner: db.User) -> str:
+    """For a turn that continues because someone answered the bot's question: whose task it still is, and that the
+    person who answered now approves and acts (DevOps and git run on their account)."""
+    def who(u: db.User) -> str:
+        h = next((m.handle for x, m in members if x.id == u.id), "")
+        return (u.name or u.email) + (f" (@{h})" if h else "")
+    return (f"This turn continues because {who(actor)} answered your question; the answer is the last message. "
+            f"You still work on the task {who(task_owner)} gave you. {actor.name or actor.email} approves your "
+            "actions in this turn, and DevOps and git run on their account.")
