@@ -72,6 +72,8 @@ Every push to `main` (so every merge) runs the pipeline in `azure-pipelines.yml`
 
 The pipeline signs in through the service connection `teambots-deploy`: Azure Resource Manager with workload identity federation on the managed identity `id-teambots-deploy` in `rg-teambots`. Each run gets a short-lived OIDC token, so there is no password or secret in DevOps that can leak or expire. The identity has Contributor on `rg-teambots` only, so it cannot hand out roles.
 
+A branch policy on `main` requires the same tests on every pull request (build validation, without the deploy): a PR can only be completed when they pass. That also blocks direct pushes to `main`, except for accounts with "Bypass policies when pushing" on the repo (today: ralf.van.meer@ict.nl). Bots push with the token of the person who asked them, so they have that person's rights.
+
 A change in `infra/` stops the pipeline's deploy: run `./scripts/deploy.sh` locally as an Owner first. That run records the deployed `infra/` in the tag `teambots-infra-tree` on the resource group; the pipeline compares against it.
 
 Manage the VM with `az vm run-command invoke -g rg-teambots -n vm-teambots --command-id RunShellScript --scripts "..."`. SSH is closed in the NSG. For real SSH, temporarily add a rule for your own IP; the key is in `.deploy/`.
