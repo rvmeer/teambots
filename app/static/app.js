@@ -718,7 +718,9 @@ function renderApproval(m) {
 function renderRelogin(m) {
   const mine = m.meta && m.meta.user_id === S.me.id;
   const next = `/?project=${S.project.id}&chat=${S.chatId}`;
-  return h(`<div class="askbox"><span class="t">${esc(m.content)}</span>${mine ? `<a class="btn sm primary" href="/auth/login?next=${encodeURIComponent(next)}">Opnieuw inloggen</a>` : ''}</div>`);
+  const login = (m.meta && m.meta.login) || '/auth/login';
+  const label = login === '/auth/login' ? 'Opnieuw inloggen' : `Koppel ${(m.meta && m.meta.label) || 'account'}`;
+  return h(`<div class="askbox"><span class="t">${esc(m.content)}</span>${mine ? `<a class="btn sm primary" href="${esc(login)}?next=${encodeURIComponent(next)}">${esc(label)}</a>` : ''}</div>`);
 }
 
 function renderMessage(m) {
@@ -1026,31 +1028,87 @@ function renderCoding(owner) {
 function renderScm(owner) {
   const p = S.project; const box = $('#scm');
   if (p.scm) {
-    box.innerHTML = `<div class="li"><div class="tx">${esc(p.scm.org)} / ${esc(p.scm.project)}<small>${esc(p.scm.label || p.scm.provider)}. Bots met "Repo's gebruiken" werken hier namens wie ze aanspreekt.</small></div>
+    const what = p.scm.provider === 'github' ? `github.com/${esc(p.scm.org)}: ${esc(p.scm.project.split(',').join(', '))}` : `${esc(p.scm.org)} / ${esc(p.scm.project)}`;
+    box.innerHTML = `<div class="li"><div class="tx">${what}<small>${esc(p.scm.label || p.scm.provider)}. Bots met "Repo's gebruiken" werken hier namens wie ze aanspreekt.</small></div>
       ${owner ? '<div class="li-act"><button class="btn sm danger" id="unlink">Ontkoppelen</button></div>' : ''}</div>`;
     if (owner) $('#unlink').onclick = guard(async () => { await api(`/api/projects/${p.id}/scm`, { method: 'DELETE' }); await loadProjects(); await refreshProject(); });
+    if (p.scm.provider === 'github') renderGithubAccount(box);
     return;
   }
   if (!owner) { box.innerHTML = '<div class="none">Niet gekoppeld. Alleen de eigenaar kan dit project koppelen.</div>'; return; }
-  box.innerHTML = `<form id="scmform"><label class="field"><span>Organisatie</span><input name="org" value="ictnv" required></label>
-    <label class="field"><span>Project</span><select name="project"><option value="">Laden ...</option></select></label>
-    <button class="btn primary">Koppelen</button></form>`;
-  const f = $('#scmform');
-  const load = async () => {
-    try {
-      const list = await api(`/api/scm/projects?org=${encodeURIComponent(f.org.value)}`, { allow401: true });
-      f.project.innerHTML = list.map((n) => `<option>${esc(n)}</option>`).join('') || '<option value="">Geen projecten gevonden</option>';
-    } catch (e) {
-      if (e.status === 401) f.project.innerHTML = '<option value="">Log opnieuw in voor DevOps</option>';
-      else f.project.innerHTML = `<option value="">${esc(e.message)}</option>`;
-    }
-  };
-  f.org.onchange = load; load();
-  f.onsubmit = guard(async (ev) => {
-    ev.preventDefault();
-    await api(`/api/projects/${p.id}/scm`, { method: 'PUT', body: { provider: 'azure-devops', org: f.org.value, project: f.project.value } });
-    await loadProjects(); await refreshProject(); toast('Gekoppeld');
-  });
+  box.innerHTML = '<div class="none">Laden ...</div>';
+  guard(async () => {
+    const providers = await api('/api/scm/providers');
+    const gh = providers.find((x) => x.name === 'github');
+    box.innerHTML = `<form id="scmform">
+      ${providers.length > 1 ? `<label class="field"><span>Waar staan de repo's?</span><select name="provider">${providers.map((x) => `<option value="${esc(x.name)}">${esc(x.label)}</option>`).join('')}</select></label>` : '<input type="hidden" name="provider" value="azure-devops">'}
+      <div id="scmfields"></div><button class="btn primary">Koppelen</button></form>`;
+    const f = $('#scmform'); const fields = $('#scmfields');
+    const devops = () => {
+      fields.innerHTML = `<label class="field"><span>Organisatie</span><input name="org" value="ictnv" required></label>
+        <label class="field"><span>Project</span><select name="project"><option value="">Laden ...</option></select></label>`;
+      const load = async () => {
+        try {
+          const list = await api(`/api/scm/projects?org=${encodeURIComponent(f.org.value)}`, { allow401: true });
+          f.project.innerHTML = list.map((n) => `<option>${esc(n)}</option>`).join('') || '<option value="">Geen projecten gevonden</option>';
+        } catch (e) {
+          if (e.status === 401) f.project.innerHTML = '<option value="">Log opnieuw in voor DevOps</option>';
+          else f.project.innerHTML = `<option value="">${esc(e.message)}</option>`;
+        }
+      };
+      f.org.onchange = load; load();
+    };
+    const github = () => {
+      const next = `/?project=${p.id}&view=settings`;
+      if (!gh.linked) {
+        fields.innerHTML = `<div class="none">Koppel eerst je GitHub-account. De bots werken op GitHub namens wie ze aanspreekt.</div>
+          <div class="rowbtns"><a class="btn" href="${esc(gh.login)}?next=${encodeURIComponent(next)}">Koppel GitHub</a></div>`;
+        return;
+      }
+      fields.innerHTML = `<label class="field"><span>GitHub-account of organisatie</span><input name="org" required placeholder="bijv. koen"></label>
+        <div class="field"><span>Repo's</span><div id="ghrepos"><small>Vul eerst het account in.</small></div>
+        <small>Alleen repo's waar de TeamBots GitHub App is geïnstalleerd.${gh.install_url ? ` <a href="${esc(gh.install_url)}" target="_blank" rel="noopener">App installeren of repo's toevoegen</a>` : ''}</small></div>`;
+      const list = $('#ghrepos');
+      f.org.onchange = guard(async () => {
+        list.innerHTML = '<small>Laden ...</small>';
+        try {
+          const repos = await api(`/api/scm/projects?provider=github&org=${encodeURIComponent(f.org.value.trim())}`, { allow401: true });
+          list.innerHTML = repos.map((n) => `<label class="check"><input type="checkbox" name="repo" value="${esc(n)}"><span>${esc(n)}</span></label>`).join('')
+            || '<small>Geen repo\'s gevonden. Is de GitHub App op dit account geïnstalleerd?</small>';
+        } catch (e) {
+          list.innerHTML = e.status === 401 ? `<small>Je GitHub-koppeling is verlopen. <a href="${esc(gh.login)}?next=${encodeURIComponent(next)}">Koppel GitHub opnieuw</a></small>` : `<small>${esc(e.message)}</small>`;
+        }
+      });
+    };
+    const show = () => (f.provider.value === 'github' ? github() : devops());
+    if (f.provider.tagName === 'SELECT') f.provider.onchange = show;
+    show();
+    f.onsubmit = guard(async (ev) => {
+      ev.preventDefault();
+      const provider = f.provider.value;
+      let project = f.project ? f.project.value : '';
+      if (provider === 'github') {
+        project = [...f.querySelectorAll('[name=repo]:checked')].map((x) => x.value).join(',');
+        if (!project) throw new Error("Kies minstens één repo");
+      }
+      await api(`/api/projects/${p.id}/scm`, { method: 'PUT', body: { provider, org: f.org.value.trim(), project } });
+      await loadProjects(); await refreshProject(); toast('Gekoppeld');
+    });
+  })();
+}
+
+// Each person links their own GitHub account; the bots act on GitHub as whoever addresses them.
+function renderGithubAccount(box) {
+  guard(async () => {
+    const gh = (await api('/api/scm/providers')).find((x) => x.name === 'github');
+    if (!gh) return;
+    const next = `/?project=${S.project.id}&view=settings`;
+    const row = h(`<div class="li"><div class="tx">Jouw GitHub-account<small>${gh.linked ? 'Gekoppeld: bots werken op GitHub namens jou als jij ze aanspreekt.' : 'Niet gekoppeld: bots kunnen op GitHub niets voor jou doen.'}</small></div>
+      <div class="li-act">${gh.linked ? '<button class="btn sm" data-off>Ontkoppel</button>' : `<a class="btn sm primary" href="${esc(gh.login)}?next=${encodeURIComponent(next)}">Koppel GitHub</a>`}</div></div>`);
+    const off = row.querySelector('[data-off]');
+    if (off) off.onclick = guard(async () => { await api('/api/scm/github/link', { method: 'DELETE' }); renderScm(S.project.owner_id === S.me.id); });
+    box.append(row);
+  })();
 }
 
 async function renderMembers(owner) {
@@ -1121,11 +1179,16 @@ async function start() {
   if (invite) {
     try { target = (await api(`/api/invites/${encodeURIComponent(invite)}/accept`, { method: 'POST' })).project_id; toast('Je bent lid van het project'); } catch (e) { toast(e.message, true); }
   }
-  if (invite || target) history.replaceState(null, '', '/');
+  if (invite || target || qs.get('github_error')) history.replaceState(null, '', '/');
   await loadProjects();
   if (!target) { try { target = Number(localStorage.getItem('tb_project')) || null; } catch (e) {} }
-  if (target && S.projects.some((p) => p.id === target)) await openProject(target, chat);
-  else render();
+  if (target && S.projects.some((p) => p.id === target)) {
+    await openProject(target, chat);
+    if (qs.get('view') === 'settings') { S.view = 'settings'; render(); }  // back from linking GitHub
+  } else render();
+  const ghError = qs.get('github_error');
+  if (ghError) toast(`GitHub koppelen mislukt (${ghError})`, true);
+  else if (qs.get('view') === 'settings') toast('GitHub gekoppeld');
 }
 
 start();

@@ -22,6 +22,10 @@ The design is in `docs/superpowers/specs/2026-11-20-teambots-azure-design.md`, t
   - clone, fetch and push, using the delegated token of the person who addressed the bot;
   - any write to DevOps always needs approval.
   - DevOps is one provider behind `ScmProvider` (`app/scm/base.py`): the REST API, git URL, auth header and the texts the bot sees. Tools, the git worker and approvals are shared, so another provider (GitHub, Bitbucket) is one subclass plus its sign-in.
+- **GitHub** (`app/scm/github.py`, `app/github_auth.py`): a project links to a GitHub account or organisation and the repos it chooses there. Each person links their own GitHub account once (project settings, or the card a bot shows), through the TeamBots GitHub App; bots then act on GitHub as whoever addresses them, with the same tools and approvals as DevOps, and only on the linked repos. Setup, once:
+  1. Register a GitHub App: callback URL `https://<fqdn>/auth/github/callback`, "Expire user authorization tokens" on, webhook off, repository permissions Contents and Pull requests read and write (Metadata read).
+  2. Install it on the account or organisation, for the repos the bots may use.
+  3. Put `teambots-github-client-id`, `teambots-github-app-slug` (the app's URL name) and `teambots-github-client-secret` in Key Vault. GitHub shows up in the project settings within five minutes; without these secrets it stays hidden.
 
 ## Running locally
 
@@ -102,7 +106,7 @@ Platform
 
 Source control
 - Narrower Azure DevOps scopes (`vso.project`, `vso.code_write`, `vso.work_write`, `vso.build_execute`) instead of `user_impersonation`. Tried once and reverted: the app registration only has admin consent for `user_impersonation`.
-- A GitHub provider (GitHub App with user tokens) and a Bitbucket provider (Atlassian) next to Azure DevOps; more than one DevOps project per TeamBots project.
+- A Bitbucket provider (Atlassian) next to Azure DevOps and GitHub; more than one DevOps project per TeamBots project.
 
 Bots and chats
 - One kind of bot: drop the chat/coding choice; a bot answers itself and hands real code or repo work to Claude Code in the same chat (proposal, awaiting a decision).

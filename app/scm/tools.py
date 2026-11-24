@@ -93,11 +93,12 @@ async def _relogin(ctx) -> str:
     from sqlmodel import Session
     from .. import agent, db
     who = ctx.requester.name or ctx.requester.email
-    label = get_provider(ctx.project.scm_provider).label
+    provider = get_provider(ctx.project.scm_provider)
+    label = provider.label
     with Session(db.get_engine()) as session:
         agent.add_message(session, ctx.project.id, chat_id=ctx.chat.id, author_bot_id=ctx.bot.id, turn_id=ctx.turn.id,
                           kind="relogin", content=f"{who}, log opnieuw in om {label} te gebruiken",
-                          meta={"user_id": ctx.requester.id})
+                          meta={"user_id": ctx.requester.id, "login": provider.login_path, "label": label})
     return f"De {label}-login van {who} is verlopen of ontbreekt; vraag {who} om opnieuw in te loggen."
 
 

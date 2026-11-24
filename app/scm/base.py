@@ -1,4 +1,4 @@
-"""A source-control provider: Azure DevOps now, GitHub or Bitbucket later. Calls always use the delegated token
+"""A source-control provider: Azure DevOps and GitHub now, Bitbucket later. Calls always use the delegated token
 of the person who acts in the turn.
 
 Everything that differs per provider lives here: the REST API, the git URL and auth header, and the texts the bot
@@ -34,6 +34,20 @@ class ScmProvider(ABC):
     def api_help(self) -> str:
         """How scm_api paths and bodies look for this provider, for the tool description."""
 
+    # Where a person signs in (again) so the app gets their token for this provider; ?next= is appended.
+    login_path = "/auth/login"
+    configured = True  # False hides the provider in the UI, e.g. GitHub without an app registration
+
+    def repos(self, project: str) -> list[str] | None:
+        """The repos a link allows, or None for every repo of the linked project."""
+        return None
+
+    async def check_link(self, user_id: int, org: str, project: str) -> str:
+        """Checks that the person can see what they link; returns the value to store in Project.scm_project."""
+        if project not in await self.list_projects(user_id, org):
+            raise ValueError(f"{self.label}-project '{project}' niet gevonden in {org}")
+        return project
+
     def prompt(self, org: str, project: str) -> str:
         return (f"## {self.label}\nThis project is linked to {self.label} organisation `{org}`, project `{project}` "
                 f"({self.web_url(org, project)}). You act there as the person who addressed you, with their rights. "
@@ -42,9 +56,24 @@ class ScmProvider(ABC):
                 f"person who addressed you. Writes to {self.label} wait for their approval.")
 
 
+def check_path(path: str) -> str:
+    """A REST path relative to the provider's API root; no scheme, host, leading slash or `..`."""
+    if not path or "://" in path or path.startswith("/") or "\\" in path:
+        raise ValueError(f"pad moet relatief zijn aan de organisatie: {path}")
+    if any(seg == ".." for seg in path.split("?", 1)[0].split("/")):
+        raise ValueError(f"pad mag geen .. bevatten: {path}")
+    return path
+
+
 def _registry() -> dict[str, type[ScmProvider]]:
     from .azure_devops import AzureDevOpsProvider
-    return {AzureDevOpsProvider.name: AzureDevOpsProvider}
+    from .github import GitHubProvider
+    return {AzureDevOpsProvider.name: AzureDevOpsProvider, GitHubProvider.name: GitHubProvider}
+
+
+def all_providers() -> list[ScmProvider]:
+    get_provider("azure-devops")  # fills the registry
+    return [cls() for cls in PROVIDERS.values()]
 
 
 PROVIDERS: dict[str, type[ScmProvider]] = {}  # filled on first use; tests may add a provider

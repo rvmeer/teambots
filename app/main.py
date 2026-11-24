@@ -9,7 +9,7 @@ from fastapi import FastAPI
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
-from . import agent, auth, config, db
+from . import agent, auth, config, db, github_auth
 from .api import admin, bots, chats, events, files, models, projects, scm
 
 STATIC = Path(__file__).parent / "static"
@@ -74,6 +74,7 @@ def create_app() -> FastAPI:
     db.init_db()
     agent.abandon_unfinished_turns()
     app.include_router(auth.router)
+    app.include_router(github_auth.router)
     for module in (projects, admin, events, models, bots, chats, files, scm):
         app.include_router(module.router)
 

@@ -122,6 +122,7 @@ def test_git_rejects_foreign_url_and_bad_names(sandboxd):
     base = {"project_id": 4, "op": "push", "repo": "teambots", "url": "https://dev.azure.com/ictnv/P/_git/t",
             "branch": "main", "auth_header_b64": ""}
     for bad in [{"url": "https://evil.example/x"}, {"url": "http://dev.azure.com/x"}, {"repo": "../x"},
+                {"url": "https://github.com.evil.example/x"}, {"url": "http://github.com/k/r.git"},
                 {"branch": "-f"}, {"op": "rm"}]:
         assert sandboxd.post("/git", json={**base, **bad}).status_code in (400, 422), bad
 
