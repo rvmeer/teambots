@@ -2,6 +2,7 @@
 import json
 import mimetypes
 from dataclasses import dataclass
+from typing import Optional
 
 from . import db
 from .sandbox import Sandbox
@@ -34,8 +35,9 @@ class TurnContext:
     bot: db.Bot
     chat: db.Chat
     project: db.Project
-    requester: db.User
+    requester: db.User  # who acts: approves, and DevOps and git run as them
     sandbox: Sandbox
+    task_owner: Optional[db.User] = None  # who gave the task, when that is someone else (the turn answers a question)
 
 
 def _fn(name: str, description: str, properties: dict, required: list[str]) -> dict:

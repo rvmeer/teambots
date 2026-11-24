@@ -114,7 +114,11 @@ class Turn(SQLModel, table=True):
     id: Optional[int] = Field(default=None, primary_key=True)
     bot_id: int = Field(foreign_key="bot.id", index=True)
     chat_id: int = Field(foreign_key="chat.id")
+    # Who acts in this turn: approves its actions, and DevOps and git run with their token. That is whoever wrote
+    # the trigger message, also when it answers a bot's question.
     requested_by: int = Field(foreign_key="user.id")
+    # When the turn continues after an answer: who gave the task the bot still works on (None: requested_by).
+    task_by: Optional[int] = Field(default=None, foreign_key="user.id")
     trigger_message_id: Optional[int] = None
     status: str = "queued"  # queued | running | done | stopped | error
     waiting_for: str = ""   # while queued: "slot" when the project's coding runs are all taken
@@ -130,7 +134,7 @@ class Question(SQLModel, table=True):
     chat_id: int = Field(foreign_key="chat.id", index=True)
     bot_id: int = Field(foreign_key="bot.id")
     user_id: int = Field(foreign_key="user.id")       # who was asked
-    requester_id: int = Field(foreign_key="user.id")  # whom the bot works for
+    requester_id: int = Field(foreign_key="user.id")  # who gave the task the bot works on
     message_id: int
     created_at: datetime = Field(default_factory=now)
     answered_at: Optional[datetime] = None
@@ -208,7 +212,7 @@ _ADDED_COLUMNS = {"membership": {"handle": "VARCHAR NOT NULL DEFAULT ''",
                   "bot": {"kind": "VARCHAR NOT NULL DEFAULT 'chat'", "engine": "VARCHAR NOT NULL DEFAULT ''"},
                   "project": {"memory_gb": "INTEGER NOT NULL DEFAULT 2", "max_parallel_coding": "INTEGER"},
                   "chat": {"deleted_at": "DATETIME", "created_by": "INTEGER", "archived_at": "DATETIME"},
-                  "turn": {"progress": "JSON", "waiting_for": "VARCHAR NOT NULL DEFAULT ''"}}
+                  "turn": {"progress": "JSON", "waiting_for": "VARCHAR NOT NULL DEFAULT ''", "task_by": "INTEGER"}}
 
 
 def init_db() -> None:
