@@ -141,7 +141,8 @@ class Question(SQLModel, table=True):
 
 
 class Mention(SQLModel, table=True):
-    """A person named with @handle in a chat message; unread until they open that chat."""
+    """A person named with @handle in a chat message, or asked to approve a bot's action; unread until they open
+    that chat."""
     id: Optional[int] = Field(default=None, primary_key=True)
     user_id: int = Field(foreign_key="user.id", index=True)
     chat_id: int = Field(foreign_key="chat.id", index=True)

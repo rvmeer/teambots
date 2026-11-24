@@ -75,6 +75,20 @@ def test_run_command_needs_approval_from_requester_only(login, agent_env):
     assert steps and "hallo" in steps[0]["meta"]["output"]
 
 
+def test_approval_card_gives_the_approver_a_badge(login, agent_env):
+    (a, b), pid, chat = setup_project(login, "a@ict.nl", "b@ict.nl")
+    make_bot(a, pid)
+    _post(a, chat, "@dev " + tool("run_command", command="echo hallo"))
+    card = _approval(a, chat)
+
+    def unread(c):
+        return {ch["id"]: ch["unread"] for ch in c.get(f"/api/projects/{pid}").json()["chats"]}[chat]
+    assert unread(a) == 1 and unread(b) == 0  # only who has to decide
+    a.post(f"/api/chats/{chat}/read")
+    assert unread(a) == 0
+    a.post(f"/api/approvals/{card['meta']['approval_id']}", json={"decision": "deny"})
+
+
 @needs_tmux
 def test_allow_always_scoped_to_bot_and_chat(login, agent_env):
     (a,), pid, chat = setup_project(login, "a@ict.nl")

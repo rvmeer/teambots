@@ -137,10 +137,15 @@ def _record_mentions(session: Session, project_id: int, message: db.Message) -> 
         return
     named = [u.id for u, m in people.team(session, project_id)
              if m.handle in handles and u.id != message.author_user_id]
-    for user_id in named:
+    _notify(session, project_id, message, named)
+
+
+def _notify(session: Session, project_id: int, message: db.Message, user_ids: list[int]) -> None:
+    """A red badge for these people on the chat of this message, until they open it."""
+    for user_id in user_ids:
         session.add(db.Mention(user_id=user_id, chat_id=message.chat_id, message_id=message.id))
     session.commit()
-    for user_id in named:
+    for user_id in user_ids:
         events.publish(project_id, {"type": "mention", "chat_id": message.chat_id, "user_id": user_id})
 
 
@@ -284,6 +289,7 @@ async def _ask_approval(session: Session, ctx: tools.TurnContext, name: str, arg
     approval.message_id = msg.id
     session.add(approval)
     session.commit()
+    _notify(session, ctx.project.id, msg, [ctx.requester.id])  # only they can approve, so they need to know
     await _wait_for_decision(approval.id, cancel)
     _decisions.pop(approval.id, None)
     session.refresh(approval)
