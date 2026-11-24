@@ -17,10 +17,11 @@ The design is in `docs/superpowers/specs/2026-11-20-teambots-azure-design.md`, t
 - **Images** in chats: `![description](/workspace/path.png)` shows a PNG, JPG, GIF or WebP from the project computer, for project members only. Pasting or dropping an image in the message box uploads it and inserts that reference. Bots can look at an image with the `view_image` tool.
 - **Shared project instructions** in `AGENTS.md`.
 - **Coding bots** run Claude Code in the project computer instead of TeamBots' own tool loop. Claude Code reaches the AI Foundry and TeamBots only through the app's bridge (`app/bridge.py`), with a token per turn: a proxy for Claude deployments with the app's identity, and an MCP server for approvals (the usual card in the chat) and the DevOps tools. TeamBots admins set the memory of each project computer (2, 4 or 8 GB).
-- **Azure DevOps** (per bot, "DevOps gebruiken"):
+- **Azure DevOps** (per bot, "Repo's gebruiken"; on by default for a new bot in a project with a repo link):
   - the REST API (repos, pull requests, work items, pipelines);
   - clone, fetch and push, using the delegated token of the person who addressed the bot;
   - any write to DevOps always needs approval.
+  - DevOps is one provider behind `ScmProvider` (`app/scm/base.py`): the REST API, git URL, auth header and the texts the bot sees. Tools, the git worker and approvals are shared, so another provider (GitHub, Bitbucket) is one subclass plus its sign-in.
 
 ## Running locally
 
@@ -101,7 +102,7 @@ Platform
 
 Source control
 - Narrower Azure DevOps scopes (`vso.project`, `vso.code_write`, `vso.work_write`, `vso.build_execute`) instead of `user_impersonation`. Tried once and reverted: the app registration only has admin consent for `user_impersonation`.
-- A Bitbucket provider (Atlassian) next to Azure DevOps; more than one DevOps project per TeamBots project.
+- A GitHub provider (GitHub App with user tokens) and a Bitbucket provider (Atlassian) next to Azure DevOps; more than one DevOps project per TeamBots project.
 
 Bots and chats
 - One kind of bot: drop the chat/coding choice; a bot answers itself and hands real code or repo work to Claude Code in the same chat (proposal, awaiting a decision).

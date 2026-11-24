@@ -473,7 +473,7 @@ function renderSide() {
       <span class="grow">${esc(S.me.name || S.me.email)}</span></button>`;
   const sc = $('#sideScroll');
   if (!S.projects.length) sc.append(h(`<div class="emptyhint">Nog geen projecten. Maak er een met +, of open een uitnodigingslink.</div>`));
-  const sub = (pr) => `${pr.role === 'owner' ? 'eigenaar' : 'lid'}${pr.scm ? ' · DevOps' : ''}`;
+  const sub = (pr) => `${pr.role === 'owner' ? 'eigenaar' : 'lid'}${pr.scm ? ` · ${esc(pr.scm.label || 'repo')}` : ''}`;
   const cur = p && S.projects.find((x) => x.id === p.id);
   if (S.projects.length) {
     // The current project as a card; it opens a list of the other projects.
@@ -718,7 +718,7 @@ function renderApproval(m) {
 function renderRelogin(m) {
   const mine = m.meta && m.meta.user_id === S.me.id;
   const next = `/?project=${S.project.id}&chat=${S.chatId}`;
-  return h(`<div class="askbox"><span class="t">${esc(m.content)}</span>${mine ? `<a class="btn sm primary" href="/auth/login?next=${encodeURIComponent(next)}">Opnieuw inloggen voor DevOps</a>` : ''}</div>`);
+  return h(`<div class="askbox"><span class="t">${esc(m.content)}</span>${mine ? `<a class="btn sm primary" href="/auth/login?next=${encodeURIComponent(next)}">Opnieuw inloggen</a>` : ''}</div>`);
 }
 
 function renderMessage(m) {
@@ -899,7 +899,9 @@ async function botDialog(bot) {
     return list;
   };
   const options = (k) => modelsFor(k).map((m) => `<option ${bot && bot.model === m ? 'selected' : ''}>${esc(m)}</option>`).join('');
-  const linked = !!S.project.scm;
+  const scm = S.project.scm;
+  const linked = !!scm;
+  const repoOn = linked && (bot ? bot.scm_enabled : true);  // on by default for a new bot in a linked project
   const d = dialog(bot ? `Bot ${bot.name}` : 'Nieuwe bot', `
     <label class="field"><span>Naam</span><input name="name" required value="${esc(bot ? bot.name : '')}"><small>Aanspreken met @${esc(bot ? bot.handle : 'naam')}</small></label>
     <label class="field"><span>Soort</span><select name="kind" ${bot ? 'disabled' : ''}>
@@ -910,18 +912,18 @@ async function botDialog(bot) {
       <small>Deployments in AI Foundry tandi-openai.</small></label>
     <label class="field"><span>Instructies</span><textarea name="instructions" rows="5">${esc(bot ? bot.instructions : '')}</textarea></label>
     <label class="check"><input type="checkbox" name="auto_approve" ${bot && bot.auto_approve ? 'checked' : ''}><span>Commando's automatisch goedkeuren
-      <small>Terminal-commando's en het schrijven van bestanden vragen dan geen goedkeuring. Dit geldt niet voor pushes en wijzigingen in DevOps: die vragen om goedkeuring van wie de bot aanspreekt.</small></span></label>
-    <label class="check"><input type="checkbox" name="scm_enabled" ${bot && bot.scm_enabled ? 'checked' : ''}><span>DevOps gebruiken
-      <small>${linked ? `De bot werkt in ${esc(S.project.scm.org)} / ${esc(S.project.scm.project)}, altijd namens wie hem aanspreekt.` : 'Het project is nog niet gekoppeld aan DevOps (Instellingen).'}</small></span></label>
+      <small>Terminal-commando's en het schrijven van bestanden vragen dan geen goedkeuring. Dit geldt niet voor pushes en andere wijzigingen in de repo's: die vragen om goedkeuring van wie de bot aanspreekt.</small></span></label>
+    <label class="check ${linked ? '' : 'off'}"><input type="checkbox" name="scm_enabled" ${repoOn ? 'checked' : ''} ${linked ? '' : 'disabled'}><span>Repo's gebruiken
+      <small>${linked ? `De bot werkt in ${esc(scm.org)} / ${esc(scm.project)} (${esc(scm.label || scm.provider)}), altijd namens wie hem aanspreekt.` : 'Dit project heeft geen repo-koppeling (Instellingen).'}</small></span></label>
     ${bot ? `<label class="check"><input type="checkbox" name="push_auto" ${bot.my_push_auto ? 'checked' : ''}><span>Mijn pushes naar feature-branches automatisch toestaan
-      <small>Alleen voor jou: pusht deze bot in jouw opdracht naar een feature-branch, dan vraagt hij niet om je goedkeuring. Pushes naar main en master en andere wijzigingen in DevOps vragen wel om goedkeuring.</small></span></label>` : ''}
+      <small>Alleen voor jou: pusht deze bot in jouw opdracht naar een feature-branch, dan vraagt hij niet om je goedkeuring. Pushes naar main en master en andere wijzigingen in de repo's vragen wel om goedkeuring.</small></span></label>` : ''}
     ${bot ? '<div class="rowbtns"><button type="button" class="btn sm danger" data-del>Bot verwijderen</button></div>' : ''}`, {
     ok: bot ? 'Opslaan' : 'Aanmaken',
     onOk: async (dl) => {
       const body = {
         name: dl.querySelector('[name=name]').value, model: dl.querySelector('[name=model]').value,
         instructions: dl.querySelector('[name=instructions]').value,
-        auto_approve: dl.querySelector('[name=auto_approve]').checked, scm_enabled: dl.querySelector('[name=scm_enabled]').checked,
+        auto_approve: dl.querySelector('[name=auto_approve]').checked, scm_enabled: linked ? dl.querySelector('[name=scm_enabled]').checked : undefined,  // unlinked: keep what it was
       };
       if (!bot) body.kind = dl.querySelector('[name=kind]').value;
       if (!body.model) throw new Error('Kies een model');
@@ -980,7 +982,7 @@ function renderSettings() {
         <small>Gedeelde instructies voor alle bots in dit project. Elk lid kan dit aanpassen.</small></label>
       <button class="btn primary">Opslaan</button></form>
     <h2>Coding-runs</h2><div id="coding"></div>
-    <h2>Azure DevOps</h2><div id="scm"></div>
+    <h2>Repo-koppeling</h2><div id="scm"></div>
     <h2>Leden</h2><div id="members"></div>
     ${owner ? '<h2>Uitnodigingslinks</h2><div id="invites"></div><div class="rowbtns"><button class="btn" id="newInvite">Nieuwe link</button></div>' : ''}
   </div>`;
@@ -1024,7 +1026,7 @@ function renderCoding(owner) {
 function renderScm(owner) {
   const p = S.project; const box = $('#scm');
   if (p.scm) {
-    box.innerHTML = `<div class="li"><div class="tx">${esc(p.scm.org)} / ${esc(p.scm.project)}<small>Bots met "DevOps gebruiken" werken hier namens wie ze aanspreekt.</small></div>
+    box.innerHTML = `<div class="li"><div class="tx">${esc(p.scm.org)} / ${esc(p.scm.project)}<small>${esc(p.scm.label || p.scm.provider)}. Bots met "Repo's gebruiken" werken hier namens wie ze aanspreekt.</small></div>
       ${owner ? '<div class="li-act"><button class="btn sm danger" id="unlink">Ontkoppelen</button></div>' : ''}</div>`;
     if (owner) $('#unlink').onclick = guard(async () => { await api(`/api/projects/${p.id}/scm`, { method: 'DELETE' }); await loadProjects(); await refreshProject(); });
     return;

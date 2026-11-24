@@ -33,10 +33,18 @@ def test_link_requires_owner(login, devops):
     assert _link(b, pid).status_code == 403
     assert _link(a, pid, "Bestaat niet").status_code == 400
     assert _link(a, pid).status_code == 200
-    assert b.get(f"/api/projects/{pid}").json()["scm"] == {"provider": "azure-devops", "org": "ictnv",
-                                                            "project": "Center of Innovation"}
+    assert b.get(f"/api/projects/{pid}").json()["scm"] == {"provider": "azure-devops", "label": "Azure DevOps",
+                                                            "org": "ictnv", "project": "Center of Innovation"}
     assert a.delete(f"/api/projects/{pid}/scm").status_code == 200
     assert a.get(f"/api/projects/{pid}").json()["scm"] is None
+
+
+def test_repos_on_by_default_for_a_new_bot_in_a_linked_project(login, devops):
+    (a,), pid, _ = setup_project(login, "a@ict.nl")
+    assert make_bot(a, pid, "Een")["scm_enabled"] is False  # no repo link yet
+    _link(a, pid)
+    assert make_bot(a, pid, "Twee")["scm_enabled"] is True
+    assert make_bot(a, pid, "Drie", scm_enabled=False)["scm_enabled"] is False
 
 
 def test_tools_absent_without_scm_enabled_or_link(login, devops):
@@ -329,3 +337,48 @@ def test_push_card_to_main_offers_no_always_allow(login, devops, agent_env):
     card = wait_for(lambda: next((m for m in messages(a, chat) if m["kind"] == "approval"
                                   and m["meta"]["args"]["branch"] == "f/y"), None))
     assert card["meta"]["always"] is True
+
+
+def test_a_second_provider_plugs_in_without_changing_the_tools(monkeypatch):
+    from types import SimpleNamespace
+    from app.scm import base, tools as scm_tools
+
+    class FakeHub(base.ScmProvider):
+        name, label = "fakehub", "FakeHub"
+
+        async def list_projects(self, user_id, org):
+            return ["p"]
+
+        async def api(self, user_id, org, method, path, body):
+            return 200, "{}"
+
+        async def git_auth_header(self, user_id):
+            return "Authorization: Bearer x"
+
+        def clone_url(self, org, project, repo):
+            return f"https://fakehub.example/{org}/{repo}.git"
+
+        def web_url(self, org, project):
+            return f"https://fakehub.example/{org}"
+
+        def api_help(self):
+            return "path is relative to https://fakehub.example/api/."
+
+    base.get_provider("azure-devops")  # fill the registry first
+    monkeypatch.setitem(base.PROVIDERS, "fakehub", FakeHub)
+    bot = SimpleNamespace(scm_enabled=True)
+    project = SimpleNamespace(scm_provider="fakehub", scm_org="acme", scm_project="p")
+    defs = {d["function"]["name"]: d["function"]["description"] for d in scm_tools.scm_definitions(bot, project)}
+    assert set(defs) == scm_tools.SCM_TOOLS
+    assert "FakeHub REST API" in defs["scm_api"] and "fakehub.example/api" in defs["scm_api"]
+    assert "in FakeHub" in defs["scm_push"] and "DevOps" not in " ".join(defs.values())
+    prompt = scm_tools.scm_prompt(bot, project)
+    assert prompt.startswith("## FakeHub") and "https://fakehub.example/acme" in prompt
+
+
+def test_unknown_provider_is_refused(login):
+    c = login("a@ict.nl")
+    assert c.get("/api/scm/projects", params={"provider": "nope"}).status_code == 400
+    with pytest.raises(ValueError):
+        from app.scm.base import get_provider
+        get_provider("nope")
