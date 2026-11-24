@@ -1008,7 +1008,7 @@ function renderCoding(owner) {
   const warn = (n) => n > c.advised
     ? `<small class="warnnote">Meer dan het advies: kans op vastlopen door geheugentekort. Vraag een admin om meer geheugen.</small>` : '';
   if (!owner) {
-    box.innerHTML = `<div class="li"><div class="tx">${c.limit} tegelijk${c.max_parallel ? '' : ' (advies)'}<small>${advice}. Alleen de eigenaar kan dit aanpassen.</small></div></div>${warn(c.limit)}`;
+    box.innerHTML = `<div class="li"><div class="tx">${c.limit} tegelijk${c.max_parallel ? '' : ' (advies)'}<small>${advice}. Alleen een eigenaar kan dit aanpassen.</small></div></div>${warn(c.limit)}`;
     return;
   }
   box.innerHTML = `<form id="cform"><label class="field"><span>Coding-runs tegelijk</span>
@@ -1036,7 +1036,7 @@ function renderScm(owner) {
     checkScm(box);
     return;
   }
-  if (!owner) { box.innerHTML = '<div class="none">Niet gekoppeld. Alleen de eigenaar kan dit project koppelen.</div>'; return; }
+  if (!owner) { box.innerHTML = '<div class="none">Niet gekoppeld. Alleen een eigenaar kan dit project koppelen.</div>'; return; }
   box.innerHTML = '<div class="none">Laden ...</div>';
   guard(async () => {
     const providers = await api('/api/scm/providers');
@@ -1145,7 +1145,7 @@ function renderGithubAccount(box) {
     const row = h(`<div class="li"><div class="tx">Jouw GitHub-account<small>${gh.linked ? `${as}: bots werken op GitHub namens dit account als jij ze aanspreekt, met de rechten die het daar heeft. Verkeerd account? Log op github.com eerst in met het goede en koppel opnieuw.` : 'Niet gekoppeld: bots kunnen op GitHub niets voor jou doen.'}</small></div>
       <div class="li-act">${gh.linked ? `<a class="btn sm" href="${linkUrl}">Opnieuw koppelen</a><button class="btn sm" data-off>Ontkoppel</button>` : `<a class="btn sm primary" href="${linkUrl}">Koppel GitHub</a>`}</div></div>`);
     const off = row.querySelector('[data-off]');
-    if (off) off.onclick = guard(async () => { await api('/api/scm/github/link', { method: 'DELETE' }); renderScm(S.project.owner_id === S.me.id); });
+    if (off) off.onclick = guard(async () => { await api('/api/scm/github/link', { method: 'DELETE' }); renderScm(S.project.role === 'owner'); });
     box.append(row);
   })();
 }
@@ -1160,18 +1160,39 @@ function checkScm(box) {
   }).catch(() => {});
 }
 
+// Owners: every owner manages the members, other owners included. Only an existing member can become owner and
+// one owner always stays, so the buttons of the last owner are off (the server checks the same).
+function ownerButtons(m, owners, url, after) {
+  const last = m.role === 'owner' && owners === 1;
+  const btn = h(`<button class="btn sm" ${last ? 'disabled title="Een project heeft altijd minstens één eigenaar"' : ''}>${m.role === 'owner' ? 'Maak lid' : 'Maak eigenaar'}</button>`);
+  btn.onclick = guard(async () => {
+    const make = m.role !== 'owner';
+    if (!confirm(make ? `${m.email} eigenaar maken? Alle eigenaars mogen het project beheren.` : `${m.email} terugzetten naar lid?`)) return;
+    await api(url, { method: 'PUT', body: { owner: make } });
+    await after();
+  });
+  return btn;
+}
+
 async function renderMembers(owner) {
   const p = S.project; const list = await api(`/api/projects/${p.id}/members`);
   const box = $('#members'); if (!box) return;
   box.replaceChildren();
+  const owners = list.filter((m) => m.role === 'owner').length;
   for (const m of list) {
-    const row = h(`<div class="li"><span class="av">${initials(m.name || m.email)}</span><div class="tx">${esc(m.name || m.email)}<small>${esc(m.email)} · ${m.role === 'owner' ? 'eigenaar' : 'lid'}</small></div><div class="li-act"></div></div>`);
-    if (owner && m.role !== 'owner') {
+    const row = h(`<div class="li"><span class="av">${initials(m.name || m.email)}</span><div class="tx">${esc(m.name || m.email)}${m.role === 'owner' ? ' <span class="tag">eigenaar</span>' : ''}<small>${esc(m.email)} · ${m.role === 'owner' ? 'eigenaar' : 'lid'}</small></div><div class="li-act"></div></div>`);
+    if (owner) {
       const act = row.querySelector('.li-act');
-      const tr = h(`<button class="btn sm">Maak eigenaar</button>`);
-      tr.onclick = guard(async () => { if (!confirm(`${m.email} eigenaar maken? Jij wordt dan lid.`)) return; await api(`/api/projects/${p.id}/transfer`, { method: 'POST', body: { user_id: m.user_id } }); await loadProjects(); await refreshProject(); });
-      const rm = h(`<button class="btn sm danger">Verwijderen</button>`);
-      rm.onclick = guard(async () => { if (!confirm(`${m.email} uit het project verwijderen?`)) return; await api(`/api/projects/${p.id}/members/${m.user_id}`, { method: 'DELETE' }); await renderMembers(owner); });
+      const self = m.user_id === S.me.id;
+      const tr = ownerButtons(m, owners, `/api/projects/${p.id}/members/${m.user_id}/owner`, async () => { await loadProjects(); await refreshProject(); });
+      const last = m.role === 'owner' && owners === 1;
+      const rm = h(`<button class="btn sm danger" ${last ? 'disabled title="Een project heeft altijd minstens één eigenaar"' : ''}>${self ? 'Verlaten' : 'Verwijderen'}</button>`);
+      rm.onclick = guard(async () => {
+        if (!confirm(self ? `Het project ${p.name} verlaten?` : `${m.email} uit het project verwijderen?`)) return;
+        await api(`/api/projects/${p.id}/members/${m.user_id}`, { method: 'DELETE' });
+        if (self) { S.project = null; S.chatId = null; await loadProjects(); render(); return; }
+        await renderMembers(owner);
+      });
       act.append(tr, rm);
     }
     box.append(row);
@@ -1199,20 +1220,37 @@ async function showAdmin() {
   const box = $('#adm');
   if (!rows.length) box.append(h(`<div class="none">Geen projecten.</div>`));
   for (const r of rows) {
-    const row = h(`<div class="li"><div class="tx">${esc(r.name)} ${r.archived ? '<span class="tag warn">gearchiveerd</span>' : ''}<small>${esc(r.owner_email)} · ${r.member_count} ${r.member_count === 1 ? 'lid' : 'leden'}</small></div>
+    const row = h(`<div class="li"><div class="tx">${esc(r.name)} ${r.archived ? '<span class="tag warn">gearchiveerd</span>' : ''}<small>${r.owners.length ? `eigenaar${r.owners.length === 1 ? '' : 's'}: ${r.owners.map(esc).join(', ')}` : 'geen eigenaar'} · ${r.member_count} ${r.member_count === 1 ? 'lid' : 'leden'}</small></div>
       <div class="li-act"><select class="mem" title="Geheugen van de projectcomputer">${[2, 4, 8].map((g) => `<option value="${g}" ${r.memory_gb === g ? 'selected' : ''}>${g} GB</option>`).join('')}</select>
-      <button class="btn sm ${r.archived ? '' : 'danger'}">${r.archived ? 'Terugzetten' : 'Archiveren'}</button></div></div>`);
+      <button class="btn sm" data-m>Leden</button>
+      <button class="btn sm ${r.archived ? '' : 'danger'}" data-a>${r.archived ? 'Terugzetten' : 'Archiveren'}</button></div></div>`);
+    row.querySelector('[data-m]').onclick = guard(() => adminMembers(r));
     row.querySelector('select.mem').onchange = guard(async (ev) => {
       await api(`/api/admin/projects/${r.id}`, { method: 'PATCH', body: { memory_gb: Number(ev.target.value) } });
       toast(`${r.name}: ${ev.target.value} GB geheugen`);
     });
-    row.querySelector('button').onclick = guard(async () => {
+    row.querySelector('[data-a]').onclick = guard(async () => {
       if (!r.archived && !confirm(`${r.name} archiveren? Niemand kan er dan nog bij.`)) return;
       await api(`/api/admin/projects/${r.id}/${r.archived ? 'restore' : 'archive'}`, { method: 'POST' });
       await loadProjects();
       if (S.project && S.project.id === r.id && !r.archived) { S.project = null; S.chatId = null; }
       await showAdmin();
     });
+    box.append(row);
+  }
+}
+
+// Members and owners of any project, also for an admin who is not a member; the same rules as in the project.
+async function adminMembers(r) {
+  const list = await api(`/api/admin/projects/${r.id}/members`);
+  const owners = list.filter((m) => m.role === 'owner').length;
+  const d = dialog(`Leden van ${r.name}`, `<div data-list>${list.length ? '' : '<div class="none">Geen leden.</div>'}</div>`);
+  const box = d.querySelector('[data-list]');
+  for (const m of list) {
+    const row = h(`<div class="li"><span class="av">${initials(m.name || m.email)}</span><div class="tx">${esc(m.name || m.email)}<small>${esc(m.email)} · ${m.role === 'owner' ? 'eigenaar' : 'lid'}</small></div><div class="li-act"></div></div>`);
+    row.querySelector('.li-act').append(ownerButtons(m, owners, `/api/admin/projects/${r.id}/members/${m.user_id}/owner`, async () => {
+      d.close(); await loadProjects(); await showAdmin(); await adminMembers(r);
+    }));
     box.append(row);
   }
 }

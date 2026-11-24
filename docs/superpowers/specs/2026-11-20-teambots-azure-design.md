@@ -112,7 +112,7 @@ Alle bots van een project delen een container. Elke bot heeft daarin een eigen, 
 - Iedere gebruiker kan een project aanmaken (naam, optioneel klant/omschrijving) en wordt eigenaar.
 - Je ziet alleen projecten waar je lid van bent.
 - Lid worden alleen via een uitnodigingslink (`/?invite=<code>`) die de eigenaar maakt. De eigenaar kan links intrekken en leden verwijderen. Een link is herbruikbaar tot hij wordt ingetrokken. *(Keuze van de ontwerper; vervaldatum is een latere uitbreiding.)*
-- Rollen binnen een project: eigenaar en lid. Eigenaarschap overdragen kan door de eigenaar.
+- Rollen binnen een project: eigenaar en lid. Een project kan meerdere eigenaars hebben, allemaal gelijk. Elke eigenaar kan een bestaand lid eigenaar maken, een eigenaar terugzetten naar lid of verwijderen, zolang er minstens één eigenaar overblijft. Een TeamBots-admin kan via het beheerscherm hetzelfde, ook zonder lid te zijn. Eigenaarschap staat in `Membership.role`; `Project.owner_id` is alleen nog "aangemaakt door".
 - **Archiveren** (admin): het project verdwijnt voor alle leden, de container wordt gestopt, chats, bestanden en volume blijven bewaard. **Terugzetten** (admin) maakt het weer zichtbaar; de container start bij het eerste gebruik.
 - Verwijderen van een project is in deze versie niet mogelijk (alleen archiveren).
 

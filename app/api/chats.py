@@ -25,9 +25,9 @@ class DecisionIn(BaseModel):
     decision: str
 
 
-def can_delete(c: db.Chat, p: db.Project, user: db.User) -> bool:
-    """Only whoever added the chat, or the project owner, may delete it."""
-    return user.id in (c.created_by, p.owner_id)
+def can_delete(session: Session, c: db.Chat, user: db.User) -> bool:
+    """Only whoever added the chat, or an owner of the project, may delete it."""
+    return c.created_by == user.id or access.is_owner(session, user, c.project_id)
 
 
 def unread_mentions(session: Session, user: db.User, chat_ids: list[int]) -> dict[int, int]:
@@ -51,9 +51,11 @@ def live_turns(session: Session, chat_ids: list[int]) -> dict[int, list[int]]:
     return out
 
 
-def chat_out(c: db.Chat, p: db.Project, user: db.User, unread: int = 0, live: list[int] | None = None) -> dict:
+def chat_out(session: Session, c: db.Chat, user: db.User, unread: int = 0, live: list[int] | None = None,
+             owner: bool | None = None) -> dict:
+    deletable = (c.created_by == user.id or owner) if owner is not None else can_delete(session, c, user)
     return {"id": c.id, "name": c.name, "created_by": c.created_by, "archived": c.archived_at is not None,
-            "can_delete": can_delete(c, p, user), "unread": unread, "live_turns": live or []}
+            "can_delete": deletable, "unread": unread, "live_turns": live or []}
 
 
 def chats_out(session: Session, p: db.Project, user: db.User) -> list[dict]:
@@ -61,7 +63,8 @@ def chats_out(session: Session, p: db.Project, user: db.User) -> list[dict]:
                                      db.Chat.deleted_at == None).order_by(db.Chat.id)).all()  # noqa: E711
     ids = [c.id for c in rows]
     unread, live = unread_mentions(session, user, ids), live_turns(session, ids)
-    return [chat_out(c, p, user, unread.get(c.id, 0), live.get(c.id)) for c in rows]
+    owner = access.is_owner(session, user, p.id)
+    return [chat_out(session, c, user, unread.get(c.id, 0), live.get(c.id), owner) for c in rows]
 
 
 @router.get("/projects/{project_id}/chats")
@@ -81,7 +84,7 @@ def create_chat(project_id: int, body: ChatIn, user: db.User = Depends(current_u
     session.commit()
     session.refresh(c)
     events.publish(p.id, {"type": "chats"})
-    return chat_out(c, p, user)
+    return chat_out(session, c, user)
 
 
 @router.patch("/chats/{chat_id}")
@@ -94,16 +97,16 @@ def rename_chat(chat_id: int, body: ChatIn, user: db.User = Depends(current_user
     session.add(c)
     session.commit()
     events.publish(p.id, {"type": "chats"})
-    return chat_out(c, p, user)
+    return chat_out(session, c, user)
 
 
 @router.delete("/chats/{chat_id}")
 async def delete_chat(chat_id: int, user: db.User = Depends(current_user), session: Session = Depends(db.get_session)):
     """Soft delete, like bots: the chat disappears for everyone; its messages stay in the database.
-    Only whoever added the chat, or the project owner, may delete it."""
+    Only whoever added the chat, or an owner of the project, may delete it."""
     c, p = access.member_chat(session, user, chat_id)
-    if not can_delete(c, p, user):
-        raise HTTPException(403, "Alleen wie de chat heeft toegevoegd of de eigenaar van het project mag deze chat verwijderen")
+    if not can_delete(session, c, user):
+        raise HTTPException(403, "Alleen wie de chat heeft toegevoegd of een eigenaar van het project mag deze chat verwijderen")
     c.deleted_at = db.now()
     session.add(c)
     session.commit()
@@ -153,7 +156,7 @@ async def archive_chat(chat_id: int, user: db.User = Depends(current_user), sess
         session.commit()
     await agent.stop_chat_turns(c.id)
     events.publish(p.id, {"type": "chats"})
-    return chat_out(c, p, user)
+    return chat_out(session, c, user)
 
 
 @router.delete("/chats/{chat_id}/archive")
@@ -164,7 +167,7 @@ def unarchive_chat(chat_id: int, user: db.User = Depends(current_user), session:
     session.add(c)
     session.commit()
     events.publish(p.id, {"type": "chats"})
-    return chat_out(c, p, user)
+    return chat_out(session, c, user)
 
 
 @router.get("/chats/{chat_id}/messages")
