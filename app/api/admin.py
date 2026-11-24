@@ -1,13 +1,17 @@
-"""Admin: archive and restore projects. Admins see names and counts, never project content."""
+"""Admin: archive and restore projects, and set who owns them. Admins see names, members and counts, never project
+content."""
+import logging
+
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
-from sqlmodel import Session, func, select
+from sqlmodel import Session, select
 
-from .. import db, events
+from .. import access, db, events
 from ..admins import is_admin
 from ..auth import current_user
 
 router = APIRouter(prefix="/api/admin")
+log = logging.getLogger(__name__)
 # Called with the project id after a project is archived (wired to stopping its container).
 on_archive: list = []
 
@@ -16,6 +20,13 @@ def admin_user(user: db.User = Depends(current_user)) -> db.User:
     if not is_admin(user.email):
         raise HTTPException(403, "Alleen voor admins")
     return user
+
+
+def _team(session: Session, project_id: int) -> list[tuple[db.User, db.Membership]]:
+    rows = session.exec(select(db.Membership, db.User).join(db.User, db.User.id == db.Membership.user_id).where(
+        db.Membership.project_id == project_id, db.Membership.removed_at == None)  # noqa: E711
+        .order_by(db.Membership.id)).all()
+    return [(u, m) for m, u in rows]
 
 
 def _project(session: Session, project_id: int) -> db.Project:
@@ -29,12 +40,37 @@ def _project(session: Session, project_id: int) -> db.Project:
 def list_all(_: db.User = Depends(admin_user), session: Session = Depends(db.get_session)):
     out = []
     for p in session.exec(select(db.Project).order_by(db.Project.name)).all():
-        owner = session.get(db.User, p.owner_id)
-        count = session.exec(select(func.count()).select_from(db.Membership).where(
-            db.Membership.project_id == p.id, db.Membership.removed_at == None)).one()  # noqa: E711
-        out.append({"id": p.id, "name": p.name, "owner_email": owner.email if owner else "",
-                    "member_count": count, "archived": p.archived_at is not None, "memory_gb": p.memory_gb})
+        team = _team(session, p.id)
+        out.append({"id": p.id, "name": p.name, "owners": [u.email for u, m in team if m.role == "owner"],
+                    "member_count": len(team), "archived": p.archived_at is not None, "memory_gb": p.memory_gb})
     return out
+
+
+class OwnerIn(BaseModel):
+    owner: bool
+
+
+def _member_out(u: db.User, m: db.Membership) -> dict:
+    return {"user_id": u.id, "email": u.email, "name": u.name, "role": "owner" if m.role == "owner" else "member"}
+
+
+@router.get("/projects/{project_id}/members")
+def list_members(project_id: int, _: db.User = Depends(admin_user), session: Session = Depends(db.get_session)):
+    """Names and roles only, also for projects the admin is not a member of."""
+    p = _project(session, project_id)
+    return [_member_out(u, m) for u, m in _team(session, p.id)]
+
+
+@router.put("/projects/{project_id}/members/{user_id}/owner")
+def set_owner(project_id: int, user_id: int, body: OwnerIn, admin: db.User = Depends(admin_user),
+              session: Session = Depends(db.get_session)):
+    """Same rules as for the owners themselves (access.set_owner): only members, one owner always stays."""
+    p = _project(session, project_id)
+    m = access.set_owner(session, p, user_id, body.owner)
+    u = session.get(db.User, user_id)
+    log.info("admin %s made %s %s in project %s (%s)", admin.email, u.email, m.role, p.id, p.name)
+    events.publish(p.id, {"type": "members"})
+    return _member_out(u, m)
 
 
 MEMORY_CHOICES = (2, 4, 8)  # GB; the VM has 16 GB for all projects together

@@ -59,19 +59,88 @@ def test_owner_can_remove_member_member_cannot(login):
     b.post(f"/api/invites/{_invite(a, pid)['code']}/accept")
     ids = {m["email"]: m["user_id"] for m in a.get(f"/api/projects/{pid}/members").json()}
     assert b.delete(f"/api/projects/{pid}/members/{ids['a@ict.nl']}").status_code == 403
-    assert a.delete(f"/api/projects/{pid}/members/{ids['a@ict.nl']}").status_code == 400
+    assert a.delete(f"/api/projects/{pid}/members/{ids['a@ict.nl']}").status_code == 409  # the last owner stays
     assert a.delete(f"/api/projects/{pid}/members/{ids['b@ict.nl']}").status_code == 200
     assert b.get(f"/api/projects/{pid}").status_code == 404
 
 
-def test_transfer_ownership(login):
+def _two_members(login):
     a, b = login("a@ict.nl"), login("b@ict.nl")
     pid = _new_project(a)
     b.post(f"/api/invites/{_invite(a, pid)['code']}/accept")
-    bid = b.get("/api/me").json()["id"]
-    assert a.post(f"/api/projects/{pid}/transfer", json={"user_id": bid}).status_code == 200
+    ids = {m["email"]: m["user_id"] for m in a.get(f"/api/projects/{pid}/members").json()}
+    return a, b, pid, ids
+
+
+def _owner(c, pid, uid, owner, admin=False):
+    return c.put(f"/api/{'admin/' if admin else ''}projects/{pid}/members/{uid}/owner", json={"owner": owner})
+
+
+def test_two_owners_both_manage(login):
+    a, b, pid, ids = _two_members(login)
+    r = _owner(a, pid, ids["b@ict.nl"], True)
+    assert r.status_code == 200 and r.json()["role"] == "owner"
+    assert a.get(f"/api/projects/{pid}").json()["role"] == "owner"  # a stays owner too
     assert b.get(f"/api/projects/{pid}").json()["role"] == "owner"
+    assert [p["role"] for p in b.get("/api/projects").json()] == ["owner"]
+    assert b.post(f"/api/projects/{pid}/invites").status_code == 200
+    assert b.patch(f"/api/projects/{pid}", json={"max_parallel_coding": 2}).status_code == 200
+    roles = {m["email"]: m["role"] for m in b.get(f"/api/projects/{pid}/members").json()}
+    assert roles == {"a@ict.nl": "owner", "b@ict.nl": "owner"}
+
+
+def test_owner_demotes_and_removes_another_owner(login):
+    a, b, pid, ids = _two_members(login)
+    _owner(a, pid, ids["b@ict.nl"], True)
+    assert _owner(b, pid, ids["a@ict.nl"], False).status_code == 200
     assert a.get(f"/api/projects/{pid}").json()["role"] == "member"
+    _owner(b, pid, ids["a@ict.nl"], True)
+    assert b.delete(f"/api/projects/{pid}/members/{ids['a@ict.nl']}").status_code == 200
+    assert a.get(f"/api/projects/{pid}").status_code == 404
+
+
+def test_last_owner_cannot_be_demoted_removed_or_leave(login):
+    a, b, pid, ids = _two_members(login)
+    assert _owner(a, pid, ids["a@ict.nl"], False).status_code == 409
+    assert a.delete(f"/api/projects/{pid}/members/{ids['a@ict.nl']}").status_code == 409
+    _owner(a, pid, ids["b@ict.nl"], True)
+    assert a.delete(f"/api/projects/{pid}/members/{ids['a@ict.nl']}").status_code == 200  # leaves; b stays owner
+    assert b.delete(f"/api/projects/{pid}/members/{ids['b@ict.nl']}").status_code == 409
+
+
+def test_only_members_become_owner(login):
+    a, b, pid, ids = _two_members(login)
+    c = login("c@ict.nl")
+    cid = c.get("/api/me").json()["id"]
+    assert _owner(a, pid, cid, True).status_code == 400
+    a.delete(f"/api/projects/{pid}/members/{ids['b@ict.nl']}")
+    assert _owner(a, pid, ids["b@ict.nl"], True).status_code == 400  # removed members neither
+    assert a.post(f"/api/projects/{pid}/transfer", json={"user_id": ids["b@ict.nl"]}).status_code in (404, 405)
+
+
+def test_member_manages_nothing(login):
+    a, b, pid, ids = _two_members(login)
+    assert _owner(b, pid, ids["b@ict.nl"], True).status_code == 403
+    assert _owner(b, pid, ids["a@ict.nl"], False).status_code == 403
+    assert b.delete(f"/api/projects/{pid}/members/{ids['a@ict.nl']}").status_code == 403
+    assert b.post(f"/api/projects/{pid}/invites").status_code == 403
+    assert b.patch(f"/api/projects/{pid}", json={"max_parallel_coding": 2}).status_code == 403
+
+
+def test_admin_sets_owners_without_being_member(login):
+    a, b, pid, ids = _two_members(login)
+    adm = login("admin@ict.nl")
+    assert a.get(f"/api/admin/projects/{pid}/members").status_code == 403
+    assert _owner(a, pid, ids["b@ict.nl"], True, admin=True).status_code == 403
+    members = adm.get(f"/api/admin/projects/{pid}/members").json()
+    assert [(m["email"], m["role"]) for m in members] == [("a@ict.nl", "owner"), ("b@ict.nl", "member")]
+    assert _owner(adm, pid, ids["b@ict.nl"], True, admin=True).status_code == 200
+    assert _owner(adm, pid, ids["a@ict.nl"], False, admin=True).status_code == 200
+    assert _owner(adm, pid, ids["b@ict.nl"], False, admin=True).status_code == 409  # the same rules
+    admin_id = adm.get("/api/me").json()["id"]
+    assert _owner(adm, pid, admin_id, True, admin=True).status_code == 400  # an admin does not add members
+    assert adm.get("/api/admin/projects").json()[0]["owners"] == ["b@ict.nl"]
+    assert adm.get(f"/api/projects/{pid}").status_code == 404  # still no access to the content
 
 
 def test_admin_list_has_no_content_fields(login):
@@ -79,7 +148,7 @@ def test_admin_list_has_no_content_fields(login):
     pid = _new_project(a)
     assert a.get("/api/admin/projects").status_code == 403
     rows = adm.get("/api/admin/projects").json()
-    assert rows == [{"id": pid, "name": "P1", "owner_email": "a@ict.nl", "member_count": 1, "archived": False, "memory_gb": 2}]
+    assert rows == [{"id": pid, "name": "P1", "owners": ["a@ict.nl"], "member_count": 1, "archived": False, "memory_gb": 2}]
 
 
 def test_archived_project_404_for_members_and_events_and_invites(login, monkeypatch):

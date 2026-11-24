@@ -25,8 +25,8 @@ class ProjectPatch(BaseModel):
     max_parallel_coding: int | None = None  # owner only; null follows the advice
 
 
-class TransferIn(BaseModel):
-    user_id: int
+class OwnerIn(BaseModel):
+    owner: bool
 
 
 def _scm(p: db.Project) -> dict | None:
@@ -41,15 +41,17 @@ def _scm(p: db.Project) -> dict | None:
 
 def project_out(session: Session, p: db.Project, user: db.User) -> dict:
     return {"id": p.id, "name": p.name, "description": p.description, "agents_md": p.agents_md,
-            "owner_id": p.owner_id, "role": "owner" if p.owner_id == user.id else "member", "scm": _scm(p),
+            "role": "owner" if access.is_owner(session, user, p.id) else "member", "scm": _scm(p),
             "coding": coding.coding_out(p), "chats": chats_out(session, p, user)}
 
 
 @router.get("/projects")
 def list_projects(user: db.User = Depends(current_user), session: Session = Depends(db.get_session)):
-    rows = session.exec(select(db.Project).join(db.Membership, db.Membership.project_id == db.Project.id).where(
+    found = session.exec(select(db.Project, db.Membership.role).join(
+        db.Membership, db.Membership.project_id == db.Project.id).where(
         db.Membership.user_id == user.id, db.Membership.removed_at == None,  # noqa: E711
         db.Project.archived_at == None).order_by(db.Project.name)).all()  # noqa: E711
+    rows, roles = [p for p, _ in found], {p.id: role for p, role in found}
     chats = session.exec(select(db.Chat.id, db.Chat.project_id).where(
         db.Chat.project_id.in_([p.id for p in rows]), db.Chat.deleted_at == None)).all()  # noqa: E711
     per_chat = unread_mentions(session, user, [cid for cid, _ in chats])
@@ -57,7 +59,7 @@ def list_projects(user: db.User = Depends(current_user), session: Session = Depe
     for cid, pid in chats:
         unread[pid] = unread.get(pid, 0) + per_chat.get(cid, 0)
     return [{"id": p.id, "name": p.name, "description": p.description,
-             "role": "owner" if p.owner_id == user.id else "member", "scm": _scm(p),
+             "role": "owner" if roles[p.id] == "owner" else "member", "scm": _scm(p),
              "unread": unread.get(p.id, 0)} for p in rows]
 
 
@@ -86,8 +88,8 @@ def patch_project(project_id: int, body: ProjectPatch, user: db.User = Depends(c
                   session: Session = Depends(db.get_session)):
     p = access.member_project(session, user, project_id)
     if "max_parallel_coding" in body.model_fields_set:
-        if p.owner_id != user.id:
-            raise HTTPException(403, "Alleen de eigenaar van het project mag het aantal coding-runs aanpassen")
+        if not access.is_owner(session, user, p.id):
+            raise HTTPException(403, "Alleen een eigenaar van het project mag het aantal coding-runs aanpassen")
         value = body.max_parallel_coding
         if value is not None and value not in coding.MAX_PARALLEL_CHOICES:
             raise HTTPException(400, f"Kies {coding.MAX_PARALLEL_CHOICES.start} t/m "
@@ -107,24 +109,24 @@ class MemberPatch(BaseModel):
     description: str
 
 
-def member_out(p: db.Project, u: db.User, m: db.Membership) -> dict:
-    return {"user_id": u.id, "email": u.email, "name": u.name, "role": "owner" if u.id == p.owner_id else "member",
+def member_out(u: db.User, m: db.Membership) -> dict:
+    return {"user_id": u.id, "email": u.email, "name": u.name, "role": "owner" if m.role == "owner" else "member",
             "handle": m.handle, "description": m.description}
 
 
 @router.get("/projects/{project_id}/members")
 def list_members(project_id: int, user: db.User = Depends(current_user), session: Session = Depends(db.get_session)):
     p = access.member_project(session, user, project_id)
-    return [member_out(p, u, m) for u, m in people.team(session, p.id)]
+    return [member_out(u, m) for u, m in people.team(session, p.id)]
 
 
 @router.patch("/projects/{project_id}/members/{user_id}")
 def patch_member(project_id: int, user_id: int, body: MemberPatch, user: db.User = Depends(current_user),
                  session: Session = Depends(db.get_session)):
-    """Everyone edits their own role; the owner edits everyone's."""
+    """Everyone edits their own role; the owners edit everyone's."""
     p = access.member_project(session, user, project_id)
-    if user_id != user.id and user.id != p.owner_id:
-        raise HTTPException(403, "Alleen de eigenaar of de persoon zelf kan deze rol aanpassen")
+    if user_id != user.id and not access.is_owner(session, user, p.id):
+        raise HTTPException(403, "Alleen een eigenaar of de persoon zelf kan deze rol aanpassen")
     if len(body.description) > people.DESCRIPTION_LIMIT:
         raise HTTPException(400, f"Maximaal {people.DESCRIPTION_LIMIT} tekens")
     found = next(((u, m) for u, m in people.team(session, p.id) if u.id == user_id), None)
@@ -135,39 +137,27 @@ def patch_member(project_id: int, user_id: int, body: MemberPatch, user: db.User
     session.add(m)
     session.commit()
     events.publish(p.id, {"type": "members"})
-    return member_out(p, u, m)
+    return member_out(u, m)
 
 
 @router.delete("/projects/{project_id}/members/{user_id}")
 def remove_member(project_id: int, user_id: int, user: db.User = Depends(current_user),
                   session: Session = Depends(db.get_session)):
+    """An owner removes any member, other owners and themselves included, as long as one owner stays."""
     p = access.owner_project(session, user, project_id)
-    if user_id == p.owner_id:
-        raise HTTPException(400, "De eigenaar kan niet verwijderd worden; draag eerst het eigenaarschap over")
-    m = session.exec(select(db.Membership).where(db.Membership.project_id == p.id, db.Membership.user_id == user_id,
-                                                 db.Membership.removed_at == None)).first()  # noqa: E711
-    if m is None:
-        raise HTTPException(404, "Lid niet gevonden")
-    m.removed_at = db.now()
-    session.add(m)
-    session.commit()
+    access.remove_member(session, p, user_id)
+    events.publish(p.id, {"type": "members"})
     return {"ok": True}
 
 
-@router.post("/projects/{project_id}/transfer")
-def transfer(project_id: int, body: TransferIn, user: db.User = Depends(current_user),
-             session: Session = Depends(db.get_session)):
+@router.put("/projects/{project_id}/members/{user_id}/owner")
+def set_owner(project_id: int, user_id: int, body: OwnerIn, user: db.User = Depends(current_user),
+              session: Session = Depends(db.get_session)):
+    """Make a member owner, or an owner member again. All owners are equal; one owner always stays."""
     p = access.owner_project(session, user, project_id)
-    new_owner = session.get(db.User, body.user_id)
-    if new_owner is None or access.membership(session, new_owner, p.id) is None:
-        raise HTTPException(400, "De nieuwe eigenaar moet lid zijn van het project")
-    for m in session.exec(select(db.Membership).where(db.Membership.project_id == p.id)).all():
-        m.role = "owner" if m.user_id == new_owner.id else "member"
-        session.add(m)
-    p.owner_id = new_owner.id
-    session.add(p)
-    session.commit()
-    return {"ok": True}
+    m = access.set_owner(session, p, user_id, body.owner)
+    events.publish(p.id, {"type": "members"})
+    return member_out(session.get(db.User, user_id), m)
 
 
 def _invite_out(inv: db.Invite) -> dict:

@@ -19,11 +19,52 @@ def member_project(session: Session, user: db.User, project_id: int) -> db.Proje
     return project
 
 
+def is_owner(session: Session, user: db.User, project_id: int) -> bool:
+    """Ownership lives in Membership.role; a project can have several owners, all equal."""
+    m = membership(session, user, project_id)
+    return m is not None and m.role == "owner"
+
+
 def owner_project(session: Session, user: db.User, project_id: int) -> db.Project:
     project = member_project(session, user, project_id)
-    if project.owner_id != user.id:
-        raise HTTPException(403, "Alleen de eigenaar van het project mag dit")
+    if not is_owner(session, user, project_id):
+        raise HTTPException(403, "Alleen een eigenaar van het project mag dit")
     return project
+
+
+def _active_members(session: Session, project_id: int) -> list[db.Membership]:
+    return session.exec(select(db.Membership).where(db.Membership.project_id == project_id,
+                                                    db.Membership.removed_at == None)).all()  # noqa: E711
+
+
+def _guard_last_owner(session: Session, m: db.Membership) -> None:
+    """At least one owner always stays: the last owner cannot become a member or leave the project."""
+    if m.role == "owner" and not any(o.id != m.id and o.role == "owner" for o in _active_members(session, m.project_id)):
+        raise HTTPException(409, "Een project heeft altijd minstens één eigenaar; maak eerst een ander lid eigenaar")
+
+
+def set_owner(session: Session, project: db.Project, user_id: int, make_owner: bool) -> db.Membership:
+    """Make a member owner or back member. The one place for these rules; the project owners and the admin screen
+    both come here. Only someone who already is a member can become owner."""
+    m = next((m for m in _active_members(session, project.id) if m.user_id == user_id), None)
+    if m is None:
+        raise HTTPException(400, "Alleen leden kunnen eigenaar worden")
+    if not make_owner:
+        _guard_last_owner(session, m)
+    m.role = "owner" if make_owner else "member"
+    session.add(m)
+    session.commit()
+    return m
+
+
+def remove_member(session: Session, project: db.Project, user_id: int) -> None:
+    m = next((m for m in _active_members(session, project.id) if m.user_id == user_id), None)
+    if m is None:
+        raise HTTPException(404, "Lid niet gevonden")
+    _guard_last_owner(session, m)
+    m.removed_at = db.now()
+    session.add(m)
+    session.commit()
 
 
 def member_chat(session: Session, user: db.User, chat_id: int) -> tuple[db.Chat, db.Project]:

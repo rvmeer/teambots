@@ -43,6 +43,7 @@ class Project(SQLModel, table=True):
     id: Optional[int] = Field(default=None, primary_key=True)
     name: str
     description: str = ""
+    # Who created the project; informative only. Owners are the memberships with role "owner" (access.is_owner).
     owner_id: int = Field(foreign_key="user.id")
     agents_md: str = ""
     archived_at: Optional[datetime] = None
@@ -228,6 +229,13 @@ def init_db() -> None:
             for name, ddl in columns.items():
                 if name not in have:
                     con.execute(text(f"ALTER TABLE {table} ADD COLUMN {name} {ddl}"))
+        # Ownership moved from Project.owner_id to Membership.role: a project without an owner membership gets its
+        # creator back as owner. Afterwards the rules (access.set_owner) keep at least one owner.
+        con.execute(text(
+            "UPDATE membership SET role = 'owner' WHERE removed_at IS NULL AND EXISTS ("
+            " SELECT 1 FROM project p WHERE p.id = membership.project_id AND p.owner_id = membership.user_id)"
+            " AND NOT EXISTS (SELECT 1 FROM membership o WHERE o.project_id = membership.project_id"
+            " AND o.role = 'owner' AND o.removed_at IS NULL)"))
 
 
 def get_session():
