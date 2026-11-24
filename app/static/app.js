@@ -19,7 +19,12 @@ async function api(path, opts = {}) {
   const init = { method: opts.method || 'GET', headers: {}, credentials: 'same-origin' };
   if (opts.body instanceof FormData) init.body = opts.body;
   else if (opts.body !== undefined) { init.body = JSON.stringify(opts.body); init.headers['Content-Type'] = 'application/json'; }
-  const r = await fetch(path, init);
+  let r;
+  try { r = await fetch(path, init); } catch (e) {
+    if (navigator.onLine !== false) { appDown(); throw new Unavailable(); }
+    throw new Error('Geen internetverbinding');
+  }
+  if (isDownResponse(r)) { appDown(); throw new Unavailable(); }
   if (r.status === 401 && !opts.allow401) { S.me = null; render(); throw new Error('Niet ingelogd'); }
   let data = null;
   try { data = await r.json(); } catch (e) { data = null; }
@@ -30,13 +35,67 @@ async function api(path, opts = {}) {
   return data;
 }
 
+// ---------------------------------------------------------------- unavailable during a deployment
+// While the app restarts (a deployment), Caddy answers with 503 and X-TeamBots-Down, or the request fails outright.
+// Then a modal covers TeamBots instead of error toasts; once /healthz answers again the page reloads in the same
+// chat, so the browser also gets the new version. Unsent messages stay: drafts are kept in localStorage.
+class Unavailable extends Error { constructor() { super('TeamBots is even niet bereikbaar'); } }
+let downSince = null;
+
+function isDownResponse(r) {
+  if (r.headers.get('X-TeamBots-Down')) return true;
+  // Without the header: the proxy's own 502/504 (no JSON); the app's 502s carry a JSON detail.
+  return (r.status === 502 || r.status === 504) && !(r.headers.get('Content-Type') || '').includes('json');
+}
+
+function appDown() {
+  if (downSince) return;
+  downSince = Date.now();
+  if (S.es) { S.es.close(); S.es = null; }
+  for (const t of document.querySelectorAll('#toasts .toast.bad')) t.remove();
+  const d = h(`<dialog class="dlg down" aria-live="polite"><div class="pad"><div class="downhead"><span class="spin"></span>
+    <h2>TeamBots wordt bijgewerkt</h2></div>
+    <p>Er wordt een nieuwe versie uitgerold. Zodra TeamBots weer bereikbaar is, laadt deze pagina vanzelf opnieuw.</p>
+    <p class="muted">Berichten die je nog niet verstuurd hebt, blijven bewaard. Bots die bezig waren, worden gestopt.</p></div></dialog>`);
+  d.addEventListener('cancel', (ev) => ev.preventDefault()); // Esc does not close it
+  document.body.append(d);
+  d.showModal();
+  setTimeout(waitUntilUp, 2000);
+}
+
+async function waitUntilUp() {
+  try {
+    const r = await fetch('/healthz', { cache: 'no-store' });
+    if (r.ok && !r.headers.get('X-TeamBots-Down')) { reloadHere(); return; }
+  } catch (e) { /* still down */ }
+  setTimeout(waitUntilUp, 2000);
+}
+
+function reloadHere() {
+  const qs = new URLSearchParams();
+  if (S.project) qs.set('project', S.project.id);
+  if (S.project && S.view === 'chat' && S.chatId) qs.set('chat', S.chatId);
+  location.replace('/' + (qs.toString() ? `?${qs}` : ''));
+}
+
+// The event stream breaks first when the app stops; check whether the app is gone or this was a blip.
+async function checkUp() {
+  if (downSince) return;
+  try {
+    const r = await fetch('/healthz', { cache: 'no-store' });
+    if (r.ok || !isDownResponse(r)) return;
+  } catch (e) { if (navigator.onLine === false) return; }
+  appDown();
+}
+
 function toast(text, bad = false) {
+  if (bad && downSince) return; // the modal already says what is going on
   const el = h(`<div class="toast ${bad ? 'bad' : ''}">${esc(text)}</div>`);
   $('#toasts').append(el);
   setTimeout(() => el.remove(), bad ? 6000 : 3000);
 }
 
-const guard = (fn) => async (...args) => { try { await fn(...args); } catch (e) { if (e.message !== 'Niet ingelogd') toast(e.message, true); } };
+const guard = (fn) => async (...args) => { try { await fn(...args); } catch (e) { if (e.message !== 'Niet ingelogd' && !(e instanceof Unavailable)) toast(e.message, true); } };
 
 function dialog(title, bodyHtml, { ok = 'Opslaan', onOk, danger = false } = {}) {
   const d = h(`<dialog class="dlg"><form method="dialog" class="pad"><h2>${esc(title)}</h2>${bodyHtml}
@@ -251,6 +310,7 @@ function connectEvents(projectId) {
   };
   // EventSource reconnects by itself, but events sent while it was away are lost: fetch the state again.
   es.onopen = () => { if (opened) guard(resync)(); opened = true; };
+  es.onerror = () => { if (S.es === es) checkUp(); };
 }
 
 async function resync() {

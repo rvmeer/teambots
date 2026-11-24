@@ -201,6 +201,9 @@ docker compose pull -q
 docker pull -q $ACR_SERVER/teambots-sandbox:$SANDBOX_TAG
 sh /opt/teambots/sandbox-net.sh
 systemctl enable teambots-net.service >/dev/null 2>&1 || true
+# Caddy keeps running across deploys: load a changed Caddyfile now, before the app restarts, so the browser
+# already gets the "TeamBots wordt bijgewerkt" answers during this deploy (fails harmlessly on a first deploy).
+docker compose exec -T caddy caddy reload --config /etc/caddy/Caddyfile --adapter caddyfile 2>/dev/null || true
 docker compose up -d --remove-orphans
 sleep 20
 docker compose ps --format '{{.Service}} {{.State}} {{.Health}}'
