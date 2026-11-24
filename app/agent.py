@@ -166,16 +166,24 @@ def on_human_message(session: Session, project: db.Project, message: db.Message)
     the bot that most recently asked this person something here. Must run on the event loop."""
     bots = session.exec(select(db.Bot).where(db.Bot.project_id == project.id)).all()
     named = parse_mentions(message.content, bots)
+    open_qs = session.exec(select(db.Question).where(
+        db.Question.chat_id == message.chat_id, db.Question.user_id == message.author_user_id,
+        db.Question.answered_at == None)  # noqa: E711
+        .order_by(db.Question.id)).all()
     if named:
+        # Naming a bot starts a new task for this person, so their open questions from that bot are done: a later
+        # message without @ must not bring back the old task (and whoever gave it).
+        for q in open_qs:
+            if q.bot_id in {b.id for b in named}:
+                q.answered_at = db.now()
+                session.add(q)
+        session.commit()
         return [_start_turn(session, project, bot, message) for bot in named]
     handles = {h.lower() for h in _MENTION.findall(message.content or "")}
     if any(m.handle in handles for _, m in people.team(session, project.id)):
         return []  # addressed to a person, so not an answer; the bot's question stays open
     since = db.now() - timedelta(hours=QUESTION_HOURS)
-    open_qs = session.exec(select(db.Question).where(
-        db.Question.chat_id == message.chat_id, db.Question.user_id == message.author_user_id,
-        db.Question.answered_at == None, db.Question.created_at >= since)  # noqa: E711
-        .order_by(db.Question.id)).all()
+    open_qs = [q for q in open_qs if q.created_at >= since]
     turns = []
     for q in open_qs:
         q.answered_at = db.now()  # one answer closes every open question here

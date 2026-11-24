@@ -123,6 +123,20 @@ def test_answer_to_a_bots_question_goes_back_to_that_bot(login, agent_env):
     assert len(_turns(ralf, chat)) == 2
 
 
+def test_naming_the_bot_closes_its_open_question(login, agent_env):
+    (ralf, koen), pid, chat = _project(login, ("ralf@ict.nl", "Ralf"), ("koen@ict.nl", "Koen"))
+    make_bot(ralf, pid)
+    ralf.post(f"/api/chats/{chat}/messages", json={"content": "@dev vraag @koen iets"})
+    wait_for(lambda: len(bot_texts(ralf, chat)) == 1)  # an open question from Ralf's task to Koen
+    koen.post(f"/api/chats/{chat}/messages", json={"content": "@dev zeg hallo"})  # Koen's own task
+    wait_for(lambda: len(bot_texts(ralf, chat)) == 2)
+    koen.post(f"/api/chats/{chat}/messages", json={"content": "dank je"})  # no @: the old question is closed
+    import time
+    time.sleep(0.5)
+    turns = _turns(ralf, chat)
+    assert len(turns) == 2 and all(t["task_by"] is None for t in turns)
+
+
 def test_only_the_asked_person_reopens_the_bot(login, agent_env):
     (ralf, koen, lisa), pid, chat = _project(login, ("ralf@ict.nl", "Ralf"), ("koen@ict.nl", "Koen"),
                                              ("lisa@ict.nl", "Lisa"))
