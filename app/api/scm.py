@@ -1,4 +1,4 @@
-"""Linking a project to a source-control project (Azure DevOps now)."""
+"""Linking a project to a source-control project of one of the providers in app/scm/base.py."""
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 from sqlmodel import Session
@@ -18,13 +18,17 @@ class LinkIn(BaseModel):
 
 async def _projects(provider: str, user: db.User, org: str) -> list[str]:
     try:
-        return await get_provider(provider).list_projects(user.id, org)
+        p = get_provider(provider)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    try:
+        return await p.list_projects(user.id, org)
     except auth.ReloginRequired:
         raise HTTPException(401, "relogin")
     except ValueError as e:
         raise HTTPException(400, str(e))
     except Exception as e:
-        raise HTTPException(502, f"Kon de DevOps-projecten niet ophalen: {e}")
+        raise HTTPException(502, f"Kon de {p.label}-projecten niet ophalen: {e}")
 
 
 @router.get("/scm/projects")
@@ -38,7 +42,8 @@ async def link(project_id: int, body: LinkIn, user: db.User = Depends(current_us
                session: Session = Depends(db.get_session)):
     p = access.owner_project(session, user, project_id)
     if body.project not in await _projects(body.provider, user, body.org):
-        raise HTTPException(400, f"DevOps-project '{body.project}' niet gevonden in {body.org}")
+        raise HTTPException(400, f"{get_provider(body.provider).label}-project '{body.project}' niet gevonden in "
+                                 f"{body.org}")
     p.scm_provider, p.scm_org, p.scm_project = body.provider, body.org, body.project
     session.add(p)
     session.commit()

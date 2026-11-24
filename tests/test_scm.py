@@ -329,3 +329,48 @@ def test_push_card_to_main_offers_no_always_allow(login, devops, agent_env):
     card = wait_for(lambda: next((m for m in messages(a, chat) if m["kind"] == "approval"
                                   and m["meta"]["args"]["branch"] == "f/y"), None))
     assert card["meta"]["always"] is True
+
+
+def test_a_second_provider_plugs_in_without_changing_the_tools(monkeypatch):
+    from types import SimpleNamespace
+    from app.scm import base, tools as scm_tools
+
+    class FakeHub(base.ScmProvider):
+        name, label = "fakehub", "FakeHub"
+
+        async def list_projects(self, user_id, org):
+            return ["p"]
+
+        async def api(self, user_id, org, method, path, body):
+            return 200, "{}"
+
+        async def git_auth_header(self, user_id):
+            return "Authorization: Bearer x"
+
+        def clone_url(self, org, project, repo):
+            return f"https://fakehub.example/{org}/{repo}.git"
+
+        def web_url(self, org, project):
+            return f"https://fakehub.example/{org}"
+
+        def api_help(self):
+            return "path is relative to https://fakehub.example/api/."
+
+    base.get_provider("azure-devops")  # fill the registry first
+    monkeypatch.setitem(base.PROVIDERS, "fakehub", FakeHub)
+    bot = SimpleNamespace(scm_enabled=True)
+    project = SimpleNamespace(scm_provider="fakehub", scm_org="acme", scm_project="p")
+    defs = {d["function"]["name"]: d["function"]["description"] for d in scm_tools.scm_definitions(bot, project)}
+    assert set(defs) == scm_tools.SCM_TOOLS
+    assert "FakeHub REST API" in defs["scm_api"] and "fakehub.example/api" in defs["scm_api"]
+    assert "in FakeHub" in defs["scm_push"] and "DevOps" not in " ".join(defs.values())
+    prompt = scm_tools.scm_prompt(bot, project)
+    assert prompt.startswith("## FakeHub") and "https://fakehub.example/acme" in prompt
+
+
+def test_unknown_provider_is_refused(login):
+    c = login("a@ict.nl")
+    assert c.get("/api/scm/projects", params={"provider": "nope"}).status_code == 400
+    with pytest.raises(ValueError):
+        from app.scm.base import get_provider
+        get_provider("nope")

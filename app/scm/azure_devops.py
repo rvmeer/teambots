@@ -10,7 +10,7 @@ from urllib.parse import quote
 import httpx
 
 from .. import auth
-from .base import RESPONSE_LIMIT
+from .base import RESPONSE_LIMIT, ScmProvider
 
 API_VERSION = "7.1"
 _ORG = re.compile(r"^[A-Za-z0-9][A-Za-z0-9-]{0,49}$")
@@ -36,8 +36,9 @@ def check_path(path: str) -> str:
     return path
 
 
-class AzureDevOpsProvider:
+class AzureDevOpsProvider(ScmProvider):
     name = "azure-devops"
+    label = "Azure DevOps"
 
     async def _token(self, user_id: int) -> str:
         return await asyncio.to_thread(auth.get_devops_token, user_id)
@@ -64,7 +65,7 @@ class AzureDevOpsProvider:
     async def list_projects(self, user_id: int, org: str) -> list[str]:
         status, text = await self.api(user_id, org, "GET", "_apis/projects?$top=500", None)
         if status != 200:
-            raise RuntimeError(f"DevOps gaf HTTP {status}")
+            raise RuntimeError(f"{self.label} gaf HTTP {status}")
         return [p["name"] for p in json.loads(text).get("value", [])]
 
     async def git_auth_header(self, user_id: int) -> str:
@@ -72,3 +73,11 @@ class AzureDevOpsProvider:
 
     def clone_url(self, org: str, project: str, repo: str) -> str:
         return f"{_base()}{check_org(org)}/{quote(project)}/_git/{quote(repo)}"
+
+    def web_url(self, org: str, project: str) -> str:
+        return f"https://dev.azure.com/{org}/{quote(project)}"
+
+    def api_help(self) -> str:
+        return ("path is relative to the organisation, e.g. '<project>/_apis/git/repositories' or "
+                f"'<project>/_apis/wit/wiql'. api-version {API_VERSION} is added. For work item create/update send "
+                "body as a JSON Patch list.")
