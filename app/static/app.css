@@ -242,3 +242,8 @@ dialog.dlg h2 { font-size:18px; margin:0 0 14px; letter-spacing:-.01em; }
 @media (prefers-reduced-motion: reduce) { .busy { animation: none; } }
 #menuBtn { position: relative; }
 #menuBtn.dot::after { content: ''; position: absolute; top: 3px; right: 3px; width: 8px; height: 8px; border-radius: 50%; background: var(--bad); }
+dialog.dlg.down { width:min(440px, calc(100vw - 28px)); }
+dialog.dlg.down::backdrop { background:rgba(0,0,0,.7); backdrop-filter:blur(2px); }
+dialog.dlg.down .downhead { display:flex; align-items:center; gap:10px; margin-bottom:10px; }
+dialog.dlg.down h2 { margin:0; }
+dialog.dlg.down p { margin:0 0 8px; line-height:1.45; }
