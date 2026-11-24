@@ -28,9 +28,10 @@ NOT_LOGGED_IN = "Je bent nog niet ingelogd bij Claude. Gebruik Log in bij Claude
 RUN_SCRIPT = '''root="$PWD"; base="$root/$1"
 [ -e "$base.stop" ] && exit 0
 export CLAUDE_CONFIG_DIR="$root/.config/claude"
+export MCP_TOOL_TIMEOUT="${MCP_TOOL_TIMEOUT:-3600000}"
 cd "$root/${2:-.}" || { echo "workdir not found: $2" > "$base.err"; echo 127 > "$base.exit"; exit 0; }
 "$5" -p --output-format stream-json --verbose --model "$3" --permission-mode bypassPermissions \\
-  --append-system-prompt "$(cat "$base.system")" ${4:+--resume "$4"} \\
+  --append-system-prompt "$(cat "$base.system")" ${4:+--resume "$4"} ${6:+--mcp-config "$root/$6"} \\
   < "$base.prompt" > "$base.jsonl" 2> "$base.err" &
 echo $! > "$base.pid"
 wait $!
@@ -344,8 +345,13 @@ async def _start(bot: Bot, conv_id: int, requester_id: int, prompt: str, after_m
     try:
         await sandbox.put_bytes(key, base + ".prompt", prompt.encode())
         await sandbox.put_bytes(key, base + ".system", (bot.instructions or "").encode())
+        mcp = ""
+        if config.CODING_MCP_URL:
+            from . import coding_mcp
+            mcp = base + ".mcp.json"
+            await sandbox.put_bytes(key, mcp, coding_mcp.config_json(run.id).encode())
         await sandbox.sb_spawn(key, ["sh", "-c", RUN_SCRIPT, "sh", base, workdir, model, resume,
-                                     config.CODING_CLAUDE_BIN])
+                                     config.CODING_CLAUDE_BIN, mcp])
     except Exception as e:  # the sandbox is down or the files could not be stored
         _end(run.id, "failed")
         fail(e)

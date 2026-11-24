@@ -512,7 +512,7 @@ async def _execute(ctx: Ctx, name: str, args: dict, mcp_map: dict) -> str:
             if ctx.depth >= 1:
                 return "error: a bot that was handed a task cannot hand it on again"
             handle = args["handle"].lstrip("@")
-            if bot.is_home:
+            if bot.is_home or bot.runner:
                 from . import home as home_mod
                 user = s.get(User, ctx.requester_id)
                 resolved = home_mod.resolve_bot(s, user, handle, args.get("project"))
@@ -1043,6 +1043,9 @@ async def resolve_approval(approval_id: int, user_id: int, allow: bool, always: 
                 s.add(ApprovalRule(bot_id=a.bot_id, user_id=user_id, tool_name=rule_key(a.tool_name)))
             s.commit()
             bot, conv = s.get(Bot, a.bot_id), s.get(Conversation, a.conversation_id)
+        if bot and bot.runner:  # a coding bot's MCP call waits for this answer and runs the tool itself
+            publish(a.conversation_id, "approval", id=a.id)
+            return
         # The turn carries on from here, so it can be steered and interrupted like any other.
         run = _runs.get(key)
         mine = run is None

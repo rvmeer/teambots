@@ -36,6 +36,10 @@ def main():
         {"type": "tool_result", "tool_use_id": "toolu_1", "content": "ok"}]}})
     pause()
     text = f"echo:{prompt}|resume:{resume}|system:{system}"
+    mcp = opt("--mcp-config")
+    if mcp:
+        with open(mcp) as f:
+            text += "|mcp:" + json.load(f)["mcpServers"]["teambots"]["url"]
     emit({"type": "assistant", "message": {"content": [{"type": "text", "text": text}]}})
     pause(30)
     emit({"type": "result", "subtype": "success", "is_error": False, "result": text, "total_cost_usd": 0.01,

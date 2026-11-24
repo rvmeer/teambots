@@ -79,6 +79,11 @@ AUTH_RATE_LIMIT = int(os.environ.get("TB_AUTH_RATE_LIMIT", "10"))
 CODING_BOTS = os.environ.get("TB_CODING_BOTS", "0") == "1"
 CODING_CLAUDE_BIN = os.environ.get("TB_CODING_CLAUDE_BIN", "claude")
 CODING_POLL_S = float(os.environ.get("TB_CODING_POLL_S", "1.0"))
+# Base URL of this app as the sandbox reaches it (e.g. http://app:18080). Set, coding bots get the
+# TeamBots tools (knowledge, memory, secrets, routines, ask_bot, chats, screen, git_push) over MCP.
+CODING_MCP_URL = os.environ.get("TB_CODING_MCP_URL", "").rstrip("/")
+# How long a coding bot's MCP tool call waits for an approval card before it counts as denied.
+CODING_APPROVAL_TIMEOUT_S = float(os.environ.get("TB_CODING_APPROVAL_TIMEOUT_S", "1800"))
 
 _fernet = Fernet(base64.urlsafe_b64encode(hashlib.sha256(SECRET_KEY.encode()).digest()))
 

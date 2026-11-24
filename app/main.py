@@ -13,6 +13,7 @@ from uvicorn.middleware.proxy_headers import ProxyHeadersMiddleware
 
 from . import config, routines
 from .api import router
+from .coding_mcp import router as coding_mcp_router
 from .costs_api import router as costs_router
 from .home_api import home_router, openai_router, tokens_router
 from .db import init_db
@@ -70,6 +71,7 @@ async def cache_headers(request: Request, call_next):
 
 app.include_router(router)
 app.include_router(costs_router)
+app.include_router(coding_mcp_router)
 app.include_router(tokens_router)
 app.include_router(home_router)
 app.include_router(openai_router)

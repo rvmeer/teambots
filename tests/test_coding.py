@@ -589,7 +589,7 @@ def test_delete_coding_bot_kills_running_claude(client, logged_in_bot):
     wait_for(lambda: not _pid_alive(run.pid))
     with session() as s:
         assert s.get(Bot, bid) is None
-        assert s.get(CodingRun, run.id).status == "stopped"
+        assert s.get(CodingRun, run.id) is None  # its runs go with it, so a new bot that gets this id starts clean
     wait_for(lambda: (conv, bid) not in agent._runs)
 
 
@@ -639,3 +639,176 @@ def test_pid_of_unrelated_process_counts_as_dead_and_is_not_killed(tmp_path):
         p.kill()
     assert _sh(coding.DEAD_CHECK, base, p.pid, "sleep") == 0
     assert _sh(coding.DEAD_CHECK, base, 0, "sleep") == 0
+
+
+# ---------------------------------------------------------------- TeamBots tools over MCP
+
+@pytest.fixture
+def mcp_url():
+    from app import config
+    old = config.CODING_MCP_URL
+    config.CODING_MCP_URL = "http://app.test:18080"
+    try:
+        yield config.CODING_MCP_URL
+    finally:
+        config.CODING_MCP_URL = old
+
+
+def _open_run(bid, conv, status="running"):
+    from app.db import Bot, CodingRun, session
+    with session() as s:
+        bot = s.get(Bot, bid)
+        run = CodingRun(bot_id=bid, conversation_id=conv, requester_id=bot.owner_id, after_message_id=0,
+                        status=status)
+        s.add(run)
+        s.commit()
+        s.refresh(run)
+        return run.id
+
+
+def _rpc(client, run_id, method, params=None, rid=1, token=None):
+    from app import coding_mcp
+    tok = token if token is not None else coding_mcp.token(run_id)
+    return client.post(coding_mcp.PATH, headers={"Authorization": f"Bearer {tok}"},
+                       json={"jsonrpc": "2.0", "id": rid, "method": method, "params": params or {}})
+
+
+def _call(client, run_id, name, args):
+    r = _rpc(client, run_id, "tools/call", {"name": name, "arguments": args})
+    assert r.status_code == 200, r.text
+    return r.json()["result"]
+
+
+def test_run_gets_teambots_mcp_config(client, fake_claude, mcp_url):
+    from app import coding_mcp, config
+    bid, conv, h = _make_bot(client, _uniq("cm"))
+    _say(client, h, conv, "hoi")
+    text = wait_for(lambda: next((t for t in _assistant_texts(conv) if t.startswith("echo:hoi")), None))
+    assert text == f"echo:hoi|resume:|system:|mcp:{mcp_url}/api/coding/mcp"
+    run = wait_for(lambda: _finished_run(bid))
+    with open(os.path.join(config.DATA_DIR, "workspaces", f"home-u{run.requester_id}", run.base + ".mcp.json")) as f:
+        server = json.load(f)["mcpServers"]["teambots"]
+    assert server["type"] == "http"
+    assert server["headers"]["Authorization"] == f"Bearer {coding_mcp.token(run.id)}"
+
+
+def test_no_mcp_config_without_url(client, logged_in_bot):
+    bid, conv, h = logged_in_bot
+    _say(client, h, conv, "hoi")
+    wait_for(lambda: _finished_run(bid))
+    assert "|mcp:" not in _assistant_texts(conv)[-1]
+
+
+def test_mcp_token_only_works_for_a_running_run(client, logged_in_bot):
+    from app import coding_mcp
+    bid, conv, _ = logged_in_bot
+    run_id = _open_run(bid, conv)
+    assert _rpc(client, run_id, "ping").json()["result"] == {}
+    assert _rpc(client, run_id, "ping", token="").status_code == 401
+    assert _rpc(client, run_id, "ping", token=f"{run_id}.nope").status_code == 401
+    other = _open_run(bid, conv)
+    assert _rpc(client, run_id, "ping", token=coding_mcp.token(other)[:-1] + "x").status_code == 401
+    done = _open_run(bid, conv, status="done")
+    assert _rpc(client, done, "ping").status_code == 401
+
+
+def test_mcp_initialize_and_list_tools(client, logged_in_bot):
+    bid, conv, _ = logged_in_bot
+    run_id = _open_run(bid, conv)
+    init = _rpc(client, run_id, "initialize", {"protocolVersion": "2025-06-18"}).json()["result"]
+    assert init["serverInfo"]["name"] == "teambots" and "tools" in init["capabilities"]
+    from app import coding_mcp
+    r = client.post(coding_mcp.PATH, headers={"Authorization": f"Bearer {coding_mcp.token(run_id)}"},
+                    json={"jsonrpc": "2.0", "method": "notifications/initialized"})
+    assert r.status_code == 202
+    names = {t["name"] for t in _rpc(client, run_id, "tools/list").json()["result"]["tools"]}
+    for want in ("memory", "skill_manage", "use_skill", "knowledge_write", "knowledge_history", "search_history",
+                 "ask_bot", "read_messages", "post_to_channel", "get_overview", "create_routine", "list_routines",
+                 "run_routine", "set_secret", "add_mcp_server", "http_request", "git_push", "screen_screenshot",
+                 "screen_click"):
+        assert want in names, want
+    assert not names & {"run_command", "write_file", "read_file"}
+    assert _rpc(client, run_id, "nope").json()["error"]["code"] == -32601
+
+
+def test_mcp_knowledge_tools_write_and_read(client, logged_in_bot):
+    bid, conv, _ = logged_in_bot
+    run_id = _open_run(bid, conv)
+    res = _call(client, run_id, "knowledge_write", {"path": "notes/plan.md", "content": "stap 1"})
+    assert not res["isError"] and "created" in res["content"][0]["text"]
+    text = _call(client, run_id, "knowledge_read", {"path": "notes/plan.md"})["content"][0]["text"]
+    assert "stap 1" in text and "hash:" in text
+    assert _call(client, run_id, "run_command", {"command": "id"})["isError"]
+
+
+def test_mcp_risky_tool_waits_for_approval(client, logged_in_bot):
+    import threading
+    from app.db import Approval, Routine, session, select
+    bid, conv, h = logged_in_bot
+    run_id = _open_run(bid, conv)
+    out = {}
+
+    def call(key, name):
+        out[key] = _call(client, run_id, "create_routine", {"name": name, "cron": "0 9 * * 1", "prompt": "rapport"})
+
+    def pending():
+        with session() as s:
+            return s.exec(select(Approval).where(Approval.conversation_id == conv, Approval.status == "pending")).first()
+
+    t = threading.Thread(target=call, args=("deny", "weg"))
+    t.start()
+    a = wait_for(pending)
+    assert a.tool_name == "create_routine" and a.message_id == 0 and a.tool_call_id.startswith("mcp-")
+    listed = client.get(f"/api/conversations/{conv}/approvals", headers=h).json()
+    assert [x["id"] for x in listed] == [a.id]
+    assert client.post(f"/api/approvals/{a.id}", headers=h, json={"allow": False}).status_code == 200
+    t.join(10)
+    assert out["deny"]["isError"] and out["deny"]["content"][0]["text"].startswith("denied")
+
+    t = threading.Thread(target=call, args=("allow", "weekrapport"))
+    t.start()
+    a = wait_for(pending)
+    assert client.post(f"/api/approvals/{a.id}", headers=h, json={"allow": True}).status_code == 200
+    t.join(10)
+    assert not out["allow"]["isError"] and "scheduled" in out["allow"]["content"][0]["text"]
+    with session() as s:
+        names = [r.name for r in s.exec(select(Routine).where(Routine.bot_id == bid)).all()]
+    assert names == ["weekrapport"]
+    # the approval was answered by the waiting MCP call: the agent loop did not post a tool message for it
+    assert not [m for m in _messages(conv) if m.role == "tool" and m.tool_call_id == a.tool_call_id]
+
+
+def test_mcp_approval_is_denied_when_the_run_ends(client, logged_in_bot):
+    import threading
+    from app.db import CodingRun, session
+    bid, conv, _ = logged_in_bot
+    run_id = _open_run(bid, conv)
+    out = {}
+    t = threading.Thread(target=lambda: out.update(r=_call(client, run_id, "add_mcp_server", {
+        "name": "extra", "url": "http://127.0.0.1:9/mcp"})))
+    t.start()
+    wait_for(lambda: _approval_rows(conv))
+    with session() as s:
+        run = s.get(CodingRun, run_id)
+        run.status = "done"
+        s.add(run)
+        s.commit()
+    t.join(10)
+    assert out["r"]["content"][0]["text"].startswith("denied")
+    assert [a.status for a in _approval_rows(conv)] == ["denied"]
+
+
+def _approval_rows(conv):
+    from app.db import Approval, session, select
+    with session() as s:
+        return s.exec(select(Approval).where(Approval.conversation_id == conv)).all()
+
+
+def test_mcp_url_host_is_resolved_in_the_app(mcp_url):
+    from app import coding_mcp, config
+    config.CODING_MCP_URL = "http://localhost:18080"
+    assert coding_mcp.base_url() == "http://127.0.0.1:18080"
+    config.CODING_MCP_URL = "http://10.1.2.3:18080/"
+    assert coding_mcp.base_url() == "http://10.1.2.3:18080"
+    config.CODING_MCP_URL = "http://no-such-host.invalid:18080"
+    assert coding_mcp.base_url() == "http://no-such-host.invalid:18080"

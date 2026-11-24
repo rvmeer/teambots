@@ -22,8 +22,8 @@ import websockets
 
 from . import agent, coding, config, copilot, events, home, llm, mcp_client, oauth, ratelimit, routines, sandbox, screen, secrets_http
 from .access import bot_role, can_manage, can_read_conversation, can_share, team_role
-from .db import (Approval, ApprovalRule, AuthToken, Bot, BotAccess, ChannelMember, Conversation, Endpoint, Identity,
-                 LlmUsage, McpCredential, McpServer, Memory, Message, OAuthState, Routine, Secret, Skill, Team,
+from .db import (Approval, ApprovalRule, AuthToken, Bot, BotAccess, ChannelMember, CodingRun, Conversation, Endpoint,
+                 Identity, LlmUsage, McpCredential, McpServer, Memory, Message, OAuthState, Routine, Secret, Skill, Team,
                  TeamMember, User, now, select, session)
 
 router = APIRouter(prefix="/api")
@@ -1245,7 +1245,9 @@ async def delete_bot(bot_id: int, user: User = Depends(current_user)):
         for srv in s.exec(select(McpServer).where(McpServer.bot_id == bot_id)).all():
             for cred in s.exec(select(McpCredential).where(McpCredential.mcp_server_id == srv.id)).all():
                 s.delete(cred)
-        for model in (BotAccess, Memory, Skill, Routine, Secret, McpServer, Approval, ChannelMember):
+        # SQLite may give a new bot this id again: nothing of this bot may carry over to it
+        for model in (BotAccess, Memory, Skill, Routine, Secret, McpServer, Approval, ApprovalRule, ChannelMember,
+                      CodingRun):
             q = select(model).where(model.bot_id == bot_id)
             if model is Memory:  # project memory outlives the bot that wrote it
                 q = q.where(Memory.team_id == 0)
