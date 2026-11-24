@@ -28,6 +28,12 @@ def test_list_devops_projects(login, devops):
     assert a.get("/api/scm/projects?org=ictnv").json() == ["Center of Innovation", "Ander"]
 
 
+def test_long_project_list_is_read_in_full(login, devops, monkeypatch):
+    a = login("a@ict.nl")
+    monkeypatch.setattr(azure_devops, "RESPONSE_LIMIT", 20)  # the limit is for the bot's context only
+    assert a.get("/api/scm/projects?org=ictnv").json() == ["Center of Innovation", "Ander"]
+
+
 def test_link_requires_owner(login, devops):
     (a, b), pid, _ = setup_project(login, "a@ict.nl", "b@ict.nl")
     assert _link(b, pid).status_code == 403

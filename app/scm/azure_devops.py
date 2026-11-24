@@ -35,6 +35,12 @@ class AzureDevOpsProvider(ScmProvider):
         return await asyncio.to_thread(auth.get_devops_token, user_id)
 
     async def api(self, user_id: int, org: str, method: str, path: str, body) -> tuple[int, str]:
+        status, text = await self._request(user_id, org, method, path, body)
+        if len(text) > RESPONSE_LIMIT:  # for the bot's context; TeamBots itself reads the full answer
+            text = text[:RESPONSE_LIMIT] + f"\n... (antwoord ingekort, {len(text)} tekens)"
+        return status, text
+
+    async def _request(self, user_id: int, org: str, method: str, path: str, body) -> tuple[int, str]:
         org, path, method = check_org(org), check_path(path), method.upper()
         if method not in ("GET", "POST", "PUT", "PATCH", "DELETE"):
             raise ValueError(f"ongeldige methode: {method}")
@@ -48,13 +54,10 @@ class AzureDevOpsProvider(ScmProvider):
             kwargs["content"] = json.dumps(body)
         async with httpx.AsyncClient(transport=_transport, timeout=60, follow_redirects=False) as client:
             r = await client.request(method, url, params=params, headers=headers, **kwargs)
-        text = r.text
-        if len(text) > RESPONSE_LIMIT:
-            text = text[:RESPONSE_LIMIT] + f"\n... (antwoord ingekort, {len(r.text)} tekens)"
-        return r.status_code, text
+        return r.status_code, r.text
 
     async def list_projects(self, user_id: int, org: str) -> list[str]:
-        status, text = await self.api(user_id, org, "GET", "_apis/projects?$top=500", None)
+        status, text = await self._request(user_id, org, "GET", "_apis/projects?$top=500", None)
         if status != 200:
             raise RuntimeError(f"{self.label} gaf HTTP {status}")
         return [p["name"] for p in json.loads(text).get("value", [])]

@@ -233,3 +233,10 @@ def test_settings_list_the_accounts_where_the_app_is_installed(login, gh):
     assert c.get("/api/scm/github/accounts").status_code == 401  # account not linked yet
     _link_github(c)
     assert c.get("/api/scm/github/accounts").json() == ["Koen", "someone-else"]
+
+
+def test_long_github_answers_are_read_in_full(login, gh, monkeypatch):
+    c = login("a@ict.nl")
+    _link_github(c)
+    monkeypatch.setattr(github, "RESPONSE_LIMIT", 20)  # a real repo list is far over the limit for bots
+    assert c.get("/api/scm/projects", params={"provider": "github", "org": "koen"}).json() == ["other", "TestRepo"]

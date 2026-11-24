@@ -66,6 +66,12 @@ class GitHubProvider(ScmProvider):
         return await asyncio.to_thread(github_auth.get_token, user_id)
 
     async def api(self, user_id: int, org: str, method: str, path: str, body) -> tuple[int, str]:
+        status, text = await self._request(user_id, method, path, body)
+        if len(text) > RESPONSE_LIMIT:  # for the bot's context; TeamBots itself reads the full answer
+            text = text[:RESPONSE_LIMIT] + f"\n... (antwoord ingekort, {len(text)} tekens)"
+        return status, text
+
+    async def _request(self, user_id: int, method: str, path: str, body) -> tuple[int, str]:
         path, method = check_path(path), method.upper()
         if method not in ("GET", "POST", "PUT", "PATCH", "DELETE"):
             raise ValueError(f"ongeldige methode: {method}")
@@ -82,13 +88,10 @@ class GitHubProvider(ScmProvider):
             from .. import auth, github_auth
             github_auth.forget(user_id)
             raise auth.ReloginRequired()
-        text = r.text
-        if len(text) > RESPONSE_LIMIT:
-            text = text[:RESPONSE_LIMIT] + f"\n... (antwoord ingekort, {len(r.text)} tekens)"
-        return r.status_code, text
+        return r.status_code, r.text
 
     async def _get(self, user_id: int, path: str) -> dict:
-        status, text = await self.api(user_id, "", "GET", path, None)
+        status, text = await self._request(user_id, "GET", path, None)
         if status != 200:
             raise RuntimeError(f"GitHub gaf HTTP {status}")
         return json.loads(text)
