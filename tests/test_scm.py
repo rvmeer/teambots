@@ -53,6 +53,18 @@ def test_repos_on_by_default_for_a_new_bot_in_a_linked_project(login, devops):
     assert make_bot(a, pid, "Drie", scm_enabled=False)["scm_enabled"] is False
 
 
+def test_linking_turns_repos_on_for_the_bots_already_there(login, devops):
+    (a,), pid, _ = setup_project(login, "a@ict.nl")
+    bot = make_bot(a, pid, "Een")
+    assert bot["scm_enabled"] is False  # made before the project had a repo link
+    _link(a, pid)
+    bots = lambda: {b["name"]: b["scm_enabled"] for b in a.get(f"/api/projects/{pid}/bots").json()}  # noqa: E731
+    assert bots() == {"Een": True}
+    a.patch(f"/api/bots/{bot['id']}", json={"scm_enabled": False})
+    _link(a, pid)  # linking again (other repos) keeps a bot the owner turned off
+    assert bots() == {"Een": False}
+
+
 def test_tools_absent_without_scm_enabled_or_link(login, devops):
     (a,), pid, _ = setup_project(login, "a@ict.nl")
     with Session(db.get_engine()) as s:

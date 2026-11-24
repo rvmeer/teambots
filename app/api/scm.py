@@ -1,7 +1,7 @@
 """Linking a project to a source-control project of one of the providers in app/scm/base.py."""
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
-from sqlmodel import Session
+from sqlmodel import Session, select
 
 from .. import access, auth, config, db, events
 from ..auth import current_user
@@ -81,6 +81,10 @@ async def link(project_id: int, body: LinkIn, user: db.User = Depends(current_us
         raise HTTPException(400, str(e))
     except Exception as e:
         raise HTTPException(502, f"Kon {body.org} niet controleren: {e}")
+    if not p.scm_provider:  # a first link turns "Repo's gebruiken" on for the bots already there, as for new ones
+        for b in session.exec(select(db.Bot).where(db.Bot.project_id == p.id, db.Bot.deleted_at == None)):  # noqa: E711
+            b.scm_enabled = True
+            session.add(b)
     p.scm_provider, p.scm_org, p.scm_project = body.provider, body.org, value
     session.add(p)
     session.commit()
