@@ -10,7 +10,7 @@ from urllib.parse import quote
 import httpx
 
 from .. import auth
-from .base import RESPONSE_LIMIT, ScmProvider
+from .base import RESPONSE_LIMIT, ScmProvider, check_path
 
 API_VERSION = "7.1"
 _ORG = re.compile(r"^[A-Za-z0-9][A-Za-z0-9-]{0,49}$")
@@ -25,15 +25,6 @@ def check_org(org: str) -> str:
     if not _ORG.match(org or ""):
         raise ValueError(f"ongeldige organisatie: {org}")
     return org
-
-
-def check_path(path: str) -> str:
-    """A path relative to the organisation; no scheme, host, leading slash or `..`."""
-    if not path or "://" in path or path.startswith("/") or "\\" in path:
-        raise ValueError(f"pad moet relatief zijn aan de organisatie: {path}")
-    if any(seg == ".." for seg in path.split("?", 1)[0].split("/")):
-        raise ValueError(f"pad mag geen .. bevatten: {path}")
-    return path
 
 
 class AzureDevOpsProvider(ScmProvider):

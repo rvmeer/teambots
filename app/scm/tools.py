@@ -83,21 +83,36 @@ def _check_branch(branch: str) -> str:
     return branch
 
 
+async def _hint(ctx, provider, repo: str, status: int) -> str:
+    """Explains a refusal (403/404) with what is missing, e.g. no access on GitHub or the app not installed."""
+    hint = await provider.denied_hint(ctx.requester.id, ctx.project.scm_org, repo, status) if status else ""
+    return f"\n\n{hint}" if hint else ""
+
+
+def _repo_of(path: str, org: str) -> str:
+    """The repo a REST path is about, for paths like repos/<org>/<repo>/...; "" otherwise."""
+    parts = path.split("?", 1)[0].split("/")
+    return parts[2] if len(parts) > 2 and parts[0] == "repos" and parts[1].lower() == (org or "").lower() else ""
+
+
 async def _git(ctx, op: str, repo: str, url: str, branch: str = "") -> str:
-    header = await get_provider(ctx.project.scm_provider).git_auth_header(ctx.requester.id)
+    provider = get_provider(ctx.project.scm_provider)
+    header = await provider.git_auth_header(ctx.requester.id)
     r = await ctx.sandbox.git(ctx.project.id, op, repo, url, branch, header)
-    return f"exit {r.exit_code}\n{r.output}"
+    status = provider.denied(0, r.output) if r.exit_code else 0
+    return f"exit {r.exit_code}\n{r.output}" + await _hint(ctx, provider, repo, status)
 
 
 async def _relogin(ctx) -> str:
     from sqlmodel import Session
     from .. import agent, db
     who = ctx.requester.name or ctx.requester.email
-    label = get_provider(ctx.project.scm_provider).label
+    provider = get_provider(ctx.project.scm_provider)
+    label = provider.label
     with Session(db.get_engine()) as session:
         agent.add_message(session, ctx.project.id, chat_id=ctx.chat.id, author_bot_id=ctx.bot.id, turn_id=ctx.turn.id,
                           kind="relogin", content=f"{who}, log opnieuw in om {label} te gebruiken",
-                          meta={"user_id": ctx.requester.id})
+                          meta={"user_id": ctx.requester.id, "login": provider.login_path, "label": label})
     return f"De {label}-login van {who} is verlopen of ontbreekt; vraag {who} om opnieuw in te loggen."
 
 
@@ -110,9 +125,13 @@ async def execute_scm(ctx, name: str, args: dict) -> str | None:
     try:
         provider = get_provider(p.scm_provider)
         if name == "scm_api":
-            status, text = await provider.api(ctx.requester.id, p.scm_org, args.get("method", "GET"),
-                                              args.get("path", ""), args.get("body"))
-            return f"HTTP {status}\n{text}"
+            path = args.get("path", "")
+            status, text = await provider.api(ctx.requester.id, p.scm_org, args.get("method", "GET"), path,
+                                              args.get("body"))
+            repo, denied = _repo_of(path, p.scm_org), provider.denied(status)
+            if denied == 404 and not repo:  # a 404 outside a repo is usually just a wrong path
+                denied = 0
+            return f"HTTP {status}\n{text}" + await _hint(ctx, provider, repo, denied)
         repo = _check_repo(args.get("repo", ""))
         url = provider.clone_url(p.scm_org, p.scm_project, repo)
         if name == "scm_clone":

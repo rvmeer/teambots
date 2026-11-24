@@ -5,7 +5,8 @@ from sqlmodel import Session
 
 from .. import access, auth, config, db, events
 from ..auth import current_user
-from ..scm.base import get_provider
+from ..scm.base import all_providers, get_provider
+from ..scm.github import AppNotInstalled
 
 router = APIRouter(prefix="/api")
 
@@ -25,10 +26,29 @@ async def _projects(provider: str, user: db.User, org: str) -> list[str]:
         return await p.list_projects(user.id, org)
     except auth.ReloginRequired:
         raise HTTPException(401, "relogin")
+    except AppNotInstalled as e:  # the UI then offers to install the app there
+        raise HTTPException(409, str(e))
     except ValueError as e:
         raise HTTPException(400, str(e))
     except Exception as e:
         raise HTTPException(502, f"Kon de {p.label}-projecten niet ophalen: {e}")
+
+
+@router.get("/scm/providers")
+def scm_providers(user: db.User = Depends(current_user)):
+    """The providers a project can link to, and whether this person has linked their account where that is
+    separate from the Entra sign-in (GitHub)."""
+    from .. import github_auth
+    out = []
+    for p in all_providers():
+        if not p.configured:
+            continue
+        item = {"name": p.name, "label": p.label, "login": p.login_path}
+        if p.name == "github":
+            account = github_auth.account(user.id)
+            item |= {"linked": account is not None, "account": account or "", "install_url": github_auth.install_url()}
+        out.append(item)
+    return out
 
 
 @router.get("/scm/projects")
@@ -41,13 +61,37 @@ async def scm_projects(org: str = config.DEVOPS_ORG, provider: str = "azure-devo
 async def link(project_id: int, body: LinkIn, user: db.User = Depends(current_user),
                session: Session = Depends(db.get_session)):
     p = access.owner_project(session, user, project_id)
-    if body.project not in await _projects(body.provider, user, body.org):
-        raise HTTPException(400, f"{get_provider(body.provider).label}-project '{body.project}' niet gevonden in "
-                                 f"{body.org}")
-    p.scm_provider, p.scm_org, p.scm_project = body.provider, body.org, body.project
+    try:
+        provider = get_provider(body.provider)
+        value = await provider.check_link(user.id, body.org, body.project)
+    except auth.ReloginRequired:
+        raise HTTPException(401, "relogin")
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    except Exception as e:
+        raise HTTPException(502, f"Kon {body.org} niet controleren: {e}")
+    p.scm_provider, p.scm_org, p.scm_project = body.provider, body.org, value
     session.add(p)
     session.commit()
     events.publish(p.id, {"type": "project"})
+    return {"ok": True}
+
+
+@router.get("/projects/{project_id}/scm/check")
+async def check(project_id: int, user: db.User = Depends(current_user), session: Session = Depends(db.get_session)):
+    """Whether the project's link still works for this person: on GitHub the app may have been removed from the
+    account, or a repo from its selection, and then every bot call fails. ok is None when it cannot be checked."""
+    p = access.member_project(session, user, project_id)
+    if not p.scm_provider:
+        return {"ok": None}
+    try:
+        await get_provider(p.scm_provider).check_link(user.id, p.scm_org, p.scm_project)
+    except auth.ReloginRequired:
+        return {"ok": None, "relogin": True}
+    except ValueError as e:
+        return {"ok": False, "message": str(e)}
+    except Exception as e:
+        return {"ok": None, "message": f"Kon {p.scm_org} niet controleren: {e}"}
     return {"ok": True}
 
 
