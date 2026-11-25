@@ -59,6 +59,8 @@ Ids are stable: a prefix and the database id (`q-12` open question, `turn-34` bo
 
 Agents find the API on their own (`app/api/discovery.py`, all public, the API itself still needs the login): an OpenAPI 3 spec of `/api/v1` at `/api/v1/openapi.json` (with the response models and the cookie login), `/llms.txt`, an RFC 9727 API catalog at `/.well-known/api-catalog`, a `robots.txt` that allows only those and points to them, a `Link` header (`service-desc`, `service-doc`, `api-catalog`) on the home page and every `/api/v1` response, and the same links in the HTML head.
 
+`TB_ENABLE_DOCS` (default `1`) adds a Swagger UI at `/api/v1/docs` on that same spec; set it to `0` to turn it off. It shows only `/api/v1`, never the app's other routes, and "Try it out" can only send GET. Signed in, it runs with your own session; signed out, every call gives 401. The page loads Swagger UI's script and style from the jsDelivr CDN. The spec itself stays on for agents either way.
+
 ## Running locally
 
 ```bash

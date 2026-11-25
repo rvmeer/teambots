@@ -294,3 +294,21 @@ def test_agents_find_the_api_without_being_told(client):
     assert "link" not in client.get("/api/me").headers and "link" not in client.get("/healthz").headers
     head = client.get("/").text
     assert '<link rel="service-desc" href="/api/v1/openapi.json"' in head and 'href="/llms.txt"' in head
+
+
+def test_swagger_ui_for_the_read_only_api_is_on_by_default(client, monkeypatch):
+    from fastapi.testclient import TestClient
+    from app import config
+    from app.main import create_app
+    assert config.ENABLE_DOCS  # TB_ENABLE_DOCS is not set in the tests: the default
+    page = client.get("/api/v1/docs")
+    assert page.status_code == 200 and "swagger-ui" in page.text and "/api/v1/openapi.json" in page.text
+    assert "/api/v1/docs" in client.get("/llms.txt").text
+    for path in ("/docs", "/redoc", "/openapi.json"):  # never the docs of the whole app
+        assert client.get(path).status_code in (404, 405), path
+
+    monkeypatch.setattr(config, "ENABLE_DOCS", False)  # TB_ENABLE_DOCS=0
+    with TestClient(create_app()) as off:
+        assert off.get("/api/v1/docs").status_code == 404
+        assert off.get("/api/v1/openapi.json").status_code == 200  # agents keep the spec
+        assert "/api/v1/docs" not in off.get("/llms.txt").text

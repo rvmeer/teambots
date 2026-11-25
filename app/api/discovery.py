@@ -6,6 +6,7 @@ All of these are public: they describe the API, not anyone's data. The API itsel
 from functools import lru_cache
 
 from fastapi import APIRouter, FastAPI
+from fastapi.openapi.docs import get_swagger_ui_html
 from fastapi.openapi.utils import get_openapi
 from fastapi.responses import JSONResponse, PlainTextResponse
 
@@ -18,6 +19,7 @@ router = APIRouter()
 OPENAPI = "/api/v1/openapi.json"
 LLMS = "/llms.txt"
 CATALOG = "/.well-known/api-catalog"
+DOCS = "/api/v1/docs"
 
 # One Link header for the app's home page and every /api/v1 response, so an agent that lands anywhere finds the rest.
 LINK = ", ".join([f'<{OPENAPI}>; rel="service-desc"; type="application/openapi+json"',
@@ -79,6 +81,7 @@ still there after it closed
 
 - [API catalog]({CATALOG}): RFC 9727 linkset
 """
+DOCS_LINE = f"- [Swagger UI]({DOCS}): the same spec to read and try in a browser\n"
 
 ROBOTS_TXT = f"""User-agent: *
 Allow: /$
@@ -101,7 +104,8 @@ def openapi():
 
 @router.get(LLMS, include_in_schema=False)
 def llms_txt():
-    return PlainTextResponse(LLMS_TXT, media_type="text/markdown; charset=utf-8")
+    text = LLMS_TXT + (DOCS_LINE if config.ENABLE_DOCS else "")
+    return PlainTextResponse(text, media_type="text/markdown; charset=utf-8")
 
 
 @router.get("/robots.txt", include_in_schema=False)
@@ -138,6 +142,15 @@ class LinkHeader:
         await self.app(scope, receive, with_link)
 
 
+def docs_page():
+    """Swagger UI on the v1 spec only. In the browser of someone signed in, "Try it out" sends their session cookie
+    (same origin), so it shows their own data; signed out it gets 401 like any other call."""
+    return get_swagger_ui_html(openapi_url=OPENAPI, title="TeamBots read-only API",
+                               swagger_ui_parameters={"supportedSubmitMethods": ["get"]})
+
+
 def install(app: FastAPI) -> None:
     app.include_router(router)
+    if config.ENABLE_DOCS:  # TB_ENABLE_DOCS, read when the app is made
+        app.add_api_route(DOCS, docs_page, methods=["GET"], include_in_schema=False)
     app.add_middleware(LinkHeader)
