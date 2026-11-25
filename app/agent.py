@@ -166,12 +166,24 @@ def _start_turn(session: Session, project: db.Project, bot: db.Bot, message: db.
     return turn
 
 
+def question_cutoff():
+    """A bot's question asked before this moment is no longer open (QUESTION_HOURS)."""
+    return db.now() - timedelta(hours=QUESTION_HOURS)
+
+
+def question_is_open(q: db.Question) -> bool:
+    return q.answered_at is None and db.naive_utc(q.created_at) >= db.naive_utc(question_cutoff())
+
+
+def open_questions(chat_ids: list[int]):
+    """Query for the questions in these chats that still wait for an answer, oldest first."""
+    return select(db.Question).where(db.Question.chat_id.in_(chat_ids), db.Question.answered_at == None,  # noqa: E711
+                                     db.Question.created_at >= question_cutoff()).order_by(db.Question.id)
+
+
 def has_open_question(session: Session, chat_id: int, user_id: int) -> bool:
     """A bot asked this person something here that is still open: their next message goes back to that bot."""
-    since = db.now() - timedelta(hours=QUESTION_HOURS)
-    return session.exec(select(db.Question.id).where(
-        db.Question.chat_id == chat_id, db.Question.user_id == user_id, db.Question.answered_at == None,  # noqa: E711
-        db.Question.created_at >= since).limit(1)).first() is not None
+    return session.exec(open_questions([chat_id]).where(db.Question.user_id == user_id).limit(1)).first() is not None
 
 
 def names_anyone(text: str) -> bool:
@@ -199,8 +211,7 @@ def on_human_message(session: Session, project: db.Project, message: db.Message)
     handles = {h.lower() for h in _MENTION.findall(message.content or "")}
     if any(m.handle in handles for _, m in people.team(session, project.id)):
         return []  # addressed to a person, so not an answer; the bot's question stays open
-    since = db.now() - timedelta(hours=QUESTION_HOURS)
-    open_qs = [q for q in open_qs if q.created_at >= since]
+    open_qs = [q for q in open_qs if question_is_open(q)]
     turns = []
     for q in open_qs:
         q.answered_at = db.now()  # one answer closes every open question here
@@ -336,7 +347,7 @@ def decide(session: Session, approval: db.Approval, decision: str, user: db.User
 
 
 async def stop(session: Session, turn: db.Turn) -> None:
-    if turn.status not in ("queued", "running"):
+    if turn.status not in db.LIVE_TURN:
         return
     cancel = _cancelled.get(turn.id)
     if cancel:
@@ -355,7 +366,7 @@ async def stop_project_turns(project_id: int) -> None:
     """Archiving a project ends its queued and running turns."""
     with Session(db.get_engine()) as session:
         turns = session.exec(select(db.Turn).join(db.Chat, db.Chat.id == db.Turn.chat_id).where(
-            db.Chat.project_id == project_id, db.Turn.status.in_(["queued", "running"]))).all()
+            db.Chat.project_id == project_id, db.Turn.status.in_(db.LIVE_TURN))).all()
         for turn in turns:
             await stop(session, turn)
 
@@ -364,7 +375,7 @@ async def stop_chat_turns(chat_id: int) -> None:
     """Deleting or archiving a chat ends its queued and running turns."""
     with Session(db.get_engine()) as session:
         turns = session.exec(select(db.Turn).where(
-            db.Turn.chat_id == chat_id, db.Turn.status.in_(["queued", "running"]))).all()
+            db.Turn.chat_id == chat_id, db.Turn.status.in_(db.LIVE_TURN))).all()
         for turn in turns:
             await stop(session, turn)
 
@@ -521,7 +532,7 @@ async def _loop(session: Session, ctx: tools.TurnContext, cancel: asyncio.Event)
                 args = json.loads(call["function"].get("arguments") or "{}")
             except json.JSONDecodeError:
                 args = {}
-            set_progress(session, ctx.project.id, ctx.turn, activity=f"{name}: {_summary(args)}", tool=name,
+            set_progress(session, ctx.project.id, ctx.turn, activity=f"{name}: {tools.summary(args)}", tool=name,
                          since=db.now().isoformat())
             if tools.needs_approval(session, ctx.bot, ctx.chat.id, name, args, ctx.requester.id):
                 decision = await _ask_approval(session, ctx, name, args, cancel)
@@ -536,7 +547,7 @@ async def _loop(session: Session, ctx: tools.TurnContext, cancel: asyncio.Event)
             if cancel.is_set():
                 return "stopped"
             add_message(session, ctx.project.id, chat_id=ctx.chat.id, author_bot_id=ctx.bot.id, turn_id=ctx.turn.id,
-                        kind="step", content=f"{name}: {_summary(args)}",
+                        kind="step", content=f"{name}: {tools.summary(args)}",
                         meta={"tool": name, "args": args, "output": str(result)})
             set_progress(session, ctx.project.id, ctx.turn, steps=(ctx.turn.progress or {}).get("steps", 0) + 1)
             messages.append({"role": "tool", "tool_call_id": call["id"], "content": str(result)})
@@ -552,16 +563,10 @@ async def _loop(session: Session, ctx: tools.TurnContext, cancel: asyncio.Event)
     return "done"
 
 
-def _summary(args: dict) -> str:
-    first = next(iter(args.values()), "") if args else ""
-    text = first if isinstance(first, str) else json.dumps(first)
-    return text if len(text) <= 120 else text[:117] + "..."
-
-
 def abandon_unfinished_turns() -> None:
     """At startup: turns that were queued or running when the app stopped can never finish."""
     with Session(db.get_engine()) as session:
-        for t in session.exec(select(db.Turn).where(db.Turn.status.in_(["queued", "running"]))).all():
+        for t in session.exec(select(db.Turn).where(db.Turn.status.in_(db.LIVE_TURN))).all():
             t.status, t.finished_at = "error", db.now()
             session.add(t)
         session.commit()

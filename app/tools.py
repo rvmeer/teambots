@@ -12,6 +12,16 @@ IMAGE_TYPES = {"image/png", "image/jpeg", "image/gif", "image/webp"}  # no SVG: 
 IMAGE_LIMIT = 3_750_000  # stays under the models' 5 MB per image once base64-encoded
 
 
+def summary(args: dict, limit: int = 120) -> str:
+    """One line for a tool call, for the run bar, step messages and the API: the command or path when there is one,
+    else the first argument."""
+    args = args or {}
+    first = next((args[k] for k in ("command", "file_path", "path", "pattern") if args.get(k)),
+                 next(iter(args.values()), ""))
+    text = first if isinstance(first, str) else json.dumps(first)
+    return text if len(text) <= limit else text[:limit - 3] + "..."
+
+
 def workspace_path(path: str) -> str:
     """Accept both `uploads/a.png` and `/workspace/uploads/a.png`."""
     path = (path or "").strip()

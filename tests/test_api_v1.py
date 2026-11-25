@@ -146,8 +146,8 @@ def test_my_notifications_and_approvals_are_per_person_over_all_projects(login):
     assert koen.get(f"/api/v1/projects/{pid}/notifications/{n['id']}").status_code == 404
     assert ralf.get(f"/api/v1/projects/{pid}/notifications/{n['id']}").json()["type"] == "approval"
     projects = koen.get("/api/v1/projects").json()["projects"]
-    assert [p["project"] for p in projects] == ["Teambots", "Ander"]
-    assert projects[0] == {"id": f"p-{pid}", "project": "Teambots", "project_id": pid, "since": projects[0]["since"],
+    assert [p["project"] for p in projects] == ["Ander", "Teambots"]  # by name, like /api/projects
+    assert projects[1] == {"id": f"p-{pid}", "project": "Teambots", "project_id": pid, "since": projects[1]["since"],
                            "url": f"/projects/{pid}", "api_url": f"/api/v1/projects/{pid}/status"}
 
 
@@ -240,3 +240,19 @@ def test_every_endpoint_gives_items_in_the_same_shape(login):
     assert (status["project"], status["project_id"], status["url"]) == ("Teambots", pid, f"/projects/{pid}")
     r = koen.get(f"/projects/{pid}", follow_redirects=False)
     assert r.status_code == 302 and r.headers["location"] == f"/?project={pid}"
+
+
+def test_one_summary_for_tool_calls():
+    from app import tools
+    assert tools.summary({"description": "lijst", "command": "ls -la"}) == "ls -la"  # command before the first value
+    assert tools.summary({"branch": "feature/x", "repo": "teambots"}) == "feature/x"
+    assert tools.summary({"items": [1, 2]}) == "[1, 2]" and tools.summary({}) == ""
+    assert tools.summary({"command": "x" * 300}) == "x" * 117 + "..."
+    assert len(tools.summary({"command": "x" * 300}, 200)) == 200
+
+
+def test_time_helpers():
+    from datetime import datetime, timezone, timedelta
+    t = datetime(2026, 11, 25, 13, 0, 0, 123, tzinfo=timezone(timedelta(hours=1)))
+    assert db.iso_z(t) == "2026-11-25T12:00:00Z" and db.iso_z(t.replace(tzinfo=None)) == "2026-11-25T13:00:00Z"
+    assert db.naive_utc(t) == datetime(2026, 11, 25, 12, 0, 0, 123) and db.iso_z(None) is None

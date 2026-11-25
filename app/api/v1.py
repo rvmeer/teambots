@@ -17,29 +17,23 @@ the same path without /api/v1, which opens the chat it comes from. Both keep wor
 API then says so in "status" (open | closed) and "outcome". Every item has the same fields (ITEM_FIELDS), every
 response a "generated_at"; times are ISO 8601 in UTC.
 """
-from datetime import datetime, timedelta, timezone
+from datetime import datetime
 from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import RedirectResponse
 from sqlmodel import Session, select
 
-from .. import access, agent, db
-from ..auth import current_user
+from .. import access, agent, db, tools
+from ..auth import current_user, signed_in_user
+from .chats import live_turn_rows, mention_filter
+from .projects import member_projects
 
 router = APIRouter(prefix="/api/v1")
 pages = APIRouter()
 
 TITLE_LIMIT = 120
 LIST_LIMIT = 200
-
-
-def iso(t: datetime | None) -> str | None:
-    """ISO 8601 in UTC with a Z; SQLite gives back naive datetimes, which are UTC."""
-    if t is None:
-        return None
-    t = t.replace(tzinfo=timezone.utc) if t.tzinfo is None else t.astimezone(timezone.utc)
-    return t.replace(microsecond=0).isoformat().replace("+00:00", "Z")
 
 
 def short(text: str, limit: int = TITLE_LIMIT) -> str:
@@ -86,7 +80,7 @@ def _item(project: db.Project, chat: db.Chat | None, kind: str, item_id: str, *,
            "outcome": None if is_open else outcome,
            "title": title, "summary": summary, "project": project.name, "project_id": project.id,
            "channel": chat.name if chat else "", "chat_id": chat.id if chat else None, "message_id": message_id,
-           "since": iso(since), "from": sender["name"], "from_type": sender["type"],
+           "since": db.iso_z(since), "from": sender["name"], "from_type": sender["type"],
            "bot": bot.name if bot else None, "tool": tool, "waiting_on": waiting_on["name"],
            "waiting_on_type": waiting_on["type"], "waiting_on_handle": waiting_on["handle"],
            "url": page_url(project.id, kind, item_id), "api_url": "/api/v1" + page_url(project.id, kind, item_id)}
@@ -95,7 +89,7 @@ def _item(project: db.Project, chat: db.Chat | None, kind: str, item_id: str, *,
 
 def project_out(p: db.Project) -> dict:
     """A project as the lists and the status give it: the same names as the items, and a url and api_url."""
-    return {"id": f"p-{p.id}", "project": p.name, "project_id": p.id, "since": iso(p.created_at),
+    return {"id": f"p-{p.id}", "project": p.name, "project_id": p.id, "since": db.iso_z(p.created_at),
             "url": page_url(p.id), "api_url": f"/api/v1/projects/{p.id}/status"}
 
 
@@ -104,9 +98,7 @@ def project_out(p: db.Project) -> dict:
 def question_out(session: Session, project: db.Project, q: db.Question) -> dict:
     chat, msg = session.get(db.Chat, q.chat_id), session.get(db.Message, q.message_id)
     bot = session.get(db.Bot, q.bot_id)
-    fresh = _naive(q.created_at) >= _naive(db.now()) - timedelta(hours=agent.QUESTION_HOURS)
-    return _item(project, chat, "actions", f"q-{q.id}", type="question",
-                 is_open=q.answered_at is None and fresh,
+    return _item(project, chat, "actions", f"q-{q.id}", type="question", is_open=agent.question_is_open(q),
                  outcome="answered" if q.answered_at else "expired", title=short(msg.content if msg else ""),
                  summary=_text(msg), since=q.created_at, message_id=q.message_id, sender=_bot(bot),
                  waiting_on=_person(session, project.id, q.user_id), bot=bot)
@@ -117,7 +109,7 @@ def turn_action_out(session: Session, project: db.Project, t: db.Turn) -> dict:
     trigger = session.get(db.Message, t.trigger_message_id) if t.trigger_message_id else None
     title = short(trigger.content if trigger else "") or f"{bot.name if bot else '?'} is bezig"
     return _item(project, chat, "actions", f"turn-{t.id}", type="bot_task",
-                 is_open=t.status in ("queued", "running"),
+                 is_open=t.status in db.LIVE_TURN,
                  outcome=t.status, title=title, summary=(t.progress or {}).get("activity", "") or _text(trigger),
                  since=t.created_at, message_id=t.trigger_message_id,
                  sender=_person(session, project.id, t.task_by or t.requested_by), waiting_on=_bot(bot), bot=bot)
@@ -128,7 +120,7 @@ def approval_out(session: Session, project: db.Project, a: db.Approval, turn: db
     msg = session.get(db.Message, a.message_id) if a.message_id else None
     return _item(project, chat, "approvals", f"apr-{a.id}", type="approval", is_open=a.status == "pending",
                  outcome=a.status, title=f"{bot.name if bot else '?'} wil {a.tool} uitvoeren",
-                 summary=agent._summary(a.args or {}), since=msg.created_at if msg else turn.created_at,
+                 summary=tools.summary(a.args or {}), since=msg.created_at if msg else turn.created_at,
                  message_id=a.message_id, sender=_bot(bot),
                  waiting_on=_person(session, project.id, turn.requested_by), bot=bot, tool=a.tool)
 
@@ -151,10 +143,6 @@ def _card_tool(session: Session, msg: db.Message) -> str | None:
     return row.tool if row else (msg.meta or {}).get("tool")
 
 
-def _naive(t: datetime) -> datetime:
-    return t.replace(tzinfo=None) if t.tzinfo is None else t.astimezone(timezone.utc).replace(tzinfo=None)
-
-
 # ---------------------------------------------------------------- queries
 
 def _live_chats(session: Session, project_id: int, archived: bool = False) -> dict[int, db.Chat]:
@@ -170,13 +158,9 @@ def open_actions(session: Session, project: db.Project) -> list[dict]:
     chats = _live_chats(session, project.id)
     if not chats:
         return []
-    since = db.now() - timedelta(hours=agent.QUESTION_HOURS)
-    questions = session.exec(select(db.Question).where(
-        db.Question.chat_id.in_(chats), db.Question.answered_at == None,  # noqa: E711
-        db.Question.created_at >= since).order_by(db.Question.id)).all()
-    turns = session.exec(select(db.Turn).where(db.Turn.chat_id.in_(chats),
-                                               db.Turn.status.in_(["queued", "running"])).order_by(db.Turn.id)).all()
-    out = [question_out(session, project, q) for q in questions] + [turn_action_out(session, project, t) for t in turns]
+    questions = session.exec(agent.open_questions(list(chats))).all()
+    out = [question_out(session, project, q) for q in questions]
+    out += [turn_action_out(session, project, t) for t in live_turn_rows(session, list(chats))]
     return sorted(out, key=lambda a: a["since"] or "")
 
 
@@ -192,9 +176,7 @@ def _pending_approvals(session: Session, project: db.Project, user: db.User | No
 
 
 def _my_projects(session: Session, user: db.User) -> list[db.Project]:
-    return session.exec(select(db.Project).join(db.Membership, db.Membership.project_id == db.Project.id).where(
-        db.Membership.user_id == user.id, db.Membership.removed_at == None,  # noqa: E711
-        db.Project.archived_at == None).order_by(db.Project.id)).all()  # noqa: E711
+    return [p for p, _ in member_projects(session, user)]
 
 
 def _parse_id(item_id: str, prefix: str) -> int:
@@ -209,13 +191,13 @@ def _parse_id(item_id: str, prefix: str) -> int:
 @router.get("/projects")
 def projects(user: db.User = Depends(current_user), session: Session = Depends(db.get_session)):
     """The projects this person is a member of, so an assistant knows which ids to ask for."""
-    return {"generated_at": iso(db.now()), "projects": [project_out(p) for p in _my_projects(session, user)]}
+    return {"generated_at": db.iso_z(db.now()), "projects": [project_out(p) for p in _my_projects(session, user)]}
 
 
 @router.get("/projects/{project_id}/status")
 def status(project_id: int, user: db.User = Depends(current_user), session: Session = Depends(db.get_session)):
     p = access.member_project(session, user, project_id)
-    return {"generated_at": iso(db.now()), **project_out(p), "open_actions": open_actions(session, p),
+    return {"generated_at": db.iso_z(db.now()), **project_out(p), "open_actions": open_actions(session, p),
             "pending_approvals": _pending_approvals(session, p)}
 
 
@@ -228,51 +210,41 @@ def my_notifications(include_read: bool = False, user: db.User = Depends(current
         chats = _live_chats(session, p.id, archived=True)
         if not chats:
             continue
-        q = select(db.Mention).where(db.Mention.user_id == user.id, db.Mention.chat_id.in_(chats))
-        if not include_read:
-            q = q.where(db.Mention.read_at == None)  # noqa: E711
+        q = select(db.Mention).where(*mention_filter(user, list(chats), unread_only=not include_read))
         out += [notification_out(session, p, m) for m in session.exec(q.order_by(db.Mention.id.desc())
                                                                       .limit(LIST_LIMIT)).all()]
     out.sort(key=lambda n: int(n["id"][2:]), reverse=True)  # mention ids rise with time, finer than "since"
-    return {"generated_at": iso(db.now()), "notifications": out[:LIST_LIMIT]}
+    return {"generated_at": db.iso_z(db.now()), "notifications": out[:LIST_LIMIT]}
 
 
 @router.get("/me/approvals")
 def my_approvals(user: db.User = Depends(current_user), session: Session = Depends(db.get_session)):
     """Approvals that wait for this person (they addressed the bot), over all their projects."""
     out = [a for p in _my_projects(session, user) for a in _pending_approvals(session, p, user)]
-    return {"generated_at": iso(db.now()), "approvals": sorted(out, key=lambda a: a["since"] or "")}
+    return {"generated_at": db.iso_z(db.now()), "approvals": sorted(out, key=lambda a: a["since"] or "")}
 
 
 def _action(session: Session, p: db.Project, action_id: str) -> dict:
-    head = action_id.partition("-")[0]
-    if head == "q":
-        row = session.get(db.Question, _parse_id(action_id, "q"))
-        chat = session.get(db.Chat, row.chat_id) if row else None
-        if row and chat and chat.project_id == p.id and chat.deleted_at is None:
-            return question_out(session, p, row)
-    elif head == "turn":
-        row = session.get(db.Turn, _parse_id(action_id, "turn"))
-        chat = session.get(db.Chat, row.chat_id) if row else None
-        if row and chat and chat.project_id == p.id and chat.deleted_at is None:
-            return turn_action_out(session, p, row)
-    raise HTTPException(404, "Actie niet gevonden")
+    kinds = {"q": (db.Question, question_out), "turn": (db.Turn, turn_action_out)}
+    model, out = kinds.get(action_id.partition("-")[0], (None, None))
+    if model is None:
+        raise HTTPException(404, "Actie niet gevonden")
+    row = session.get(model, _parse_id(action_id, action_id.partition("-")[0]))
+    access.project_chat(session, p, row.chat_id if row else None, "Actie")
+    return out(session, p, row)
 
 
 def _approval(session: Session, p: db.Project, approval_id: str) -> dict:
     row = session.get(db.Approval, _parse_id(approval_id, "apr"))
     turn = session.get(db.Turn, row.turn_id) if row else None
-    chat = session.get(db.Chat, turn.chat_id) if turn else None
-    if not (chat and chat.project_id == p.id and chat.deleted_at is None):
-        raise HTTPException(404, "Goedkeuring niet gevonden")
+    access.project_chat(session, p, turn.chat_id if turn else None, "Goedkeuring")
     return approval_out(session, p, row, turn)
 
 
 def _notification(session: Session, p: db.Project, user: db.User, notification_id: str) -> dict:
     row = session.get(db.Mention, _parse_id(notification_id, "n"))
-    chat = session.get(db.Chat, row.chat_id) if row else None
-    if not (row and row.user_id == user.id and chat and chat.project_id == p.id and chat.deleted_at is None):
-        raise HTTPException(404, "Melding niet gevonden")  # someone else's notification does not exist for you
+    mine = row is not None and row.user_id == user.id  # someone else's notification does not exist for you
+    access.project_chat(session, p, row.chat_id if mine else None, "Melding")
     return notification_out(session, p, row)
 
 
@@ -298,9 +270,8 @@ def notification(project_id: int, notification_id: str, user: db.User = Depends(
 
 def _page(request: Request, session: Session, project_id: int, find) -> RedirectResponse:
     """The web page of an item opens its chat in the app; signed out, it goes through the login and back here."""
-    try:
-        user = current_user(request, session)
-    except HTTPException:
+    user = signed_in_user(request, session)
+    if user is None:
         return RedirectResponse(f"/auth/login?next={quote(request.url.path)}", status_code=302)
     item = find(user, access.member_project(session, user, project_id))
     target = f"/?project={project_id}" + (f"&chat={item['chat_id']}" if item.get("chat_id") else "")

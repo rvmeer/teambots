@@ -104,15 +104,21 @@ def save_refresh_token(session: Session, user_id: int, refresh_token: str) -> No
     session.commit()
 
 
-def current_user(request: Request, session: Session = Depends(db.get_session)) -> db.User:
+def signed_in_user(request: Request, session: Session) -> db.User | None:
+    """The user of this request's login session, or None (no, unknown or expired session)."""
     token = request.cookies.get(SESSION_COOKIE)
     if token:
         row = session.exec(select(db.LoginSession).where(db.LoginSession.token_hash == _hash(token))).first()
-        if row and row.expires_at.replace(tzinfo=None) > db.now().replace(tzinfo=None):
-            user = session.get(db.User, row.user_id)
-            if user:
-                return user
-    raise HTTPException(401, "Niet ingelogd")
+        if row and db.naive_utc(row.expires_at) > db.naive_utc(db.now()):
+            return session.get(db.User, row.user_id)
+    return None
+
+
+def current_user(request: Request, session: Session = Depends(db.get_session)) -> db.User:
+    user = signed_in_user(request, session)
+    if user is None:
+        raise HTTPException(401, "Niet ingelogd")
+    return user
 
 
 @router.get("/auth/login", dependencies=[Depends(rate_limited)])
