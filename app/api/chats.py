@@ -7,7 +7,7 @@ from pydantic import BaseModel
 from sqlalchemy import func
 from sqlmodel import Session, select
 
-from .. import access, agent, db, events, tools
+from .. import access, agent, db, events, router as mention_router, tools
 from ..auth import current_user
 
 router = APIRouter(prefix="/api")
@@ -189,7 +189,14 @@ async def post_message(chat_id: int, body: MessageIn, user: db.User = Depends(cu
         raise HTTPException(409, "Deze chat is gearchiveerd")
     if not body.content.strip():
         raise HTTPException(400, "Leeg bericht")
-    m = agent.add_message(session, p.id, chat_id=c.id, author_user_id=user.id, kind="text", content=body.content)
+    content, meta = body.content, {}
+    if p.auto_mention and not agent.names_anyone(content) and not agent.has_open_question(session, c.id, user.id):
+        hit = await mention_router.suggest(session, p, c.id, user, content)
+        if hit is not None:
+            content = f"@{hit.handle} {content}"
+            meta = {"auto_mention": {"handle": hit.handle, "confidence": hit.confidence}}
+    m = agent.add_message(session, p.id, chat_id=c.id, author_user_id=user.id, kind="text", content=content,
+                          meta=meta)
     agent.on_human_message(session, p, m)
     return agent.message_out(session, m)
 

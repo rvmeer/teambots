@@ -166,6 +166,18 @@ def _start_turn(session: Session, project: db.Project, bot: db.Bot, message: db.
     return turn
 
 
+def has_open_question(session: Session, chat_id: int, user_id: int) -> bool:
+    """A bot asked this person something here that is still open: their next message goes back to that bot."""
+    since = db.now() - timedelta(hours=QUESTION_HOURS)
+    return session.exec(select(db.Question.id).where(
+        db.Question.chat_id == chat_id, db.Question.user_id == user_id, db.Question.answered_at == None,  # noqa: E711
+        db.Question.created_at >= since).limit(1)).first() is not None
+
+
+def names_anyone(text: str) -> bool:
+    return bool(_MENTION.search(text or ""))
+
+
 def on_human_message(session: Session, project: db.Project, message: db.Message) -> list[db.Turn]:
     """Start a queued turn for every bot named in a person's message, or, when it names no bot and no person, for
     the bot that most recently asked this person something here. Must run on the event loop."""

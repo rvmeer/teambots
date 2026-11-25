@@ -114,3 +114,24 @@ async def responses(request: Request, api_key: str = Header(default="", alias="a
                 {"type": "output_text", "text": f"ECHO[{body['model']}]: {text}"}]}]
     return {"id": "resp_x", "object": "response", "model": body["model"], "output": out,
             "usage": {"input_tokens": 1, "output_tokens": 1}}
+
+
+DECISION: dict = {"answer": None, "delay": 0.0}  # tests set the next answer of the decision endpoint
+
+
+@app.post("/providers/microsoft/v1/systemone")
+async def systemone(request: Request, api_key: str = Header(default="", alias="api-key")):
+    """Microsoft-Decision: answers each choice question with DECISION["answer"] (a dict with choice, confidence,
+    probabilities), or with the fallback option at 1.0."""
+    if api_key != API_KEY:
+        raise HTTPException(401, "bad key")
+    body = await request.json()
+    SEEN["requests"] = (SEEN["requests"] + [body])[-50:]
+    if DECISION["delay"]:
+        await asyncio.sleep(DECISION["delay"])
+    answers = {}
+    for name, q in body["questions"].items():
+        options = list(q["criteria"])
+        answer = DECISION["answer"] or {"choice": options[-1], "confidence": 1.0, "probabilities": {options[-1]: 1.0}}
+        answers[name] = {"type": q["type"], **answer}
+    return {"model": body["model"], "answers": answers}

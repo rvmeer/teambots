@@ -730,7 +730,18 @@ function renderMessage(m) {
     <div class="who"><span class="av ${isBot ? 'bot' : ''}">${initials(m.author.name)}</span>${esc(m.author.name)}<time>${timeOf(m.created_at)}</time></div>
     <div class="body"></div></div>`);
   el.querySelector('.body').innerHTML = md(m.content);
+  markAutoMention(el, m);
   return el;
+}
+
+// A mention TeamBots added itself (router.py) looks different, with how sure the model was.
+function markAutoMention(el, m) {
+  const auto = m.meta && m.meta.auto_mention;
+  if (!auto) return;
+  const span = [...el.querySelectorAll('.body .mention')].find((s) => s.textContent.slice(1).toLowerCase() === auto.handle);
+  if (!span) return;
+  span.classList.add('auto');
+  span.title = `Automatisch toegevoegd (${Math.round((auto.confidence || 0) * 100)}% zeker)`;
 }
 
 function renderRunning() {
@@ -777,7 +788,8 @@ function renderComposer() {
   }
   const el = h(`<form class="composer"><textarea rows="1" placeholder="Bericht aan het team, of @bot ..."></textarea>
     <div class="crow"><button type="button" class="cbtn" title="Bestand toevoegen">📎</button>
-    <span class="hint">Enter verstuurt, Shift+Enter nieuwe regel. Bots reageren alleen op @naam.</span>
+    <span class="hint">Enter verstuurt, Shift+Enter nieuwe regel. ${S.project && S.project.auto_mention && S.project.auto_mention.enabled
+      ? 'Zonder @ kiest TeamBots zelf een ontvanger als het zeker genoeg is.' : 'Bots reageren alleen op @naam.'}</span>
     <button class="send" title="Versturen" disabled>↑</button></div>
     <input type="file" hidden multiple></form>`);
   dock.append(el);
@@ -983,6 +995,7 @@ function renderSettings() {
       <label class="field"><span>AGENTS.md</span><textarea name="agents_md" rows="10" class="mono">${esc(p.agents_md)}</textarea>
         <small>Gedeelde instructies voor alle bots in dit project. Elk lid kan dit aanpassen.</small></label>
       <button class="btn primary">Opslaan</button></form>
+    <h2>Automatische @mention <span class="beta">beta</span></h2><div id="automention"></div>
     <h2>Coding-runs</h2><div id="coding"></div>
     <h2>Repo-koppeling</h2><div id="scm"></div>
     <h2>Leden</h2><div id="members"></div>
@@ -994,10 +1007,27 @@ function renderSettings() {
     await api(`/api/projects/${p.id}`, { method: 'PATCH', body: { name: f.name.value, description: f.description.value, agents_md: f.agents_md.value } });
     await loadProjects(); await refreshProject(); toast('Opgeslagen');
   });
+  renderAutoMention(owner);
   renderCoding(owner);
   renderScm(owner);
   guard(renderMembers)(owner);
   if (owner) { guard(renderInvites)(); $('#newInvite').onclick = guard(async () => { await api(`/api/projects/${p.id}/invites`, { method: 'POST' }); await renderInvites(); }); }
+}
+
+// A message without @ gets one when the router model is sure enough; owner only, as each message costs a model call.
+function renderAutoMention(owner) {
+  const p = S.project; const box = $('#automention'); const a = p.auto_mention;
+  if (!box || !a) return;
+  const why = 'Beta, standaard uit. Een bericht zonder @ gaat dan naar de persoon of bot voor wie het volgens het gesprek bedoeld is, als het model zeker genoeg is. Zo\'n mention is gestippeld.';
+  if (!a.available) { box.innerHTML = `<div class="li"><div class="tx">Niet beschikbaar<small>Op deze server is geen routermodel ingesteld (TB_ROUTER_MODEL).</small></div></div>`; return; }
+  box.innerHTML = `<label class="check ${owner ? '' : 'off'}"><input type="checkbox" name="auto_mention" ${a.enabled ? 'checked' : ''} ${owner ? '' : 'disabled'}><span>Ontvanger automatisch kiezen
+    <small>${why}${owner ? '' : ' Alleen een eigenaar kan dit aanpassen.'}</small></span></label>`;
+  if (!owner) return;
+  const cb = box.querySelector('input');
+  cb.onchange = guard(async () => {
+    await api(`/api/projects/${p.id}`, { method: 'PATCH', body: { auto_mention: cb.checked } });
+    await refreshProject(); toast(cb.checked ? 'Automatische mention staat aan' : 'Automatische mention staat uit');
+  });
 }
 
 // How many coding bots may run at the same time; owner only. Empty follows the advice for the computer's size.
