@@ -67,7 +67,10 @@ input[type=checkbox] { width:16px; height:16px; accent-color:var(--btn); flex:no
 
 /* shell */
 #app { height:100%; display:flex; }
-#side { width:264px; flex:none; background:var(--side); border-right:1px solid var(--line); display:flex; flex-direction:column; padding:10px 8px 8px; min-height:0; }
+#side { width:var(--sidew, 264px); flex:none; background:var(--side); border-right:1px solid var(--line); display:flex; flex-direction:column; padding:10px 8px 8px; min-height:0; }
+#sideGrip { flex:none; width:6px; margin:0 -3px; position:relative; z-index:5; cursor:col-resize; }
+#sideGrip:hover, body.resizing #sideGrip { background:var(--s3); }
+body.resizing { cursor:col-resize; user-select:none; }
 .brand { display:flex; align-items:center; gap:10px; padding:2px 4px 10px 6px; }
 .brand strong { flex:1; font-size:15.5px; letter-spacing:-.01em; }
 .nav, .item, .project, .me { display:flex; align-items:center; gap:10px; width:100%; text-align:left; border-radius:10px; padding:7px 9px; color:var(--ink2); font-size:14px; min-height:36px; }
@@ -208,6 +211,8 @@ dialog.dlg h2 { font-size:18px; margin:0 0 14px; letter-spacing:-.01em; }
 @media (max-width: 860px) {
   #side { position:fixed; inset:0 auto 0 0; z-index:50; transform:translateX(-100%); transition:transform .18s; box-shadow:var(--shadow); }
   #app.sideopen #side { transform:none; }
+  #sideGrip { display:none; }
+  #side { max-width:85vw; }
   #menuBtn { display:inline-grid; }
   #col, #dock { padding-left:16px; padding-right:16px; }
 }

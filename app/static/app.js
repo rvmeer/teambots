@@ -436,12 +436,36 @@ function render() {
   if (!S.me) { root.replaceChildren(renderAuth()); return; }
   if (!$('#app')) {
     root.replaceChildren(h(`<div id="app">
-      <aside id="side"></aside>
+      <aside id="side"></aside><div id="sideGrip" title="Sleep om de zijbalk breder of smaller te maken; dubbelklik zet hem terug"></div>
       <main id="main"><div id="top"></div><div id="view"><div id="col"></div></div><div id="dock"></div></main>
     </div>`));
   }
   renderSide(); renderTop(); renderView(); syncUnread();
 }
+
+// The sidebar width can be dragged with the grip on its right edge and is remembered per browser.
+const SIDE_W = { min: 200, def: 264, max: 560 };
+function setSideWidth(w, save) {
+  const v = Math.round(Math.max(SIDE_W.min, Math.min(SIDE_W.max, w)));
+  document.documentElement.style.setProperty('--sidew', `${v}px`);
+  if (save) { try { if (v === SIDE_W.def) localStorage.removeItem('tb-sidew'); else localStorage.setItem('tb-sidew', String(v)); } catch (x) { /* private mode */ } }
+}
+try { const w = +localStorage.getItem('tb-sidew'); if (w) setSideWidth(w); } catch (x) { /* private mode */ }
+document.addEventListener('pointerdown', (ev) => {
+  const grip = ev.target.closest && ev.target.closest('#sideGrip');
+  if (!grip || ev.button !== 0) return;
+  ev.preventDefault();
+  const side = $('#side'); const startX = ev.clientX; const startW = side.getBoundingClientRect().width;
+  document.body.classList.add('resizing');
+  const move = (e) => setSideWidth(startW + e.clientX - startX);
+  const up = (e) => {
+    document.removeEventListener('pointermove', move); document.removeEventListener('pointerup', up);
+    document.body.classList.remove('resizing');
+    setSideWidth(startW + e.clientX - startX, true);
+  };
+  document.addEventListener('pointermove', move); document.addEventListener('pointerup', up);
+});
+document.addEventListener('dblclick', (ev) => { if (ev.target.id === 'sideGrip') setSideWidth(SIDE_W.def, true); });
 
 function renderAuth() {
   const qs = new URLSearchParams(location.search);
@@ -485,7 +509,7 @@ function renderSide() {
     // The current project as a card; it opens a list of the other projects.
     const chev = '<svg class="chev" width="14" height="14" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 6l4 4 4-4" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>';
     const pick = h(`<div class="pswitch"><button class="project on" aria-haspopup="listbox" aria-expanded="false">
-      <span class="pname"><b>${esc(cur ? cur.name : 'Kies een project')}</b><small>${cur ? sub(cur) : `${S.projects.length} projecten`}</small></span>
+      <span class="pname"><b title="${esc(cur ? cur.name : '')}">${esc(cur ? cur.name : 'Kies een project')}</b><small>${cur ? sub(cur) : `${S.projects.length} projecten`}</small></span>
       ${badge(S.projects.reduce((n, x) => n + (cur && x.id === cur.id ? 0 : x.unread || 0), 0))}${chev}</button><div class="plist" role="listbox" hidden></div></div>`);
     const btn = pick.querySelector('button'); const list = pick.querySelector('.plist');
     for (const pr of S.projects) {
@@ -513,7 +537,7 @@ function renderSide() {
   if (p) {
     sc.append(h(`<div class="sec">Chats <button class="ib" id="newChat" title="Nieuwe chat">+</button></div>`));
     const chatItem = (c) => {
-      const it = h(`<div class="item ${c.archived ? 'archived' : ''} ${S.view === 'chat' && S.chatId === c.id ? 'on' : ''}"><span class="lead">#</span><span class="grow">${esc(c.name)}</span>
+      const it = h(`<div class="item ${c.archived ? 'archived' : ''} ${S.view === 'chat' && S.chatId === c.id ? 'on' : ''}"><span class="lead">#</span><span class="grow" title="${esc(c.name)}">${esc(c.name)}</span>
         ${busyDot(c)}${badge(c.unread)}<button class="ib more" title="Chat-opties">⋯</button></div>`);
       it.onclick = guard(() => { closeSide(); return openChat(c.id); });
       it.querySelector('.more').onclick = (ev) => { ev.stopPropagation(); chatMenu(ev.currentTarget, c); };
