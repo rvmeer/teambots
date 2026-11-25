@@ -234,6 +234,11 @@ function wsImage(_, alt, path) {
   const url = `/api/projects/${S.project ? S.project.id : 0}/workspace?path=${encodeURIComponent(p)}`;
   return `<a href="${url}" target="_blank" rel="noopener" class="chatimg"><img src="${url}" alt="${alt}" title="${alt || esc(p)}" loading="lazy"></a>`;
 }
+// Text emoticons like :-) become emoji, only as a separate word (not inside URLs or code).
+const EMOTICONS = { ':-)': '🙂', ':)': '🙂', ';-)': '😉', ';)': '😉', ':-D': '😄', ':D': '😄', 'xD': '😆', 'XD': '😆',
+  ':-(': '🙁', ':(': '🙁', ":'(": '😢', ':-P': '😛', ':P': '😛', ':-p': '😛', ':p': '😛', ':-O': '😮', ':O': '😮', ':-o': '😮', ':o': '😮',
+  ':-/': '😕', ':-|': '😐', ':|': '😐', '8-)': '😎', 'B-)': '😎', ':-*': '😘', '&lt;3': '❤️', '&lt;/3': '💔', '^^': '😊', '^_^': '😊' };
+const EMO_RE = new RegExp(`(^|\\s)(${Object.keys(EMOTICONS).sort((x, y) => y.length - x.length).map((k) => k.replace(/[.*+?^${}()|[\]\\\/]/g, '\\$&')).join('|')})(?=$|\\s|[.,!?])`, 'g');
 function inline(s) {
   const codes = [];
   return esc(s)
@@ -247,6 +252,7 @@ function inline(s) {
     .replace(/(^|[^\w])_(?=\S)([^_\n]*?\S)_(?!\w)/g, '$1<em>$2</em>')
     .replace(/~~(?=\S)([^~\n]*?\S)~~/g, '<del>$1</del>')
     .replace(/(^|[\s(])(@[a-z0-9][a-z0-9-]*)/gi, (_, pre, m) => `${pre}<span class="mention${m.slice(1).toLowerCase() === myHandle() ? ' mention-me' : ''}">${m}</span>`)
+    .replace(EMO_RE, (_, pre, e) => pre + EMOTICONS[e])
     .replace(/\u0000(\d+)\u0000/g, (_, n) => codes[+n]);
 }
 function myHandle() {
