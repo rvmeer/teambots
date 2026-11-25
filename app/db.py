@@ -54,6 +54,7 @@ class Project(SQLModel, table=True):
     created_at: datetime = Field(default_factory=now)
     memory_gb: int = 2  # memory of the project computer; set by TeamBots admins
     max_parallel_coding: Optional[int] = None  # coding runs at the same time; None follows the advice (coding.py)
+    auto_mention: bool = False  # a message without @ gets one when the router model is sure enough (router.py)
 
 
 class Membership(SQLModel, table=True):
@@ -108,6 +109,8 @@ class Message(SQLModel, table=True):
     turn_id: Optional[int] = Field(default=None, foreign_key="turn.id")
     kind: str = "text"  # text | step | approval | error | relogin
     content: str = ""
+    # Extra data per kind; a person's text message that got an automatic @mention has
+    # meta["auto_mention"] = {"handle", "confidence"} (router.py).
     meta: dict = Field(default_factory=dict, sa_column=Column(JSON))
     created_at: datetime = Field(default_factory=now)
 
@@ -213,7 +216,8 @@ def get_engine():
 _ADDED_COLUMNS = {"membership": {"handle": "VARCHAR NOT NULL DEFAULT ''",
                                  "description": "VARCHAR NOT NULL DEFAULT ''"},
                   "bot": {"kind": "VARCHAR NOT NULL DEFAULT 'chat'", "engine": "VARCHAR NOT NULL DEFAULT ''"},
-                  "project": {"memory_gb": "INTEGER NOT NULL DEFAULT 2", "max_parallel_coding": "INTEGER"},
+                  "project": {"memory_gb": "INTEGER NOT NULL DEFAULT 2", "max_parallel_coding": "INTEGER",
+                              "auto_mention": "BOOLEAN NOT NULL DEFAULT 0"},
                   "chat": {"deleted_at": "DATETIME", "created_by": "INTEGER", "archived_at": "DATETIME"},
                   "turn": {"progress": "JSON", "waiting_for": "VARCHAR NOT NULL DEFAULT ''", "task_by": "INTEGER"},
                   "usertoken": {"account": "VARCHAR NOT NULL DEFAULT ''"}}

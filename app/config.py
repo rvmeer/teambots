@@ -26,3 +26,10 @@ DEVOPS_ORG = os.environ.get("TB_DEVOPS_ORG", "ictnv")
 TIMEZONE = os.environ.get("TB_TIMEZONE", "Europe/Amsterdam")
 # Password-less login by email for tests and local development. Never set this on a server.
 DEV_LOGIN = _flag("TB_DEV_LOGIN")
+# Automatic @mention (app/router.py): a Microsoft-Decision deployment in the same Foundry resource guesses who a
+# message without @ is meant for. Empty: the feature is off everywhere.
+ROUTER_MODEL = os.environ.get("TB_ROUTER_MODEL", "")
+ROUTER_THRESHOLD_HUMAN = float(os.environ.get("TB_ROUTER_THRESHOLD_HUMAN", "0.75"))
+ROUTER_THRESHOLD_BOT = float(os.environ.get("TB_ROUTER_THRESHOLD_BOT", "0.85"))  # a bot starts work at once
+ROUTER_MARGIN = float(os.environ.get("TB_ROUTER_MARGIN", "0.2"))  # lead of the top choice over number two
+ROUTER_TIMEOUT = float(os.environ.get("TB_ROUTER_TIMEOUT", "3"))  # seconds; on timeout the message goes as is
