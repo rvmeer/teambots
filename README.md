@@ -108,7 +108,7 @@ Manage the VM with `az vm run-command invoke -g rg-teambots -n vm-teambots --com
 | `TB_KEYVAULT_URL` | Key Vault holding `teambots-admins`, `teambots-secret-key`, `teambots-entra-client-secret` |
 | `TB_FOUNDRY_ENDPOINT`, `TB_FOUNDRY_RESOURCE_ID` | AI Foundry for chat and for the list of deployments |
 | `TB_ROUTER_MODEL` | Microsoft-Decision deployment in the same Foundry resource for the automatic @mention (deploy default `router-decision`; empty: off). Per project an owner switches it on |
-| `TB_ROUTER_THRESHOLD_HUMAN`, `TB_ROUTER_THRESHOLD_BOT`, `TB_ROUTER_MARGIN`, `TB_ROUTER_TIMEOUT` | When a guess becomes a mention: 0.75 for a person, 0.85 for a bot, at least 0.2 ahead of number two, within 3 s. Calibrate with `python -m scripts.eval_router` |
+| `TB_ROUTER_THRESHOLD_HUMAN`, `TB_ROUTER_THRESHOLD_BOT`, `TB_ROUTER_MARGIN`, `TB_ROUTER_TIMEOUT` | When a guess becomes a mention: 0.75 for a person, 0.85 for a bot, at least 0.2 ahead of number two, within 3 s. Calibrate with `python -m app.eval_router` |
 | `TB_SANDBOX` | `docker` (production, via sandboxd) or `local` (development) |
 | `TB_IDLE_MINUTES` | Stop a project computer after this long without use (default 120) |
 | `TB_DEVOPS_ORG` | Default DevOps organisation (`ictnv`) |

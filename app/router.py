@@ -78,7 +78,7 @@ def _history(session: Session, chat_id: int, names: dict, upto_id: int | None) -
 def build_request(session: Session, project: db.Project, chat_id: int, author: db.User, text: str,
                   upto_id: int | None = None):
     """(state, criteria, handle -> is_bot), or None when there is nobody to choose. The history is the chat so
-    far, or only what came before message upto_id (scripts/eval_router.py)."""
+    far, or only what came before message upto_id (app/eval_router.py)."""
     entries, criteria, kinds = _participants(session, project.id, author.id)
     if not criteria:
         return None

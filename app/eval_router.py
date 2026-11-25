@@ -1,7 +1,10 @@
 """Calibrate the automatic @mention on real chats: take people's messages that start with an explicit @handle,
 remove it, let the router model guess the recipient, and report accuracy and coverage per threshold, and latency.
 
-    TB_ROUTER_MODEL=router-decision python -m scripts.eval_router [--project ID] [--limit 200]
+    TB_ROUTER_MODEL=router-decision python -m app.eval_router [--project ID] [--limit 200]
+    TB_ROUTER_MODEL=router-decision python -m app.eval_router --smoke   # one made-up conversation, no database
+
+In production: docker compose exec app python -m app.eval_router --smoke (the container has the managed identity).
 
 Reads the TeamBots database (TB_DB_URL / TB_DATA_DIR) and calls the decision model with the server's credential.
 Only reads; nothing is written to the database or the chats.
@@ -41,8 +44,6 @@ def samples(session: Session, project_id: int | None, limit: int) -> list[tuple[
 
 
 async def run(project_id: int | None, limit: int) -> None:
-    if not config.ROUTER_MODEL:
-        raise SystemExit("Zet TB_ROUTER_MODEL op de deployment-naam van het decision-model")
     results, latencies, errors = [], [], 0
     with Session(db.get_engine()) as session:
         for m, expected, text in samples(session, project_id, limit):
@@ -82,12 +83,31 @@ async def run(project_id: int | None, limit: int) -> None:
                   f"{sum(r[0] == r[1] for r in bots):5d}")
 
 
+async def smoke() -> None:
+    """One call with a made-up conversation: shows the raw answer, the decision and the latency."""
+    state = {"deelnemers": [{"id": "ralf", "naam": "Ralf", "soort": "mens", "rol": "architect"},
+                            {"id": "koen", "naam": "Koen", "soort": "mens", "rol": "ontwikkelaar"},
+                            {"id": "code", "naam": "code", "soort": "bot", "rol": "schrijft en test code"}],
+             "gespreksgeschiedenis": [{"afzender": "code", "tekst": "@ralf hoe heet de deployment in Foundry?"}],
+             "nieuw_bericht": {"afzender": "ralf", "tekst": "router-decision, je kunt nu testen"}}
+    criteria = {"koen": "Het bericht is gericht aan Koen (mens), of reageert op wat die zei of vroeg.",
+                "code": "Het bericht vraagt de bot code iets te doen, of beantwoordt een vraag van die bot.",
+                router.GENERAL: "Het bericht is aan de hele groep gericht, of het is onduidelijk wie bedoeld wordt."}
+    start = time.monotonic()
+    answer = await router.ask(state, criteria)
+    print(f"{answer}\nlatency {time.monotonic() - start:.2f} s, verwacht 'code'; "
+          f"mention: {router.decide(answer, {'koen': False, 'code': True})}")
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--project", type=int)
     ap.add_argument("--limit", type=int, default=200)
+    ap.add_argument("--smoke", action="store_true", help="one made-up conversation, no database")
     args = ap.parse_args()
-    asyncio.run(run(args.project, args.limit))
+    if not config.ROUTER_MODEL:
+        raise SystemExit("Zet TB_ROUTER_MODEL op de deployment-naam van het decision-model")
+    asyncio.run(smoke() if args.smoke else run(args.project, args.limit))
 
 
 if __name__ == "__main__":
