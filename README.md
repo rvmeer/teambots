@@ -43,6 +43,20 @@ The design is in `docs/superpowers/specs/2026-11-20-teambots-azure-design.md`, t
 
   What a bot may do on GitHub is always the smallest of three things: the repo is in the app's installation, the app's permissions allow the action, and the GitHub account of the person who addresses the bot has those rights on the repo itself (owner, collaborator, organisation base permission, team or role). Someone with read access can clone through a bot but not push. A project link stores only the account and the chosen repos, no installation or token; the project settings warn when a linked repo is no longer reachable with your own account. People see which GitHub account they linked ("Gekoppeld als @login"); a 401 from GitHub shows the "Koppel GitHub" card again, and a 403 or 404 tells the bot which condition is missing. Organisations with **SAML SSO** only count when the token is authorised for them: link GitHub with an active SSO session for that organisation, otherwise its repos behave as if there is no access (404).
 
+## Read-only API for assistants
+
+`app/api/v1.py`: JSON for an assistant (or a status overview) that wants the state of a project in one call instead of reading chat by chat. Only `GET`; approving, posting and changing stay in the app. Sign-in is the same Microsoft login (the `tb_session` cookie); a personal read-only token is not there yet.
+
+| URL | What |
+|---|---|
+| `GET /api/v1/projects` | your projects (id, name) |
+| `GET /api/v1/projects/{projectId}/status` | `open_actions` (a bot's open question to a person, a bot busy with a task) and `pending_approvals` |
+| `GET /api/v1/me/notifications[?include_read=true]` | messages that name you and approval cards for you, over all projects; unread unless asked |
+| `GET /api/v1/me/approvals` | approvals that wait for you, over all projects |
+| `GET /api/v1/projects/{projectId}/{actions\|approvals\|notifications}/{id}` | one item, also after it is closed (`status`) |
+
+Ids are stable: a prefix and the database id (`q-12` open question, `turn-34` bot task, `apr-5` approval, `n-78` notification), so they do not change when a text changes. Every item has `url`, a web page on the same path without `/api/v1` that opens the chat it comes from (through the login when signed out), and `api_url`. Items carry `project`, `project_id`, `channel` (the chat), `chat_id`, `message_id`, `since` (ISO 8601, UTC), and for actions `title` and `waiting_on` (with `waiting_on_type` person or bot, and `waiting_on_handle`).
+
 ## Running locally
 
 ```bash
