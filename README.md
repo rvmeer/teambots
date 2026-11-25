@@ -55,7 +55,7 @@ The design is in `docs/superpowers/specs/2026-11-20-teambots-azure-design.md`, t
 | `GET /api/v1/me/approvals` | approvals that wait for you, over all projects |
 | `GET /api/v1/projects/{projectId}/{actions\|approvals\|notifications}/{id}` | one item, also after it is closed (`status`) |
 
-Ids are stable: a prefix and the database id (`q-12` open question, `turn-34` bot task, `apr-5` approval, `n-78` notification), so they do not change when a text changes. Every item has `url`, a web page on the same path without `/api/v1` that opens the chat it comes from (through the login when signed out), and `api_url`. Items carry `project`, `project_id`, `channel` (the chat), `chat_id`, `message_id`, `since` (ISO 8601, UTC), and for actions `title` and `waiting_on` (with `waiting_on_type` person or bot, and `waiting_on_handle`).
+Ids are stable: a prefix and the database id (`q-12` open question, `turn-34` bot task, `apr-5` approval, `n-78` notification, `p-3` project), so they do not change when a text changes. Every item, in every endpoint, has the same fields: `id`, `type` (question, bot_task, approval, mention), `status` (open or closed) with `outcome` (how it closed), `title`, `summary`, `project`, `project_id`, `channel` (the chat), `chat_id`, `message_id`, `since`, `from`/`from_type`, `bot`, `tool`, `waiting_on`/`waiting_on_type` (person or bot)/`waiting_on_handle`, `url` and `api_url`; a field that does not apply is `null`. `url` is a web page on the same path without `/api/v1` that opens the chat the item comes from (through the login when signed out). Every response has `generated_at`; all times are ISO 8601 in UTC (`2026-11-25T12:00:00Z`).
 
 ## Running locally
 

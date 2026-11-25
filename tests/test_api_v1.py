@@ -28,7 +28,8 @@ def _seed(pid, chat, bot_id):
     with Session(db.get_engine()) as s:
         ralf, koen = _user(s, "ralf@ict.nl"), _user(s, "koen@ict.nl")
         ask = db.Message(chat_id=chat, author_bot_id=bot_id, content="@koen welke branch moet ik gebruiken?")
-        trigger = db.Message(chat_id=chat, author_user_id=ralf.id, content="@dev Drie Key Vault-secrets zetten\nen meer")
+        trigger = db.Message(chat_id=chat, author_user_id=ralf.id,
+                             content="@dev Drie Key Vault-secrets zetten\nen meer")
         card = db.Message(chat_id=chat, author_bot_id=bot_id, kind="approval", content="Dev wil scm_push uitvoeren")
         s.add_all([ask, trigger, card])
         s.commit()
@@ -60,10 +61,12 @@ def test_status_lists_open_actions_and_approvals_with_stable_ids(login):
     assert (q["waiting_on"], q["waiting_on_type"], q["waiting_on_handle"]) == ("Koen van Wijk", "person", "koen")
     assert q["channel"] == "Algemeen" or q["channel"]  # the project's first chat
     assert ISO.match(q["since"]) and q["url"] == f"/projects/{pid}/actions/q-{qid}"
-    assert q["api_url"] == f"/api/v1/projects/{pid}/actions/q-{qid}" and q["status"] == "open"
+    assert q["api_url"] == f"/api/v1/projects/{pid}/actions/q-{qid}" and (q["status"], q["outcome"]) == ("open", None)
+    assert (q["from"], q["from_type"], q["bot"]) == ("Dev", "bot", "Dev")
     t = actions[f"turn-{tid}"]
     assert t["title"] == "@dev Drie Key Vault-secrets zetten" and t["waiting_on"] == "Dev"
-    assert t["waiting_on_type"] == "bot" and t["requested_by"] == "Ralf van Meer"
+    assert t["waiting_on_type"] == "bot" and (t["from"], t["from_type"]) == ("Ralf van Meer", "person")
+    assert t["summary"] == "denkt na"
     (a,) = body["pending_approvals"]
     assert a["id"] == f"apr-{aid}" and a["waiting_on"] == "Ralf van Meer" and a["tool"] == "scm_push"
     assert a["summary"] == "feature/approval-badge" and a["url"] == f"/projects/{pid}/approvals/apr-{aid}"
@@ -83,15 +86,15 @@ def test_ids_stay_the_same_when_the_text_changes_and_items_stay_reachable_when_c
     assert body["id"] == f"q-{qid}" and body["title"] == "@koen andere tekst"
 
     koen.post(f"/api/chats/{chat}/messages", json={"content": "feature/x"})  # answers the question
-    assert koen.get(f"/api/v1/projects/{pid}/actions/q-{qid}").json()["status"] == "answered"
+    assert koen.get(f"/api/v1/projects/{pid}/actions/q-{qid}").json()["outcome"] == "answered"
     assert f"q-{qid}" not in {a["id"] for a in koen.get(f"/api/v1/projects/{pid}/status").json()["open_actions"]}
     with Session(db.get_engine()) as s:
         appr = s.get(db.Approval, aid)
         appr.status = "allow_once"
         s.add(appr)
         s.commit()
-    assert ralf.get(f"/api/v1/projects/{pid}/approvals/apr-{aid}").json()["status"] == "allow_once"
-    assert ralf.get("/api/v1/me/approvals").json() == {"approvals": []}
+    assert ralf.get(f"/api/v1/projects/{pid}/approvals/apr-{aid}").json()["outcome"] == "allow_once"
+    assert ralf.get("/api/v1/me/approvals").json()["approvals"] == []
 
 
 def test_old_questions_are_not_open(login):
@@ -104,7 +107,7 @@ def test_old_questions_are_not_open(login):
         s.add(q)
         s.commit()
     assert f"q-{qid}" not in {a["id"] for a in koen.get(f"/api/v1/projects/{pid}/status").json()["open_actions"]}
-    assert koen.get(f"/api/v1/projects/{pid}/actions/q-{qid}").json()["status"] == "expired"
+    assert koen.get(f"/api/v1/projects/{pid}/actions/q-{qid}").json()["outcome"] == "expired"
 
 
 def test_my_notifications_and_approvals_are_per_person_over_all_projects(login):
@@ -121,28 +124,31 @@ def test_my_notifications_and_approvals_are_per_person_over_all_projects(login):
     assert {(n["project"], n["type"]) for n in mine} == {("Teambots", "mention"), ("Ander", "mention")}
     first = mine[0]  # newest first
     assert first["project"] == "Ander" and first["from"] == "Ralf van Meer" and first["bot"] is None
-    assert first["summary"] == "@koen kijk je hiernaar?" and ISO.match(first["since"])
+    assert first["title"] == first["summary"] == "@koen kijk je hiernaar?" and ISO.match(first["since"])
     assert first["url"] == f"/projects/{other['id']}/notifications/{first['id']}"
     bot_n = mine[1]
-    assert bot_n["bot"] == "Dev" and bot_n["from"] == "Dev"
+    assert bot_n["bot"] == "Dev" and (bot_n["from"], bot_n["from_type"]) == ("Dev", "bot")
+    assert bot_n["waiting_on"] == "Koen van Wijk"
 
     (n,) = ralf.get("/api/v1/me/notifications").json()["notifications"]
-    assert n["type"] == "approval" and n["summary"] == "Dev wil scm_push uitvoeren"
+    assert n["type"] == "approval" and n["title"] == "Dev wil scm_push uitvoeren" and n["tool"] == "scm_push"
     (a,) = ralf.get("/api/v1/me/approvals").json()["approvals"]
     assert a["id"] == f"apr-{aid}" and a["project"] == "Teambots" and a["bot"] == "Dev"
-    assert koen.get("/api/v1/me/approvals").json() == {"approvals": []}  # only who addressed the bot decides
+    assert koen.get("/api/v1/me/approvals").json()["approvals"] == []  # only who addressed the bot decides
 
     koen.post(f"/api/chats/{chat}/read")
     unread = koen.get("/api/v1/me/notifications").json()["notifications"]
     assert [n["project"] for n in unread] == ["Ander"]
     every = koen.get("/api/v1/me/notifications?include_read=true").json()["notifications"]
-    assert {n["status"] for n in every} == {"read", "unread"}
+    assert {(n["status"], n["outcome"]) for n in every} == {("open", None), ("closed", "read")}
 
     # someone else's notification does not exist for you
     assert koen.get(f"/api/v1/projects/{pid}/notifications/{n['id']}").status_code == 404
     assert ralf.get(f"/api/v1/projects/{pid}/notifications/{n['id']}").json()["type"] == "approval"
     projects = koen.get("/api/v1/projects").json()["projects"]
-    assert [p["name"] for p in projects] == ["Teambots", "Ander"]
+    assert [p["project"] for p in projects] == ["Teambots", "Ander"]
+    assert projects[0] == {"id": f"p-{pid}", "project": "Teambots", "project_id": pid, "since": projects[0]["since"],
+                           "url": f"/projects/{pid}", "api_url": f"/api/v1/projects/{pid}/status"}
 
 
 def test_access_and_read_only(login, client):
@@ -196,3 +202,41 @@ def test_a_real_bot_question_shows_up(login, agent_env):
     actions = wait_for(lambda: [a for a in koen.get(f"/api/v1/projects/{pid}/status").json()["open_actions"]
                                 if a["type"] == "question"])
     assert actions[0]["waiting_on_handle"] == "koen" and actions[0]["bot"] == "Dev"
+
+
+def test_the_routes_are_in_the_main_app_behind_the_login(client):
+    for url in ("/api/v1/projects", "/api/v1/projects/1/status", "/api/v1/me/notifications", "/api/v1/me/approvals",
+                "/api/v1/projects/1/actions/q-1", "/api/v1/projects/1/approvals/apr-1",
+                "/api/v1/projects/1/notifications/n-1"):
+        r = client.get(url)
+        assert r.status_code == 401 and r.json() == {"detail": "Niet ingelogd"}, url  # same as the rest of the app
+    r = client.get("/projects/1/actions/q-1", follow_redirects=False)  # the web page: through the login
+    assert r.status_code == 302 and r.headers["location"].startswith("/auth/login?next=")
+    client.cookies.set("tb_session", "verzonnen")
+    assert client.get("/api/v1/me/approvals").status_code == 401
+
+
+def test_every_endpoint_gives_items_in_the_same_shape(login):
+    from app.api.v1 import ITEM_FIELDS
+    ralf, koen, pid, chat = _project(login)
+    bot = make_bot(ralf, pid, "Dev")
+    qid, tid, aid = _seed(pid, chat, bot["id"])
+    lists = [ralf.get(f"/api/v1/projects/{pid}/status").json(), ralf.get("/api/v1/me/notifications").json(),
+             ralf.get("/api/v1/me/approvals").json(), koen.get("/api/v1/me/notifications").json()]
+    for body in lists + [ralf.get("/api/v1/projects").json()]:
+        assert ISO.match(body["generated_at"])
+    items = [i for body in lists for key in ("open_actions", "pending_approvals", "notifications", "approvals")
+             for i in body.get(key, [])]
+    items += [ralf.get(f"/api/v1/projects/{pid}/{kind}/{i}").json()
+              for kind, i in (("actions", f"q-{qid}"), ("actions", f"turn-{tid}"), ("approvals", f"apr-{aid}"))]
+    assert {i["type"] for i in items} == {"question", "bot_task", "approval", "mention"}
+    for i in items:
+        assert tuple(i) == ITEM_FIELDS, i
+        assert ISO.match(i["since"]) and i["status"] in ("open", "closed")
+        assert i["url"].startswith(f"/projects/{pid}/") and i["api_url"] == "/api/v1" + i["url"]
+        assert i["url"].endswith("/" + i["id"])
+        assert ralf.get(i["url"], follow_redirects=False).status_code in (302, 404)  # 404: someone else's notification
+    status = ralf.get(f"/api/v1/projects/{pid}/status").json()
+    assert (status["project"], status["project_id"], status["url"]) == ("Teambots", pid, f"/projects/{pid}")
+    r = koen.get(f"/projects/{pid}", follow_redirects=False)
+    assert r.status_code == 302 and r.headers["location"] == f"/?project={pid}"

@@ -10,10 +10,12 @@ changes.
     turn-<Turn.id>      open action: a bot is busy with a task (queued or running)
     apr-<Approval.id>   pending approval: a bot waits for the person who addressed it
     n-<Mention.id>      notification: a message that names the person, or an approval card for them
+    p-<Project.id>      a project in GET /api/v1/projects and the status
 
 Each one has a fixed API URL (/api/v1/projects/{project_id}/{actions|approvals|notifications}/{id}) and a web page on
 the same path without /api/v1, which opens the chat it comes from. Both keep working after the item is closed; the
-API then says so in "status".
+API then says so in "status" (open | closed) and "outcome". Every item has the same fields (ITEM_FIELDS), every
+response a "generated_at"; times are ISO 8601 in UTC.
 """
 from datetime import datetime, timedelta, timezone
 from urllib.parse import quote
@@ -46,8 +48,20 @@ def short(text: str, limit: int = TITLE_LIMIT) -> str:
     return line if len(line) <= limit else line[:limit - 1].rstrip() + "…"
 
 
-def page_url(project_id: int, kind: str, item_id: str) -> str:
-    return f"/projects/{project_id}/{kind}/{item_id}"
+def page_url(project_id: int, kind: str | None = None, item_id: str | None = None) -> str:
+    return f"/projects/{project_id}" + (f"/{kind}/{item_id}" if kind else "")
+
+
+# Every item, in every endpoint, has exactly these fields (None where one does not apply), so an assistant reads
+# them all the same way.
+#   type      question | bot_task | approval | mention
+#   status    open | closed; outcome says how it closed (answered, expired, done, stopped, error, allow_once,
+#             allow_always, deny, read)
+#   from      who it comes from; waiting_on: who has to act now (a person or a bot)
+ITEM_FIELDS = ("id", "type", "status", "outcome", "title", "summary", "project", "project_id", "channel", "chat_id",
+               "message_id", "since", "from", "from_type", "bot", "tool", "waiting_on", "waiting_on_type",
+               "waiting_on_handle", "url", "api_url")
+SUMMARY_LIMIT = 500
 
 
 def _person(session: Session, project_id: int, user_id: int | None) -> dict:
@@ -60,16 +74,29 @@ def _bot(bot: db.Bot | None) -> dict:
     return {"type": "bot", "name": bot.name if bot else "?", "handle": bot.handle if bot else ""}
 
 
-def _waiting(who: dict) -> dict:
-    return {"waiting_on": who["name"], "waiting_on_type": who["type"], "waiting_on_handle": who["handle"]}
+def _text(msg: db.Message | None) -> str:
+    text = " ".join((msg.content or "").split()) if msg else ""
+    return text if len(text) <= SUMMARY_LIMIT else text[:SUMMARY_LIMIT - 1].rstrip() + "…"
 
 
-def _base(project: db.Project, chat: db.Chat | None, kind: str, item_id: str, since: datetime | None,
-          message_id: int | None) -> dict:
-    return {"id": item_id, "project": project.name, "project_id": project.id,
-            "channel": chat.name if chat else "", "chat_id": chat.id if chat else None, "message_id": message_id,
-            "since": iso(since), "url": page_url(project.id, kind, item_id),
-            "api_url": "/api/v1" + page_url(project.id, kind, item_id)}
+def _item(project: db.Project, chat: db.Chat | None, kind: str, item_id: str, *, type: str, is_open: bool,
+          outcome: str | None, title: str, summary: str, since: datetime | None, message_id: int | None,
+          sender: dict, waiting_on: dict, bot: db.Bot | None, tool: str | None = None) -> dict:
+    out = {"id": item_id, "type": type, "status": "open" if is_open else "closed",
+           "outcome": None if is_open else outcome,
+           "title": title, "summary": summary, "project": project.name, "project_id": project.id,
+           "channel": chat.name if chat else "", "chat_id": chat.id if chat else None, "message_id": message_id,
+           "since": iso(since), "from": sender["name"], "from_type": sender["type"],
+           "bot": bot.name if bot else None, "tool": tool, "waiting_on": waiting_on["name"],
+           "waiting_on_type": waiting_on["type"], "waiting_on_handle": waiting_on["handle"],
+           "url": page_url(project.id, kind, item_id), "api_url": "/api/v1" + page_url(project.id, kind, item_id)}
+    return out
+
+
+def project_out(p: db.Project) -> dict:
+    """A project as the lists and the status give it: the same names as the items, and a url and api_url."""
+    return {"id": f"p-{p.id}", "project": p.name, "project_id": p.id, "since": iso(p.created_at),
+            "url": page_url(p.id), "api_url": f"/api/v1/projects/{p.id}/status"}
 
 
 # ---------------------------------------------------------------- items
@@ -77,46 +104,51 @@ def _base(project: db.Project, chat: db.Chat | None, kind: str, item_id: str, si
 def question_out(session: Session, project: db.Project, q: db.Question) -> dict:
     chat, msg = session.get(db.Chat, q.chat_id), session.get(db.Message, q.message_id)
     bot = session.get(db.Bot, q.bot_id)
-    open_ = q.answered_at is None and _naive(q.created_at) >= _naive(db.now()) - timedelta(hours=agent.QUESTION_HOURS)
-    return {**_base(project, chat, "actions", f"q-{q.id}", q.created_at, q.message_id),
-            "type": "question", "title": short(msg.content if msg else ""),
-            **_waiting(_person(session, project.id, q.user_id)), "bot": bot.name if bot else "?",
-            "status": "open" if open_ else ("answered" if q.answered_at else "expired")}
+    fresh = _naive(q.created_at) >= _naive(db.now()) - timedelta(hours=agent.QUESTION_HOURS)
+    return _item(project, chat, "actions", f"q-{q.id}", type="question",
+                 is_open=q.answered_at is None and fresh,
+                 outcome="answered" if q.answered_at else "expired", title=short(msg.content if msg else ""),
+                 summary=_text(msg), since=q.created_at, message_id=q.message_id, sender=_bot(bot),
+                 waiting_on=_person(session, project.id, q.user_id), bot=bot)
 
 
 def turn_action_out(session: Session, project: db.Project, t: db.Turn) -> dict:
     chat, bot = session.get(db.Chat, t.chat_id), session.get(db.Bot, t.bot_id)
     trigger = session.get(db.Message, t.trigger_message_id) if t.trigger_message_id else None
     title = short(trigger.content if trigger else "") or f"{bot.name if bot else '?'} is bezig"
-    return {**_base(project, chat, "actions", f"turn-{t.id}", t.created_at, t.trigger_message_id),
-            "type": "bot_task", "title": title, **_waiting(_bot(bot)), "bot": bot.name if bot else "?",
-            "requested_by": _person(session, project.id, t.task_by or t.requested_by)["name"],
-            "activity": (t.progress or {}).get("activity", ""),
-            "status": "open" if t.status in ("queued", "running") else t.status}
+    return _item(project, chat, "actions", f"turn-{t.id}", type="bot_task",
+                 is_open=t.status in ("queued", "running"),
+                 outcome=t.status, title=title, summary=(t.progress or {}).get("activity", "") or _text(trigger),
+                 since=t.created_at, message_id=t.trigger_message_id,
+                 sender=_person(session, project.id, t.task_by or t.requested_by), waiting_on=_bot(bot), bot=bot)
 
 
 def approval_out(session: Session, project: db.Project, a: db.Approval, turn: db.Turn) -> dict:
     chat, bot = session.get(db.Chat, turn.chat_id), session.get(db.Bot, turn.bot_id)
     msg = session.get(db.Message, a.message_id) if a.message_id else None
-    summary = agent._summary(a.args or {})
-    return {**_base(project, chat, "approvals", f"apr-{a.id}", msg.created_at if msg else turn.created_at,
-                    a.message_id),
-            "type": "approval", "title": f"{bot.name if bot else '?'} wil {a.tool} uitvoeren", "tool": a.tool,
-            "summary": summary, **_waiting(_person(session, project.id, turn.requested_by)),
-            "bot": bot.name if bot else "?", "status": "open" if a.status == "pending" else a.status}
+    return _item(project, chat, "approvals", f"apr-{a.id}", type="approval", is_open=a.status == "pending",
+                 outcome=a.status, title=f"{bot.name if bot else '?'} wil {a.tool} uitvoeren",
+                 summary=agent._summary(a.args or {}), since=msg.created_at if msg else turn.created_at,
+                 message_id=a.message_id, sender=_bot(bot),
+                 waiting_on=_person(session, project.id, turn.requested_by), bot=bot, tool=a.tool)
 
 
 def notification_out(session: Session, project: db.Project, m: db.Mention) -> dict:
     chat, msg = session.get(db.Chat, m.chat_id), session.get(db.Message, m.message_id)
-    if msg and msg.author_bot_id:
-        bot = session.get(db.Bot, msg.author_bot_id)
-        author, bot_name = (bot.name if bot else "?"), (bot.name if bot else "?")
-    else:
-        author, bot_name = _person(session, project.id, msg.author_user_id if msg else None)["name"], None
-    return {**_base(project, chat, "notifications", f"n-{m.id}", m.created_at, m.message_id),
-            "type": "approval" if msg and msg.kind == "approval" else "mention",
-            "summary": short(msg.content if msg else ""), "from": author, "bot": bot_name,
-            "status": "unread" if m.read_at is None else "read"}
+    bot = session.get(db.Bot, msg.author_bot_id) if msg and msg.author_bot_id else None
+    sender = _bot(bot) if bot else _person(session, project.id, msg.author_user_id if msg else None)
+    approval = msg is not None and msg.kind == "approval"
+    return _item(project, chat, "notifications", f"n-{m.id}", type="approval" if approval else "mention",
+                 is_open=m.read_at is None, outcome="read", title=short(msg.content if msg else ""),
+                 summary=_text(msg),
+                 since=m.created_at, message_id=m.message_id, sender=sender,
+                 waiting_on=_person(session, project.id, m.user_id), bot=bot,
+                 tool=_card_tool(session, msg) if approval else None)
+
+
+def _card_tool(session: Session, msg: db.Message) -> str | None:
+    row = session.exec(select(db.Approval).where(db.Approval.message_id == msg.id)).first()
+    return row.tool if row else (msg.meta or {}).get("tool")
 
 
 def _naive(t: datetime) -> datetime:
@@ -177,15 +209,14 @@ def _parse_id(item_id: str, prefix: str) -> int:
 @router.get("/projects")
 def projects(user: db.User = Depends(current_user), session: Session = Depends(db.get_session)):
     """The projects this person is a member of, so an assistant knows which ids to ask for."""
-    return {"projects": [{"id": p.id, "name": p.name, "status_url": f"/api/v1/projects/{p.id}/status"}
-                         for p in _my_projects(session, user)]}
+    return {"generated_at": iso(db.now()), "projects": [project_out(p) for p in _my_projects(session, user)]}
 
 
 @router.get("/projects/{project_id}/status")
 def status(project_id: int, user: db.User = Depends(current_user), session: Session = Depends(db.get_session)):
     p = access.member_project(session, user, project_id)
-    return {"project": p.name, "project_id": p.id, "generated_at": iso(db.now()),
-            "open_actions": open_actions(session, p), "pending_approvals": _pending_approvals(session, p)}
+    return {"generated_at": iso(db.now()), **project_out(p), "open_actions": open_actions(session, p),
+            "pending_approvals": _pending_approvals(session, p)}
 
 
 @router.get("/me/notifications")
@@ -203,14 +234,14 @@ def my_notifications(include_read: bool = False, user: db.User = Depends(current
         out += [notification_out(session, p, m) for m in session.exec(q.order_by(db.Mention.id.desc())
                                                                       .limit(LIST_LIMIT)).all()]
     out.sort(key=lambda n: int(n["id"][2:]), reverse=True)  # mention ids rise with time, finer than "since"
-    return {"notifications": out[:LIST_LIMIT]}
+    return {"generated_at": iso(db.now()), "notifications": out[:LIST_LIMIT]}
 
 
 @router.get("/me/approvals")
 def my_approvals(user: db.User = Depends(current_user), session: Session = Depends(db.get_session)):
     """Approvals that wait for this person (they addressed the bot), over all their projects."""
     out = [a for p in _my_projects(session, user) for a in _pending_approvals(session, p, user)]
-    return {"approvals": sorted(out, key=lambda a: a["since"] or "")}
+    return {"generated_at": iso(db.now()), "approvals": sorted(out, key=lambda a: a["since"] or "")}
 
 
 def _action(session: Session, p: db.Project, action_id: str) -> dict:
@@ -276,6 +307,11 @@ def _page(request: Request, session: Session, project_id: int, find) -> Redirect
     if item.get("message_id"):
         target += f"&message={item['message_id']}"
     return RedirectResponse(target, status_code=302)
+
+
+@pages.get("/projects/{project_id}", include_in_schema=False)
+def project_page(project_id: int, request: Request, session: Session = Depends(db.get_session)):
+    return _page(request, session, project_id, lambda u, p: {})
 
 
 @pages.get("/projects/{project_id}/actions/{action_id}", include_in_schema=False)
