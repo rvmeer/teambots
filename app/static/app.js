@@ -786,7 +786,7 @@ function renderComposer() {
     dock.append(note);
     return;
   }
-  const el = h(`<form class="composer"><textarea rows="1" placeholder="Bericht aan het team, of @bot ..."></textarea>
+  const el = h(`<form class="composer"><div class="catt" hidden></div><textarea rows="1" placeholder="Bericht aan het team, of @bot ..."></textarea>
     <div class="crow"><button type="button" class="cbtn" title="Bestand toevoegen">📎</button>
     <span class="hint">Enter verstuurt, Shift+Enter nieuwe regel. ${S.project && S.project.auto_mention && S.project.auto_mention.enabled
       ? 'Zonder @ kiest TeamBots zelf een ontvanger als het zeker genoeg is.' : 'Bots reageren alleen op @naam.'}</span>
@@ -797,9 +797,19 @@ function renderComposer() {
   const ta = el.querySelector('textarea'); const send = el.querySelector('.send'); const file = el.querySelector('input[type=file]');
   const chatId = S.chatId;
   let menu = null; let sel = 0; let matches = [];
+  // Attached images show as thumbnails above the text; their ![..](/workspace/..) refs go after the text on send.
+  const IMG_REF = /!\[([^\]]*)\]\((\/workspace\/[^)\s]+)\)/g;
+  const catt = el.querySelector('.catt');
+  let atts = [];
+  const full = () => [ta.value.trim(), ...atts].filter(Boolean).join('\n');
   const grow = () => {
-    ta.style.height = 'auto'; ta.style.height = `${Math.min(ta.scrollHeight, 220)}px`; send.disabled = !ta.value.trim();
-    setDraft(chatId, ta.value);
+    ta.style.height = 'auto'; ta.style.height = `${Math.min(ta.scrollHeight, 220)}px`; send.disabled = !full();
+    setDraft(chatId, full());
+  };
+  const renderAtts = () => {
+    catt.hidden = !atts.length;
+    catt.innerHTML = atts.map((r, i) => `<span class="th">${r.replace(IMG_REF, (_, alt, path) => wsImage(_, esc(alt), path))}<button type="button" class="x" data-i="${i}" title="Weghalen">×</button></span>`).join('');
+    catt.querySelectorAll('.x').forEach((b) => { b.onclick = () => { atts.splice(+b.dataset.i, 1); renderAtts(); grow(); ta.focus(); }; });
   };
   const closeMenu = () => { if (menu) menu.remove(); menu = null; };
   const mentionAt = () => { const m = /(^|\s)@([a-z0-9-]*)$/i.exec(ta.value.slice(0, ta.selectionStart)); return m ? m[2].toLowerCase() : null; };
@@ -832,10 +842,10 @@ function renderComposer() {
   ta.onblur = () => setTimeout(closeMenu, 100);
   el.onsubmit = guard(async (ev) => {
     ev.preventDefault();
-    const text = ta.value.trim(); if (!text) return;
+    const text = full(); if (!text) return;
     send.disabled = true;
     const m = await api(`/api/chats/${chatId}/messages`, { method: 'POST', body: { content: text } });
-    ta.value = ''; grow();
+    ta.value = ''; atts = []; renderAtts(); grow();
     if (!S.messages.some((x) => x.id === m.id)) { S.messages.push(m); renderMessages(); }
     scrollDown();
     S.turns = await api(`/api/chats/${S.chatId}/turns`); renderRunning();
@@ -845,9 +855,10 @@ function renderComposer() {
       const fd = new FormData(); fd.append('file', f);
       const r = await api(`/api/projects/${S.project.id}/files`, { method: 'POST', body: fd });
       const path = `/workspace/${r.path}`;
-      const ref = /\.(png|jpe?g|gif|webp)$/i.test(r.name) ? `![${r.name.replace(/[[\]]/g, '')}](${encodeURI(path).replace(/[()]/g, escape)})` : path;
-      ta.value += `${ta.value && !/\s$/.test(ta.value) ? '\n' : ''}${ref}\n`;
-      toast(`${r.name} geupload`);
+      if (/\.(png|jpe?g|gif|webp)$/i.test(r.name)) { atts.push(`![${r.name.replace(/[[\]]/g, '')}](${encodeURI(path).replace(/[()]/g, escape)})`); renderAtts(); } else {
+        ta.value += `${ta.value && !/\s$/.test(ta.value) ? '\n' : ''}${path}\n`;
+        toast(`${r.name} geupload`);
+      }
     }
     grow(); ta.focus();
   });
@@ -863,7 +874,9 @@ function renderComposer() {
     const stamp = new Date().toISOString().slice(0, 19).replace(/[-:]/g, '').replace('T', '-');
     upload(imgs.map((f, i) => new File([f], `plak-${stamp}${imgs.length > 1 ? `-${i + 1}` : ''}.${(f.type.split('/')[1] || 'png').replace('jpeg', 'jpg')}`, { type: f.type })));
   };
-  ta.value = getDraft(chatId); grow();
+  const draft = getDraft(chatId);
+  atts = draft.match(IMG_REF) || [];
+  ta.value = draft.replace(IMG_REF, '').replace(/\n{3,}/g, '\n\n').trim(); renderAtts(); grow();
   ta.focus();
 }
 

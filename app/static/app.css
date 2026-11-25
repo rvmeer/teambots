@@ -113,6 +113,10 @@ input[type=checkbox] { width:16px; height:16px; accent-color:var(--btn); flex:no
 .send { width:36px; height:36px; border-radius:50%; background:var(--btn); color:var(--btn-ink); display:grid; place-items:center; flex:none; font-size:18px; }
 .send:disabled { background:var(--s3); color:var(--muted); opacity:1; }
 .composer.drop { border-color:var(--tok); }
+.catt { display:flex; flex-wrap:wrap; gap:8px; padding:6px 8px 4px; }
+.catt .th { position:relative; }
+.catt a.chatimg img { display:block; height:72px; max-width:140px; object-fit:cover; border-radius:10px; border:1px solid var(--line); }
+.catt .x { position:absolute; top:-6px; right:-6px; width:20px; height:20px; border-radius:50%; background:var(--btn); color:var(--btn-ink); font-size:13px; line-height:1; display:grid; place-items:center; }
 .mmenu { position:absolute; left:0; bottom:calc(100% + 8px); width:min(420px, 100%); max-height:300px; overflow-y:auto; background:var(--s1); border:1px solid var(--line); border-radius:14px; box-shadow:var(--shadow); z-index:30; padding:6px; }
 .mrow { display:flex; align-items:center; gap:10px; width:100%; text-align:left; padding:7px 10px; border-radius:10px; font-size:14px; }
 .mrow.sel, .mrow:hover { background:var(--s2); }
