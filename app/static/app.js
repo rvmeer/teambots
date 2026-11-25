@@ -995,7 +995,7 @@ function renderSettings() {
       <label class="field"><span>AGENTS.md</span><textarea name="agents_md" rows="10" class="mono">${esc(p.agents_md)}</textarea>
         <small>Gedeelde instructies voor alle bots in dit project. Elk lid kan dit aanpassen.</small></label>
       <button class="btn primary">Opslaan</button></form>
-    <h2>Automatische @mention</h2><div id="automention"></div>
+    <h2>Automatische @mention <span class="beta">beta</span></h2><div id="automention"></div>
     <h2>Coding-runs</h2><div id="coding"></div>
     <h2>Repo-koppeling</h2><div id="scm"></div>
     <h2>Leden</h2><div id="members"></div>
@@ -1018,7 +1018,7 @@ function renderSettings() {
 function renderAutoMention(owner) {
   const p = S.project; const box = $('#automention'); const a = p.auto_mention;
   if (!box || !a) return;
-  const why = 'Een bericht zonder @ gaat dan naar de persoon of bot voor wie het volgens het gesprek bedoeld is, als het model zeker genoeg is. Zo\'n mention is gestippeld.';
+  const why = 'Beta, standaard uit. Een bericht zonder @ gaat dan naar de persoon of bot voor wie het volgens het gesprek bedoeld is, als het model zeker genoeg is. Zo\'n mention is gestippeld.';
   if (!a.available) { box.innerHTML = `<div class="li"><div class="tx">Niet beschikbaar<small>Op deze server is geen routermodel ingesteld (TB_ROUTER_MODEL).</small></div></div>`; return; }
   box.innerHTML = `<label class="check ${owner ? '' : 'off'}"><input type="checkbox" name="auto_mention" ${a.enabled ? 'checked' : ''} ${owner ? '' : 'disabled'}><span>Ontvanger automatisch kiezen
     <small>${why}${owner ? '' : ' Alleen een eigenaar kan dit aanpassen.'}</small></span></label>`;

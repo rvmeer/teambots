@@ -115,6 +115,9 @@ def test_no_router_with_an_explicit_mention_an_open_question_or_when_off(login, 
 
 def test_only_an_owner_switches_it_and_only_when_the_server_has_a_model(login, decision, monkeypatch):
     ralf, koen, pid, chat = _project(login, auto=False)
+    assert ralf.get(f"/api/projects/{pid}").json()["auto_mention"] == {"enabled": False, "available": True}  # beta: off
+    assert ralf.post(f"/api/chats/{chat}/messages", json={"content": "los"}).json()["content"] == "los"
+    assert _decision_requests() == []
     assert koen.patch(f"/api/projects/{pid}", json={"auto_mention": True}).status_code == 403
     monkeypatch.setattr(config, "ROUTER_MODEL", "")
     assert ralf.patch(f"/api/projects/{pid}", json={"auto_mention": True}).status_code == 400
