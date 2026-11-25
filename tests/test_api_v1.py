@@ -256,3 +256,41 @@ def test_time_helpers():
     t = datetime(2026, 11, 25, 13, 0, 0, 123, tzinfo=timezone(timedelta(hours=1)))
     assert db.iso_z(t) == "2026-11-25T12:00:00Z" and db.iso_z(t.replace(tzinfo=None)) == "2026-11-25T13:00:00Z"
     assert db.naive_utc(t) == datetime(2026, 11, 25, 12, 0, 0, 123) and db.iso_z(None) is None
+
+
+def test_agents_find_the_api_without_being_told(client):
+    from app.api import discovery
+    from app.api.v1 import ITEM_FIELDS
+    spec = client.get("/api/v1/openapi.json")
+    assert spec.status_code == 200  # public: it describes the API, not anyone's data
+    doc = spec.json()
+    assert doc["openapi"].startswith("3.") and doc["security"] == [{"session": []}]
+    assert doc["components"]["securitySchemes"]["session"] == {
+        "type": "apiKey", "in": "cookie", "name": "tb_session", "description": doc["components"]["securitySchemes"]
+        ["session"]["description"]}
+    paths = doc["paths"]
+    assert set(paths) == {"/api/v1/projects", "/api/v1/projects/{project_id}/status", "/api/v1/me/notifications",
+                          "/api/v1/me/approvals", "/api/v1/projects/{project_id}/actions/{action_id}",
+                          "/api/v1/projects/{project_id}/approvals/{approval_id}",
+                          "/api/v1/projects/{project_id}/notifications/{notification_id}"}
+    assert all(set(ops) == {"get"} for ops in paths.values())  # read-only
+    assert tuple(doc["components"]["schemas"]["Item"]["properties"]) == ITEM_FIELDS
+    assert paths["/api/v1/me/approvals"]["get"]["responses"]["401"]
+
+    llms = client.get("/llms.txt")
+    assert llms.status_code == 200 and llms.headers["content-type"].startswith("text/markdown")
+    assert llms.text.startswith("# TeamBots\n\n> ") and "/api/v1/openapi.json" in llms.text
+    robots = client.get("/robots.txt").text
+    assert "Allow: /llms.txt" in robots and "Allow: /api/v1/openapi.json" in robots and "Disallow: /" in robots
+    cat = client.get("/.well-known/api-catalog")
+    assert cat.headers["content-type"].startswith("application/linkset+json")
+    (entry,) = cat.json()["linkset"]
+    assert entry["anchor"] == "http://testserver/api/v1"
+    assert entry["service-desc"][0]["href"] == "http://testserver/api/v1/openapi.json"
+
+    for path in ("/", "/api/v1/projects", "/api/v1/openapi.json"):  # also on a 401, so an agent learns where to look
+        assert client.get(path).headers["link"] == discovery.LINK
+    assert 'rel="service-desc"' in discovery.LINK and 'rel="api-catalog"' in discovery.LINK
+    assert "link" not in client.get("/api/me").headers and "link" not in client.get("/healthz").headers
+    head = client.get("/").text
+    assert '<link rel="service-desc" href="/api/v1/openapi.json"' in head and 'href="/llms.txt"' in head

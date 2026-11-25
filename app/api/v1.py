@@ -20,8 +20,11 @@ response a "generated_at"; times are ISO 8601 in UTC.
 from datetime import datetime
 from urllib.parse import quote
 
+from typing import Literal, Optional
+
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import RedirectResponse
+from pydantic import BaseModel, ConfigDict, Field
 from sqlmodel import Session, select
 
 from .. import access, agent, db, tools
@@ -46,15 +49,71 @@ def page_url(project_id: int, kind: str | None = None, item_id: str | None = Non
     return f"/projects/{project_id}" + (f"/{kind}/{item_id}" if kind else "")
 
 
-# Every item, in every endpoint, has exactly these fields (None where one does not apply), so an assistant reads
-# them all the same way.
-#   type      question | bot_task | approval | mention
-#   status    open | closed; outcome says how it closed (answered, expired, done, stopped, error, allow_once,
-#             allow_always, deny, read)
-#   from      who it comes from; waiting_on: who has to act now (a person or a bot)
-ITEM_FIELDS = ("id", "type", "status", "outcome", "title", "summary", "project", "project_id", "channel", "chat_id",
-               "message_id", "since", "from", "from_type", "bot", "tool", "waiting_on", "waiting_on_type",
-               "waiting_on_handle", "url", "api_url")
+# ---------------------------------------------------------------- response models (also the OpenAPI spec)
+
+Who = Literal["person", "bot"]
+
+
+class Item(BaseModel):
+    """An open action, approval or notification. Every item, in every endpoint, has exactly these fields (null where
+    one does not apply), so an assistant reads them all the same way."""
+    model_config = ConfigDict(populate_by_name=True)
+    id: str = Field(description="Stable id: q-<n> question, turn-<n> bot task, apr-<n> approval, n-<n> notification",
+                    examples=["q-12"])
+    type: Literal["question", "bot_task", "approval", "mention"]
+    status: Literal["open", "closed"]
+    outcome: Optional[str] = Field(description="How it closed: answered, expired, done, stopped, error, allow_once, "
+                                               "allow_always, deny, read; null while open")
+    title: str
+    summary: str
+    project: str = Field(description="Project name")
+    project_id: int
+    channel: str = Field(description="Name of the chat it comes from")
+    chat_id: Optional[int]
+    message_id: Optional[int] = Field(description="The chat message it comes from")
+    since: Optional[str] = Field(description="ISO 8601 in UTC", examples=["2026-11-25T12:00:00Z"])
+    from_: str = Field(alias="from", description="Who it comes from")
+    from_type: Who
+    bot: Optional[str]
+    tool: Optional[str] = Field(description="For approvals: the tool the bot wants to run")
+    waiting_on: str = Field(description="Who has to act now")
+    waiting_on_type: Who
+    waiting_on_handle: str = Field(description="Their @handle in the project")
+    url: str = Field(description="Web page that opens the chat", examples=["/projects/3/actions/q-12"])
+    api_url: str = Field(examples=["/api/v1/projects/3/actions/q-12"])
+
+
+class ProjectRef(BaseModel):
+    id: str = Field(examples=["p-3"])
+    project: str
+    project_id: int
+    since: Optional[str]
+    url: str
+    api_url: str = Field(description="The project's status")
+
+
+class Generated(BaseModel):
+    generated_at: str = Field(description="ISO 8601 in UTC")
+
+
+class ProjectList(Generated):
+    projects: list[ProjectRef]
+
+
+class Status(Generated, ProjectRef):
+    open_actions: list[Item] = Field(description="Open questions of bots to people, and bots busy with a task")
+    pending_approvals: list[Item]
+
+
+class NotificationList(Generated):
+    notifications: list[Item]
+
+
+class ApprovalList(Generated):
+    approvals: list[Item]
+
+
+ITEM_FIELDS = tuple(f.alias or name for name, f in Item.model_fields.items())
 SUMMARY_LIMIT = 500
 
 
@@ -188,20 +247,20 @@ def _parse_id(item_id: str, prefix: str) -> int:
 
 # ---------------------------------------------------------------- endpoints
 
-@router.get("/projects")
+@router.get("/projects", response_model=ProjectList)
 def projects(user: db.User = Depends(current_user), session: Session = Depends(db.get_session)):
     """The projects this person is a member of, so an assistant knows which ids to ask for."""
     return {"generated_at": db.iso_z(db.now()), "projects": [project_out(p) for p in _my_projects(session, user)]}
 
 
-@router.get("/projects/{project_id}/status")
+@router.get("/projects/{project_id}/status", response_model=Status)
 def status(project_id: int, user: db.User = Depends(current_user), session: Session = Depends(db.get_session)):
     p = access.member_project(session, user, project_id)
     return {"generated_at": db.iso_z(db.now()), **project_out(p), "open_actions": open_actions(session, p),
             "pending_approvals": _pending_approvals(session, p)}
 
 
-@router.get("/me/notifications")
+@router.get("/me/notifications", response_model=NotificationList)
 def my_notifications(include_read: bool = False, user: db.User = Depends(current_user),
                      session: Session = Depends(db.get_session)):
     """Messages that name this person and approval cards for them, over all their projects; unread unless asked."""
@@ -217,7 +276,7 @@ def my_notifications(include_read: bool = False, user: db.User = Depends(current
     return {"generated_at": db.iso_z(db.now()), "notifications": out[:LIST_LIMIT]}
 
 
-@router.get("/me/approvals")
+@router.get("/me/approvals", response_model=ApprovalList)
 def my_approvals(user: db.User = Depends(current_user), session: Session = Depends(db.get_session)):
     """Approvals that wait for this person (they addressed the bot), over all their projects."""
     out = [a for p in _my_projects(session, user) for a in _pending_approvals(session, p, user)]
@@ -248,19 +307,20 @@ def _notification(session: Session, p: db.Project, user: db.User, notification_i
     return notification_out(session, p, row)
 
 
-@router.get("/projects/{project_id}/actions/{action_id}")
+@router.get("/projects/{project_id}/actions/{action_id}", response_model=Item)
 def action(project_id: int, action_id: str, user: db.User = Depends(current_user),
            session: Session = Depends(db.get_session)):
     return _action(session, access.member_project(session, user, project_id), action_id)
 
 
-@router.get("/projects/{project_id}/approvals/{approval_id}")
+@router.get("/projects/{project_id}/approvals/{approval_id}", response_model=Item)
 def approval(project_id: int, approval_id: str, user: db.User = Depends(current_user),
              session: Session = Depends(db.get_session)):
     return _approval(session, access.member_project(session, user, project_id), approval_id)
 
 
-@router.get("/projects/{project_id}/notifications/{notification_id}")
+@router.get("/projects/{project_id}/notifications/{notification_id}",
+             response_model=Item)
 def notification(project_id: int, notification_id: str, user: db.User = Depends(current_user),
                  session: Session = Depends(db.get_session)):
     return _notification(session, access.member_project(session, user, project_id), user, notification_id)

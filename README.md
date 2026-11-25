@@ -57,6 +57,8 @@ The design is in `docs/superpowers/specs/2026-11-20-teambots-azure-design.md`, t
 
 Ids are stable: a prefix and the database id (`q-12` open question, `turn-34` bot task, `apr-5` approval, `n-78` notification, `p-3` project), so they do not change when a text changes. Every item, in every endpoint, has the same fields: `id`, `type` (question, bot_task, approval, mention), `status` (open or closed) with `outcome` (how it closed), `title`, `summary`, `project`, `project_id`, `channel` (the chat), `chat_id`, `message_id`, `since`, `from`/`from_type`, `bot`, `tool`, `waiting_on`/`waiting_on_type` (person or bot)/`waiting_on_handle`, `url` and `api_url`; a field that does not apply is `null`. `url` is a web page on the same path without `/api/v1` that opens the chat the item comes from (through the login when signed out). Every response has `generated_at`; all times are ISO 8601 in UTC (`2026-11-25T12:00:00Z`).
 
+Agents find the API on their own (`app/api/discovery.py`, all public, the API itself still needs the login): an OpenAPI 3 spec of `/api/v1` at `/api/v1/openapi.json` (with the response models and the cookie login), `/llms.txt`, an RFC 9727 API catalog at `/.well-known/api-catalog`, a `robots.txt` that allows only those and points to them, a `Link` header (`service-desc`, `service-doc`, `api-catalog`) on the home page and every `/api/v1` response, and the same links in the HTML head.
+
 ## Running locally
 
 ```bash
