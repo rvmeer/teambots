@@ -1,7 +1,7 @@
 # Markdown-bestanden bekijken, bewerken en laten verbeteren door een bot
 
 Datum: 2026-11-26
-Status: voorstel (gevraagd door Koen)
+Status: voorstel, bijgewerkt na feedback Koen (2026-11-26)
 
 ## Waarom
 
@@ -12,7 +12,10 @@ We willen:
 1. Een `.md`-bestand in de app openen, lezen en zelf bewerken.
 2. Bij een regel of passage een opmerking plaatsen voor een bot ("maak dit korter", "klopt dit met §30?"),
    waarna de bot het bestand meteen aanpast en je de wijziging ziet.
-3. Een chatbericht (of een paar berichten) met één klik omzetten naar een `.md`-bestand.
+3. Opmerkingen plaatsen voor collega's (zonder bot), zoals in een PR-review.
+4. Ook `.md`-bestanden in repos bewerken.
+
+Een chatbericht omzetten naar `.md` doen we niet als aparte functie: dat is een eenvoudig verzoek aan een bot.
 
 Voorbeeld van de gewenste ervaring: tabbladen met open bestanden, broodkruimel (`docs / decisions.md`),
 regelnummers, een `+` in de kantlijn om een opmerking bij een regel te zetten, wissel tussen lezen en bewerken.
@@ -21,16 +24,17 @@ regelnummers, een `+` in de kantlijn om een opmerking bij een regel te zetten, w
 
 - Gelijktijdig samen typen (CRDT/OT zoals Google Docs). Wel conflictdetectie.
 - Andere bestandstypen dan markdown (later: `.txt`, `.yaml`, code).
-- Bewerken van bestanden in `/workspace/repos/<repo>` (de hoofdcheckout); zie open vragen.
-- Commit/push vanuit de editor; dat blijft werk van een bot of persoon via git.
+- Rechtstreeks bewerken in `/workspace/repos/<repo>` (de hoofdcheckout); repo-bestanden gaan via een worktree.
+- Commit/push vanuit de editor; dat blijft werk van een bot (op verzoek in de documentchat).
+- Een knop "chatbericht opslaan als markdown"; vraag dat gewoon aan een bot.
 
 ## Gebruikerservaring
 
 ### 1. Bestanden openen
 
 - Nieuw item **Documenten** in de zijbalk (naast Bestanden). Toont een boom met `.md`-bestanden uit
-  `/workspace/docs`, `/workspace/uploads` en de chat-worktrees (`/workspace/work/chat-<id>/...`), zonder
-  `.git`, `node_modules` en dergelijke.
+  `/workspace/docs`, `/workspace/uploads`, de repos (`/workspace/repos/<repo>`) en de chat-worktrees
+  (`/workspace/work/chat-<id>/...`), zonder `.git`, `node_modules` en dergelijke.
 - Een pad in een chatbericht dat eindigt op `.md` (bijv. `docs/decisions.md:5`) wordt klikbaar en opent het
   bestand op die regel.
 - Open bestanden staan als tabbladen bovenaan; de app onthoudt ze per project (localStorage).
@@ -66,29 +70,54 @@ regelnummers, een `+` in de kantlijn om een opmerking bij een regel te zetten, w
   op de geciteerde tekst, niet alleen op het regelnummer, zodat ze meeschuiven als het bestand verandert;
   vindt de app de tekst niet meer terug, dan komt de opmerking onder "Verouderd".
 
-### 4. Chatbericht naar `.md`
+### 4. Opmerkingen voor collega's
 
-- In het menu van een bericht (en bij een selectie van meerdere berichten): **Opslaan als markdown**.
-- Dialoog met: pad (voorstel `docs/<eerste-kop-of-eerste-woorden>.md`), keuze **zoals het is** of
-  **laat @bot er een net document van maken** (kop, structuur, chat-specifieke zinnen weg).
-- *Zoals het is*: de app schrijft de tekst direct weg (bestaat het bestand al, dan vraagt hij of hij moet
-  overschrijven of achteraan toevoegen) en opent het in de editor.
-- *Via bot*: er komt een beurt met de berichten als bron en het doelpad; daarna opent het bestand in de
-  editor, klaar voor opmerkingen.
-- Onder het oorspronkelijke bericht verschijnt een klein linkje "→ docs/xyz.md".
+- Hetzelfde opmerkingvak, maar met **Opmerking** in plaats van *Vraag aan @bot*. Een `@persoon` in de tekst
+  telt als vermelding: die persoon krijgt een melding (badge) en een link naar de opmerking.
+- Collega's reageren in dezelfde draad. Een draad kan op elk moment alsnog naar een bot ("@code verwerk
+  deze opmerkingen"); dan krijgt de bot de hele draad mee.
+- Tellertje per bestand in de boom/tabbladen: aantal open opmerkingen.
+
+### 5. Repo-bestanden
+
+- Een `.md` in `/workspace/repos/<repo>` open je gewoon in de boom. Bij de eerste bewerking (zelf of via een
+  opmerking) maakt de app een **documentchat** met een eigen worktree (`tb-worktree <repo>`, branch
+  `bot/<bot>/chat-<id>`) en opent hij het bestand uit die worktree. Het tabblad toont de branch.
+- De hoofdcheckout wordt nooit aangeraakt; meerdere documenten in dezelfde repo kunnen dezelfde
+  documentchat/worktree delen (één per repo per persoon die begon, zie open vragen).
+- Committen, pushen en een PR maken vraag je in de documentchat aan de bot, zoals nu.
 
 ## Ontwerp
 
 ### Waar draait de bot-beurt?
 
-Bots werken in chats (beurten horen bij een chat). Voorstel: **elk document krijgt een eigen chat**, lui
-aangemaakt bij de eerste vraag aan een bot, met de naam `📄 docs/decisions.md` en een link naar het bestand.
+Besloten: **elk document (of elke repo-worktree) krijgt een eigen chat**, lui aangemaakt bij de eerste vraag
+aan een bot, met de naam `📄 docs/decisions.md` en een link naar het bestand. Chats krijgen daarvoor een veld
+`doc_path` (en voor repo's de worktree), zodat de app de chat terugvindt en in de zijbalk apart kan groeperen.
 
-- Voordeel: de bot heeft context van eerdere opmerkingen op hetzelfde document, en het team kan meelezen en
-  de werkpagina van de beurt gebruiken zoals nu.
+- De bot heeft zo de context van eerdere opmerkingen op hetzelfde document, en het team kan meelezen en de
+  werkpagina van de beurt gebruiken zoals nu.
 - In de editor zie je alleen de draad bij de opmerking; de chat is de "achterkant".
-- Alternatief: de opmerking gaat in de chat die je het laatst open had. Simpeler, maar de chat raakt vol met
-  documentwerk. (Zie open vragen.)
+- De bot in een documentchat heeft gewoon toegang tot het hele project (`/workspace`, repos, DevOps) én kan
+  **op verzoek andere chats van het project lezen**, bijv. "verwerk wat we in chat 'Architectuur' besloten
+  hebben". Daarvoor komen er twee nieuwe tools (zie hieronder).
+- Toestemming: een opmerking "Vraag aan @bot" geldt als toestemming om dát bestand te schrijven; die
+  `write_file`/bewerking hoeft niet nog eens goedgekeurd te worden. Andere schrijfacties volgen de gewone
+  goedkeuringsregels.
+
+### Nieuwe bot-tools: andere chats lezen
+
+Voor de gewone bots (`app/tools.py`) en de coding bot (teambots-MCP):
+
+| Tool | Doel |
+|---|---|
+| `list_chats` | chats van het project: id, naam, laatst actief (geen gearchiveerde, tenzij gevraagd) |
+| `read_chat` | `{chat_id or name, limit?, before?, query?}` → berichten (tekst, auteur, tijd), max ~50 per keer |
+
+- Alleen lezen, alleen chats van hetzelfde project; approval `never`.
+- Systeemprompt: "gebruik deze alleen als iemand erom vraagt of naar een andere chat verwijst", zodat bots
+  niet uit zichzelf in andere gesprekken gaan neuzen.
+- Dit is los van de editor ook nuttig in gewone chats.
 
 ### Backend (FastAPI)
 
@@ -105,10 +134,12 @@ Nieuw `app/api/docs.py`, alles via de bestaande sandbox-API (`read_file`, `write
 | `GET/POST /api/projects/{id}/doc-comments?path=` | opmerkingen lezen/plaatsen |
 | `POST /api/doc-comments/{cid}/ask` | `{bot_id, text}` → snapshot + bericht in documentchat + beurt |
 | `PATCH /api/doc-comments/{cid}` | afronden / heropenen |
-| `POST /api/messages/{mid}/to-md` | `{path, mode: raw\|bot, bot_id?, extra_message_ids?}` |
+| `POST /api/projects/{id}/doc/worktree` | `{path}` → documentchat + worktree voor een repo-bestand |
 
 Regels:
-- Alleen `.md`, alleen UTF-8, max 1 MB; paden binnen `/workspace` en niet onder `/workspace/repos/`.
+- Alleen `.md`, alleen UTF-8, max 1 MB; paden binnen `/workspace`, niet in `.git`. Schrijven onder
+  `/workspace/repos/` wordt geweigerd; de client schakelt dan over naar de worktree van de documentchat
+  (`POST /api/projects/{id}/doc/worktree {path}` → `{chat_id, worktree_path}`).
 - Elke schrijfactie (door de app) publiceert `{"type": "doc", "path", "version"}` via `events.publish`.
 - Wijzigingen door bots gaan buiten de app om (shell/tools). Daarom: na elke beurt die bij een
   documentopmerking hoort, leest de app het bestand opnieuw en publiceert een `doc`-event als de versie
@@ -117,7 +148,8 @@ Regels:
 
 Nieuwe tabellen (SQLModel, in `db.py`):
 - `DocComment`: project_id, path, quote (geciteerde tekst), line_start, line_end, author_id, status
-  (open/afgerond/verouderd), chat_id, created_at.
+  (open/afgerond/verouderd), chat_id (leeg zolang er geen bot bij is), created_at.
+- `DocCommentMention`: comment/reply → user, gelezen ja/nee (voor de badges, zoals bij chatvermeldingen).
 - `DocCommentReply`: comment_id, author (persoon of bot), text, turn_id, created_at.
 - `DocSnapshot`: project_id, path, version, text, created_by, created_at (laatste 20 per bestand bewaren).
 
@@ -148,11 +180,12 @@ Pas alleen dit bestand aan, laat de rest ongewijzigd, en antwoord in 1–2 zinne
 ## Fasering
 
 1. **Lezen + bewerken**: boom, tabbladen, lees/bewerk, opslaan met conflictdetectie, klikbare `.md`-paden in
-   chat. (Klein, direct bruikbaar.)
-2. **Chatbericht → md**: menu-item, *zoals het is* en *via bot*.
-3. **Opmerkingen + bot**: opmerkingen, documentchat, snapshots, diff met behouden/ongedaan maken.
-4. **Verfijning**: CodeMirror, meerdere berichten selecteren, file-watcher in plaats van pollen,
-   meer bestandstypen.
+   chat. Repo-bestanden alleen lezen in deze stap. (Klein, direct bruikbaar.)
+2. **Opmerkingen voor collega's**: draden, @vermeldingen, badges, verankering op geciteerde tekst.
+3. **Bot + documentchat**: "Vraag aan @bot", documentchat, snapshots, diff met behouden/ongedaan maken,
+   tools `list_chats`/`read_chat`.
+4. **Repo-bestanden bewerken**: worktree per documentchat, branch op het tabblad.
+5. **Verfijning**: CodeMirror, file-watcher in plaats van pollen, meer bestandstypen.
 
 ## Anti-goals
 
@@ -161,12 +194,16 @@ Pas alleen dit bestand aan, laat de rest ongewijzigd, en antwoord in 1–2 zinne
 - Een bot-wijziging overschrijft stil onopgeslagen werk van een persoon (altijd conflictmelding).
 - Een bot past bij een opmerking andere bestanden aan dan het genoemde, zonder dat dat zichtbaar is.
 
+## Besluiten (feedback Koen, 2026-11-26)
+
+- Chatbericht → `.md` vervalt als functie; dat vraag je aan een bot.
+- Repo-bestanden moeten bewerkbaar zijn, via een aparte (document)chat met worktree.
+- De bot in een documentchat heeft toegang tot het project en leest op verzoek andere chats.
+- Opmerkingen voor collega's (zonder bot) komen erin.
+
 ## Open vragen
 
-1. **Repo-bestanden**: willen we ook `.md` in repos bewerken? Dan via een worktree per document/chat
-   (`tb-worktree`), zodat de bot daarna kan committen en een PR maken. Voorstel: in fase 1 repo-bestanden
-   alleen lezen.
-2. **Waar loopt de bot-beurt**: eigen chat per document (voorstel) of de huidige chat?
-3. **Bot past direct aan of stelt voor**: voorstel is direct aanpassen met snapshot + ongedaan maken
+1. **Bot past direct aan of stelt voor**: voorstel blijft direct aanpassen met snapshot + ongedaan maken
    ("on the spot"). Alternatief: de bot levert een diff die je eerst accepteert.
-4. **Opmerkingen zonder bot** (alleen voor collega's) nodig in fase 3, of alleen bot-opmerkingen?
+2. **Eén worktree per document of per repo**: voorstel is één documentchat + worktree per repo per persoon,
+   zodat je meerdere bestanden in één branch/PR kunt wijzigen.
