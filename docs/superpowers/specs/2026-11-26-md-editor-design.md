@@ -1,7 +1,7 @@
 # Markdown-bestanden bekijken, bewerken en laten verbeteren door een bot
 
 Datum: 2026-11-26
-Status: voorstel, bijgewerkt na feedback Koen (2026-11-26)
+Status: akkoord Koen (2026-11-26), bouw in fasen
 
 ## Waarom
 
@@ -84,7 +84,7 @@ regelnummers, een `+` in de kantlijn om een opmerking bij een regel te zetten, w
   opmerking) maakt de app een **documentchat** met een eigen worktree (`tb-worktree <repo>`, branch
   `bot/<bot>/chat-<id>`) en opent hij het bestand uit die worktree. Het tabblad toont de branch.
 - De hoofdcheckout wordt nooit aangeraakt; meerdere documenten in dezelfde repo kunnen dezelfde
-  documentchat/worktree delen (één per repo per persoon die begon, zie open vragen).
+  documentchat/worktree delen (één per repo per persoon; meerdere bestanden in één branch/PR).
 - Committen, pushen en een PR maken vraag je in de documentchat aan de bot, zoals nu.
 
 ## Ontwerp
@@ -200,10 +200,6 @@ Pas alleen dit bestand aan, laat de rest ongewijzigd, en antwoord in 1–2 zinne
 - Repo-bestanden moeten bewerkbaar zijn, via een aparte (document)chat met worktree.
 - De bot in een documentchat heeft toegang tot het project en leest op verzoek andere chats.
 - Opmerkingen voor collega's (zonder bot) komen erin.
-
-## Open vragen
-
-1. **Bot past direct aan of stelt voor**: voorstel blijft direct aanpassen met snapshot + ongedaan maken
-   ("on the spot"). Alternatief: de bot levert een diff die je eerst accepteert.
-2. **Eén worktree per document of per repo**: voorstel is één documentchat + worktree per repo per persoon,
-   zodat je meerdere bestanden in één branch/PR kunt wijzigen.
+- De bot past het bestand direct aan ("on the spot"), met snapshot + **Ongedaan maken**; geen
+  goedkeuringsstap vooraf.
+- Eén documentchat + worktree per repo per persoon: meerdere bestanden in één branch en één PR.
