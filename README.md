@@ -2,7 +2,7 @@
 
 TeamBots lets a small team work together with AI bots in shared projects. Each project has its own computer (a container), shared chats where people talk with each other and address bots with `@name`, and optionally a link to an Azure DevOps project. In DevOps a bot always acts on behalf of the person who addressed it.
 
-The design is in `docs/superpowers/specs/2026-11-20-teambots-azure-design.md`, the build plan in `docs/superpowers/plans/`.
+The design is in `docs/superpowers/specs/2026-11-20-teambots-azure-design.md`, the build plan in `docs/superpowers/plans/`. A comparison with OpenShell (as a possible sandbox layer) is in `docs/vergelijking-teambots-openshell.md`.
 
 ## What it does
 
