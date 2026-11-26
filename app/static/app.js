@@ -593,7 +593,7 @@ function renderSide() {
     }
     sc.append(h(`<div class="sec">Project</div>`));
     const files = h(`<div class="item ${S.view === 'files' ? 'on' : ''}"><span class="lead">▤</span><span class="grow">Bestanden</span></div>`);
-    files.onclick = guard(() => { closeSide(); return showFiles(); });
+    files.onclick = guard(() => { closeSide(); return showFiles(null); });
     const settings = h(`<div class="item ${S.view === 'settings' ? 'on' : ''}"><span class="lead">⚙</span><span class="grow">Instellingen</span></div>`);
     settings.onclick = () => { closeSide(); S.view = 'settings'; render(); };
     sc.append(files, settings);
@@ -1182,16 +1182,97 @@ function refreshImages(path) {
 }
 
 // ---------------------------------------------------------------- pages
-async function showFiles() {
+// The whole /workspace: it opens in the coding worktree of the current chat (work/chat-<id>/<repo>); the
+// worktree list and the path above lead to the other worktrees and folders. Uploads keep their own section.
+const FILES = { path: null, open: null, hidden: false }; // folder shown; file opened in it; .git and friends
+const fmtSize = (n) => (n < 1024 ? `${n} B` : n < 1048576 ? `${(n / 1024).toFixed(1)} kB` : `${(n / 1048576).toFixed(1)} MB`);
+const fmtDate = (t) => { if (!t) return ''; const d = typeof t === 'number' ? new Date(t * 1000) : new Date(t); return isNaN(d) ? '' : d.toLocaleString('nl-NL', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }); };
+const wtOf = (wts, path) => wts.find((w) => path === w.path || path.startsWith(w.path + '/'));
+const wtLabel = (w) => `${w.chat_name ? '# ' + esc(w.chat_name) : 'chat ' + w.chat_id} · ${esc(w.branch || 'losse commit')}`;
+
+// path undefined: stay where you are (refresh); null: the default (the chat's worktree); else that folder.
+async function showFiles(path) {
+  if (path !== undefined) { FILES.path = path; FILES.open = null; }
   S.view = 'files'; render();
-  const files = await api(`/api/projects/${S.project.id}/files`);
+  const pid = S.project.id;
+  const [wts, uploads] = await Promise.all([
+    api(`/api/projects/${pid}/worktrees${S.chatId ? `?chat_id=${S.chatId}` : ''}`).catch(() => []),
+    api(`/api/projects/${pid}/files`),
+  ]);
+  if (FILES.path == null) { const a = wts.find((w) => w.active); FILES.path = a ? a.path : '.'; }
+  let listing;
+  try {
+    listing = await api(`/api/projects/${pid}/tree?path=${encodeURIComponent(FILES.path)}${FILES.hidden ? '&hidden=1' : ''}`);
+  } catch (e) {
+    if (FILES.path === '.' || (e.status !== 404 && e.status !== 400)) throw e;
+    FILES.path = '.'; FILES.open = null; return showFiles();
+  }
+  if (S.view !== 'files') return;
   const col = $('#col');
-  col.innerHTML = `<div class="page"><h1>Bestanden</h1><p class="muted">In /workspace/uploads op de projectcomputer. Iedereen en elke bot in het project kan ze lezen. Max 25 MB per bestand.</p>
-    <div class="rowbtns"><button class="btn primary" id="up">Uploaden</button><button class="btn" id="newdia">Nieuw diagram</button><input type="file" id="upf" hidden multiple></div><h2>Bestanden</h2><div id="fl"></div></div>`;
+  col.innerHTML = `<div class="page files"><h1>Bestanden</h1>
+    <p class="muted">De hele /workspace van de projectcomputer, alleen lezen. Je begint in de worktree van deze chat; via het pad ga je omhoog naar de andere worktrees en mappen.</p>
+    <h2>Worktrees</h2><div id="wtl"></div>
+    <h2>Map</h2><div class="crumbs" id="crumbs"></div><div id="wtinfo"></div>
+    <label class="hidtog"><input type="checkbox" id="hid" ${FILES.hidden ? 'checked' : ''}> Verborgen mappen tonen (.git, node_modules, …)</label>
+    <div id="tl"></div>
+    <h2>Uploads</h2><p class="muted">In /workspace/uploads. Iedereen en elke bot in het project kan ze lezen. Max 25 MB per bestand.</p>
+    <div class="rowbtns"><button class="btn primary" id="up">Uploaden</button><button class="btn" id="newdia">Nieuw diagram</button><input type="file" id="upf" hidden multiple></div><div id="fl"></div></div>`;
+
+  // worktrees, the chat's own first
+  const wtl = $('#wtl');
+  if (!wts.length) wtl.append(h(`<div class="none">Nog geen worktrees. Die maakt @code per chat in work/chat-&lt;id&gt;/.</div>`));
+  for (const w of [...wts].sort((a, b) => b.active - a.active)) {
+    const on = wtOf([w], FILES.path);
+    const row = h(`<div class="li wt ${on ? 'on' : ''}"><div class="tx"><a href="#">${esc(w.repo)}</a> <span class="muted">${wtLabel(w)}</span>
+      ${w.active ? '<span class="tag ok">deze chat</span>' : ''}${w.dirty ? ' <span class="tag warn">gewijzigd</span>' : ''}
+      <small class="mono">${esc(w.path)}${w.commit ? ` · ${esc(w.commit.hash)} ${esc(w.commit.subject)} · ${fmtDate(w.commit.date)}` : ''}</small></div></div>`);
+    row.querySelector('a').onclick = (ev) => { ev.preventDefault(); guard(showFiles)(w.path); };
+    wtl.append(row);
+  }
+
+  // breadcrumb: workspace › work › chat-27 › teambots (› file)
+  const crumbs = $('#crumbs');
+  const parts = listing.path === '.' ? [] : listing.path.split('/');
+  const crumb = (label, p) => {
+    const a = h(`<a href="#">${esc(label)}</a>`);
+    a.onclick = (ev) => { ev.preventDefault(); guard(showFiles)(p); };
+    return a;
+  };
+  crumbs.append(crumb('workspace', '.'));
+  parts.forEach((part, i) => { crumbs.append(h('<span class="sep">›</span>'), crumb(part, parts.slice(0, i + 1).join('/'))); });
+  if (FILES.open) crumbs.append(h('<span class="sep">›</span>'), h(`<b>${esc(FILES.open.split('/').pop())}</b>`));
+
+  const wt = wtOf(wts, listing.path);
+  if (wt) $('#wtinfo').append(h(`<div class="wtinfo"><span class="mono">/workspace/${esc(wt.path)}</span> · branch <b>${esc(wt.branch || 'losse commit')}</b>
+    ${wt.commit ? ` · <span class="mono">${esc(wt.commit.hash)}</span> ${esc(wt.commit.subject)} <span class="muted">(${fmtDate(wt.commit.date)})</span>` : ''}</div>`));
+  $('#hid').onchange = (ev) => { FILES.hidden = ev.target.checked; guard(showFiles)(); };
+
+  const tl = $('#tl');
+  if (FILES.open) await showFileIn(tl, FILES.open);
+  else {
+    if (!listing.entries.length) tl.append(h(`<div class="none">Lege map.</div>`));
+    for (const e of listing.entries) {
+      const w = e.is_dir ? wts.find((x) => x.path === e.path) : null;
+      const chatDir = e.is_dir && /^work\/chat-(\d+)$/.exec(e.path);
+      const chat = chatDir && S.project.chats.find((c) => c.id === Number(chatDir[1]));
+      const note = w ? wtLabel(w) : chat ? `# ${esc(chat.name)}` : '';
+      const meta = e.is_dir ? fmtDate(e.mtime) : `${fmtSize(e.size)} · ${fmtDate(e.mtime)}`;
+      const row = h(`<div class="li tr"><span class="ic">${e.is_dir ? '▸' : '·'}</span><div class="tx"><a href="#">${esc(e.name)}${e.is_dir ? '/' : ''}</a>
+        ${note ? `<span class="muted"> ${note}</span>` : ''}${e.outside ? ' <span class="tag warn">buiten /workspace</span>' : ''}</div>
+        <small class="muted">${meta}</small></div>`);
+      row.querySelector('a').onclick = (ev) => {
+        ev.preventDefault();
+        if (e.is_dir) guard(showFiles)(e.path); else { FILES.open = e.path; guard(showFiles)(); }
+      };
+      tl.append(row);
+    }
+    if (listing.truncated) tl.append(h(`<div class="none">Alleen de eerste ${listing.entries.length} items.</div>`));
+  }
+
   const fl = $('#fl');
-  if (!files.length) fl.append(h(`<div class="none">Nog geen bestanden.</div>`));
-  for (const f of files) {
-    const url = `/api/projects/${S.project.id}/files/${encodeURIComponent(f.name)}`;
+  if (!uploads.length) fl.append(h(`<div class="none">Nog geen bestanden.</div>`));
+  for (const f of uploads) {
+    const url = `/api/projects/${pid}/files/${encodeURIComponent(f.name)}`;
     const row = h(`<div class="li"><div class="tx"><a href="${url}" target="_blank" rel="noopener">${esc(f.name)}</a><small>${(f.size / 1024).toFixed(1)} kB</small></div>
       <div class="li-act">${/\.drawio$/i.test(f.name) ? '<button class="btn sm edit">Bewerken</button>' : ''}<button class="btn sm danger">Verwijderen</button></div></div>`);
     const edit = row.querySelector('.edit');
@@ -1206,13 +1287,30 @@ async function showFiles() {
   $('#newdia').onclick = () => {
     const name = (prompt('Naam van het diagram') || '').trim().replace(/\.drawio$/i, '').replace(/[^A-Za-z0-9._ -]/g, '_').replace(/^[. ]+/, '');
     if (!name) return;
-    if (files.some((f) => f.name === `${name}.drawio`)) { toast(`${name}.drawio bestaat al`, true); return; }
+    if (uploads.some((f) => f.name === `${name}.drawio`)) { toast(`${name}.drawio bestaat al`, true); return; }
     openDiagram(`/workspace/uploads/${name}.drawio`, { create: true });
   };
   $('#upf').onchange = guard(async () => {
-    for (const f of $('#upf').files) { const fd = new FormData(); fd.append('file', f); await api(`/api/projects/${S.project.id}/files`, { method: 'POST', body: fd }); }
+    for (const f of $('#upf').files) { const fd = new FormData(); fd.append('file', f); await api(`/api/projects/${pid}/files`, { method: 'POST', body: fd }); }
     await showFiles();
   });
+}
+
+// One file of the workspace: text in a <pre>, an image inline, anything else (or too large) as a download.
+async function showFileIn(el, path) {
+  const base = `/api/projects/${S.project.id}/tree/file?path=${encodeURIComponent(path)}`;
+  const box = h(`<div class="fview"><div class="rowbtns"><button class="btn sm" id="fclose">Terug naar de map</button>
+    <a class="btn sm" href="${base}&download=1">Downloaden</a></div><div class="fbody"><div class="spin"></div></div></div>`);
+  el.append(box);
+  box.querySelector('#fclose').onclick = () => { FILES.open = null; guard(showFiles)(); };
+  const body = box.querySelector('.fbody');
+  const r = await fetch(base, { credentials: 'same-origin' });
+  const ctype = r.headers.get('Content-Type') || '';
+  if (r.ok && ctype.startsWith('image/')) body.replaceChildren(h(`<img alt="${esc(path)}" src="${base}">`));
+  else if (r.ok && ctype.startsWith('text/plain')) { const pre = document.createElement('pre'); pre.textContent = await r.text(); body.replaceChildren(pre); }
+  else if (r.ok) body.replaceChildren(h(`<div class="none">Dit bestand kan hier niet getoond worden; download het om het te openen.</div>`));
+  else if (r.status === 413) body.replaceChildren(h(`<div class="none">Te groot om hier te tonen (meer dan 1 MB); download het.</div>`));
+  else { let d = `HTTP ${r.status}`; try { d = (await r.json()).detail || d; } catch (e) { /* no JSON */ } body.replaceChildren(h(`<div class="none">${esc(d)}</div>`)); }
 }
 
 function renderSettings() {
