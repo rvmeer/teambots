@@ -21,6 +21,10 @@ class MessageIn(BaseModel):
     content: str
 
 
+class MentionPick(BaseModel):
+    handle: str | None = None  # None: none of these, forget the options
+
+
 class DecisionIn(BaseModel):
     decision: str
 
@@ -191,13 +195,50 @@ async def post_message(chat_id: int, body: MessageIn, user: db.User = Depends(cu
         raise HTTPException(400, "Leeg bericht")
     content, meta = body.content, {}
     if p.auto_mention and not agent.names_anyone(content) and not agent.has_open_question(session, c.id, user.id):
-        hit = await mention_router.suggest(session, p, c.id, user, content)
+        hit, options = await mention_router.suggest(session, p, c.id, user, content)
         if hit is not None:
             content = f"@{hit.handle} {content}"
             meta = {"auto_mention": {"handle": hit.handle, "confidence": hit.confidence}}
+        elif options:  # in doubt: the author picks (or dismisses) under their message
+            meta = {"mention_options": [{"handle": o.handle, "confidence": o.confidence, "bot": o.is_bot}
+                                        for o in options]}
     m = agent.add_message(session, p.id, chat_id=c.id, author_user_id=user.id, kind="text", content=content,
                           meta=meta)
     agent.on_human_message(session, p, m)
+    return agent.message_out(session, m)
+
+
+@router.post("/messages/{message_id}/mention")
+async def pick_mention(message_id: int, body: MentionPick, user: db.User = Depends(current_user),
+                       session: Session = Depends(db.get_session)):
+    """The author picks who their message was for, from the options the router offered in doubt. The message then
+    goes as if they had typed that @handle: a bot starts a turn, a person gets a mention."""
+    m = session.get(db.Message, message_id)
+    if m is None:
+        raise HTTPException(404, "Bericht niet gevonden")
+    c, p = access.member_chat(session, user, m.chat_id)
+    if m.author_user_id != user.id:
+        raise HTTPException(403, "Alleen wie het bericht schreef kan kiezen voor wie het is")
+    offered = {o["handle"]: o for o in (m.meta or {}).get("mention_options") or []}
+    if not offered:
+        raise HTTPException(409, "Er is al gekozen")
+    if body.handle is not None and body.handle not in offered:
+        raise HTTPException(400, "Kies een van de voorgestelde ontvangers")
+    if body.handle is not None and c.archived_at is not None:
+        raise HTTPException(409, "Deze chat is gearchiveerd")
+    meta = {k: v for k, v in (m.meta or {}).items() if k != "mention_options"}
+    if body.handle is not None:
+        o = offered[body.handle]
+        meta["auto_mention"] = {"handle": o["handle"], "confidence": o["confidence"], "picked": True}
+        m.content = f"@{o['handle']} {m.content}"
+    m.meta = meta
+    session.add(m)
+    session.commit()
+    session.refresh(m)
+    agent.publish_update(session, p.id, m)
+    if body.handle is not None:
+        agent.record_mentions(session, p.id, m)
+        agent.on_human_message(session, p, m)
     return agent.message_out(session, m)
 
 
