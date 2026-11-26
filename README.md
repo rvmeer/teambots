@@ -2,20 +2,25 @@
 
 TeamBots lets a small team work together with AI bots in shared projects. Each project has its own computer (a container), shared chats where people talk with each other and address bots with `@name`, and optionally a link to an Azure DevOps project. In DevOps a bot always acts on behalf of the person who addressed it.
 
-The design is in `docs/superpowers/specs/2026-11-20-teambots-azure-design.md`, the build plan in `docs/superpowers/plans/`.
+The design is in `docs/superpowers/specs/2026-11-20-teambots-azure-design.md`, the build plan in `docs/superpowers/plans/`. A comparison with OpenShell (as a possible sandbox layer) is in `docs/vergelijking-teambots-openshell.md`.
+
+Full documentation (architecture, specs, decisions, operations): [docs/README.md](docs/README.md).
 
 ## What it does
 
 - **Sign-in** with Entra ID (ICT tenant). Admins are a comma-separated list in Key Vault (`teambots-admins`).
 - **Projects** that anyone can create. Others join only through an invite link. Admins can archive and restore projects.
-- **Chats** per project that every member sees in full. A bot only responds to `@handle` in a message from a person.
+- **Chats** per project that every member sees in full. A bot responds to `@handle` in a message from a person, or from another bot (then it works for the same person; at most 5 bots in a row start each other). With `post_chat` a bot places a message in another chat of the project, marked with the bot, for whom and from which chat.
 - **People** in the sidebar with their own `@handle` (first name, or full name when taken; one namespace with the bots). Each person has a role description per project, edited by that person or the owner. Bots get the team with roles in their instructions and adapt to who addresses them. `@person` starts no bot; it highlights the message for that person. A bot that lacks information asks the person whose role fits with `@handle`; that person's next message in the chat (within 72 hours) goes back to the bot without mentioning it, unless it names another bot or a person. The bot keeps working on the task of whoever gave it, but in that turn the person who answered acts: they approve its actions, and DevOps and git run with their token.
 - **Mentions**: a message from a person or a bot that names someone with `@handle`, and an approval card for the person who has to decide, give that person a red badge with the count on that chat, on the project in the project switcher and in the tab title, until they open the chat. Live for the open project; other projects are checked every minute.
 - **Bots** with their own instructions and a model from AI Foundry `tandi-openai`: OpenAI deployments through chat completions, Sol models through the Responses API (they take tools only there), Claude deployments through the Anthropic Messages API. Each bot has its own terminal session in the project computer. Commands and file writes need approval from the person who addressed the bot, unless the bot has "Commando's automatisch goedkeuren" turned on.
 - **Files** upload to `/workspace/uploads` (max 25 MB).
 - **Markdown** in chats: headings, lists, tables, quotes, code blocks, bold, italics, strikethrough and links, for messages from people and bots.
 - **Images** in chats: `![description](/workspace/path.png)` shows a PNG, JPG, GIF or WebP from the project computer, for project members only. Pasting or dropping an image in the message box uploads it and inserts that reference. Bots can look at an image with the `view_image` tool.
+- **Diagrams**: a link `[name](/workspace/path.drawio)` in a chat opens the file in draw.io inside TeamBots (self-hosted, the `drawio` service behind caddy at `/drawio/`). Saving writes the `.drawio` file and a `.png` of the same name; when a bot changed the file in the meantime you are asked before overwriting. The Files page has *Nieuw diagram* and *Bewerken*. Locally (without caddy) the editor is not there.
 - **Shared project instructions** in `AGENTS.md`.
+- **Other chats**: bots read the other chats of their own project with `list_chats` and `read_chat` (text messages only, no deleted chats, no approval needed); coding bots get them through the bridge's MCP server.
+- **Other chats**: a bot sees only the chat it is addressed in, but can list the chats of its project and read one (`list_chats`, `read_chat`; text messages only, no approval needed). Coding bots get the same tools through the bridge. Every member sees every chat, so this shows nothing the person who addressed the bot could not see.
 - **Coding bots** run Claude Code in the project computer instead of TeamBots' own tool loop. Claude Code reaches the AI Foundry and TeamBots only through the app's bridge (`app/bridge.py`), with a token per turn: a proxy for Claude deployments with the app's identity, and an MCP server for approvals (the usual card in the chat) and the DevOps tools. TeamBots admins set the memory of each project computer (2, 4 or 8 GB).
 - **Azure DevOps** (per bot, "Repo's gebruiken"; on by default for a new bot in a project with a repo link, and turned on for the existing bots when a project gets its first link):
   - the REST API (repos, pull requests, work items, pipelines);
@@ -89,7 +94,7 @@ Open http://localhost:8090 and sign in with the development login. A message lik
 The script runs these steps in order, and is safe to run again:
 
 1. Creates `rg-teambots`.
-2. Deploys `infra/main.bicep`: VM, network, ACR, Key Vault, backup, and roles on `tandi-openai`.
+2. Deploys `infra/main.bicep`: VM, network, ACR, Key Vault, backup, Log Analytics with Application Insights, and roles on `tandi-openai`.
 3. Creates the Entra app registration `TeamBots`.
 4. Sets the Key Vault secrets.
 5. Builds the images in ACR.
@@ -115,6 +120,8 @@ A branch policy on `main` requires the same tests on every pull request (build v
 
 A change in `infra/` stops the pipeline's deploy: run `./scripts/deploy.sh` locally as an Owner first. That run records the deployed `infra/` in the tag `teambots-infra-tree` on the resource group; the pipeline compares against it.
 
+Logs, traces and metrics go to Application Insights `appi-teambots` (see [docs/observability.md](docs/operations/observability.md)).
+
 Manage the VM with `az vm run-command invoke -g rg-teambots -n vm-teambots --command-id RunShellScript --scripts "..."`. SSH is closed in the NSG. For real SSH, temporarily add a rule for your own IP; the key is in `.deploy/`.
 
 ## Configuration (environment)
@@ -129,10 +136,15 @@ Manage the VM with `az vm run-command invoke -g rg-teambots -n vm-teambots --com
 | `TB_ROUTER_THRESHOLD_HUMAN`, `TB_ROUTER_THRESHOLD_BOT`, `TB_ROUTER_MARGIN`, `TB_ROUTER_TIMEOUT` | When a guess becomes a mention: 0.75 for a person, 0.85 for a bot, at least 0.2 ahead of number two, within 3 s. Calibrate with `python -m app.eval_router` |
 | `TB_SANDBOX` | `docker` (production, via sandboxd) or `local` (development) |
 | `TB_IDLE_MINUTES` | Stop a project computer after this long without use (default 120) |
+| `TB_APPROVALS` | `1`: bots ask for approval before commands, file writes, DevOps writes and pushes (rules in `app/tools.py`). Default off: every action is allowed |
 | `TB_DEVOPS_ORG` | Default DevOps organisation (`ictnv`) |
 | `TB_DEV_LOGIN` | `1` enables the development login. Never on a server |
 | `TB_BRIDGE`, `TB_BRIDGE_PORT` | `1` starts the bridge for coding agents (default port 8091) |
 | `TB_BRIDGE_URL` | How a project container reaches the bridge (default `http://172.30.0.1:8091`) |
+| `APPLICATIONINSIGHTS_CONNECTION_STRING` | Sends traces, metrics and logs to Application Insights (set by `deploy.sh`); unset: stdout only |
+| `TB_LOG_LEVEL` | Level of the `app.*` loggers (default `INFO`) |
+| `TB_VERSION` | Shown as `service.version` in telemetry (the image tag, set by `deploy.sh`) |
+| `OTEL_TRACES_SAMPLER`, `OTEL_TRACES_SAMPLER_ARG` | Trace sampling, e.g. `microsoft.fixed_percentage` and `0.25` |
 
 ## Roadmap
 

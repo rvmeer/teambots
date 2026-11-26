@@ -6,6 +6,8 @@ sees (tool description, prompt). app/scm/tools.py, the sandbox's git worker and 
 A new provider subclasses ScmProvider and is added to PROVIDERS."""
 from abc import ABC, abstractmethod
 
+from .. import config
+
 RESPONSE_LIMIT = 20_000
 
 
@@ -62,7 +64,8 @@ class ScmProvider(ABC):
                 f"({self.web_url(org, project)}). You act there as the person who addressed you, with their rights. "
                 "Use scm_api for repos, branches, pull requests, work items and pipelines; scm_clone, scm_fetch and "
                 "scm_push for git. Clones live in /workspace/repos/<repo>. Commits you make carry the name of the "
-                f"person who addressed you. Writes to {self.label} wait for their approval.")
+                "person who addressed you."
+                + (f" Writes to {self.label} wait for their approval." if config.APPROVALS else ""))
 
 
 def check_path(path: str) -> str:

@@ -8,6 +8,22 @@ const S = {
   workOpen: {}, // turn id -> whether its "Stappen" are open, once someone clicked them
 };
 
+// ---------------------------------------------------------------- keyboard on phones
+// The on-screen keyboard shrinks the visible area; the browser then slides the whole page up to keep the
+// text field in view, which pushes the top bar off screen. Instead, make the app exactly as tall as the
+// visible area and keep the page at the top. Not while pinch-zoomed: then the user is panning on purpose.
+if (window.visualViewport) {
+  const vv = window.visualViewport;
+  const fit = () => {
+    if (vv.scale > 1.01) return;
+    document.documentElement.style.setProperty('--app-h', `${Math.round(vv.height)}px`);
+    if (window.scrollY || vv.offsetTop) window.scrollTo(0, 0);
+  };
+  vv.addEventListener('resize', fit);
+  vv.addEventListener('scroll', fit);
+  fit();
+}
+
 // ---------------------------------------------------------------- helpers
 const $ = (sel, el = document) => el.querySelector(sel);
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -16,7 +32,7 @@ const initials = (name) => esc((name || '?').trim().slice(0, 1));
 const timeOf = (iso) => { try { return new Date(iso.endsWith('Z') || iso.includes('+') ? iso : iso + 'Z').toLocaleTimeString('nl-NL', { hour: '2-digit', minute: '2-digit' }); } catch (e) { return ''; } };
 
 async function api(path, opts = {}) {
-  const init = { method: opts.method || 'GET', headers: {}, credentials: 'same-origin' };
+  const init = { method: opts.method || 'GET', headers: { ...(opts.headers || {}) }, credentials: 'same-origin' };
   if (opts.body instanceof FormData) init.body = opts.body;
   else if (opts.body !== undefined) { init.body = JSON.stringify(opts.body); init.headers['Content-Type'] = 'application/json'; }
   let r;
@@ -133,7 +149,7 @@ function setTheme(t) {
 }
 
 // Markdown for chat messages: fenced code, headings, lists, tables, quotes, rules, paragraphs;
-// inline code, bold, italics, strikethrough, links, images from /workspace and @mentions.
+// inline code, bold, italics, strikethrough, links, images and draw.io diagrams from /workspace and @mentions.
 function md(text) {
   const parts = String(text || '').replace(/\r\n?/g, '\n').split(/```([^\n`]*)\n?([\s\S]*?)(?:```|$)/g);
   let out = '';
@@ -234,6 +250,18 @@ function wsImage(_, alt, path) {
   const url = `/api/projects/${S.project ? S.project.id : 0}/workspace?path=${encodeURIComponent(p)}`;
   return `<a href="${url}" target="_blank" rel="noopener" class="chatimg"><img src="${url}" alt="${alt}" title="${alt || esc(p)}" loading="lazy"></a>`;
 }
+// [name](/workspace/....drawio) opens the diagram in the draw.io editor (openDiagram).
+function wsDiagram(_, label, path) {
+  let p = path.replace(/&amp;/g, '&');
+  try { p = decodeURI(p); } catch (e) { /* keep as typed */ }
+  return `<button type="button" class="drawlink" data-drawio="${esc(p)}" title="Bewerken in draw.io: ${esc(p)}">✏️ ${label}</button>`;
+}
+// [name](/workspace/...) for any other file opens it in the Bestanden page (showFileIn), read-only.
+function wsFile(_, label, path) {
+  let p = path.replace(/&amp;/g, '&');
+  try { p = decodeURI(p); } catch (e) { /* keep as typed */ }
+  return `<a href="#" class="wslink" data-wsfile="${esc(p)}" title="Openen: ${esc(p)}">📄 ${label}</a>`;
+}
 // Text emoticons like :-) become emoji, only as a separate word (not inside URLs or code).
 const EMOTICONS = { ':-)': '🙂', ':)': '🙂', ';-)': '😉', ';)': '😉', ':-D': '😄', ':D': '😄', 'xD': '😆', 'XD': '😆',
   ':-(': '🙁', ':(': '🙁', ":'(": '😢', ':-P': '😛', ':P': '😛', ':-p': '😛', ':p': '😛', ':-O': '😮', ':O': '😮', ':-o': '😮', ':o': '😮',
@@ -244,6 +272,8 @@ function inline(s) {
   return esc(s)
     .replace(/`([^`]+)`/g, (_, c) => { codes.push(`<code>${c}</code>`); return `\u0000${codes.length - 1}\u0000`; })
     .replace(/!\[([^\]]*)\]\((\/workspace\/[^)\s]+)\)/g, wsImage)
+    .replace(/\[([^\]]+)\]\((\/workspace\/[^)\s]+\.drawio)\)/gi, wsDiagram)
+    .replace(/\[([^\]]+)\]\((\/workspace\/[^)\s]+)\)/g, wsFile)
     .replace(/\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)/g, '<a href="$2" target="_blank" rel="noopener">$1</a>')
     .replace(/(^|[^\w"=\/>])(https?:\/\/[^\s<)]+[^\s<).,;:!?'"])/g, '$1<a href="$2" target="_blank" rel="noopener">$2</a>')
     .replace(/\*\*(?=\S)([\s\S]*?\S)\*\*/g, '<strong>$1</strong>')
@@ -570,7 +600,7 @@ function renderSide() {
     }
     sc.append(h(`<div class="sec">Project</div>`));
     const files = h(`<div class="item ${S.view === 'files' ? 'on' : ''}"><span class="lead">▤</span><span class="grow">Bestanden</span></div>`);
-    files.onclick = guard(() => { closeSide(); return showFiles(); });
+    files.onclick = guard(() => { closeSide(); return showFiles(null); });
     const settings = h(`<div class="item ${S.view === 'settings' ? 'on' : ''}"><span class="lead">⚙</span><span class="grow">Instellingen</span></div>`);
     settings.onclick = () => { closeSide(); S.view = 'settings'; render(); };
     sc.append(files, settings);
@@ -1022,30 +1052,283 @@ async function botDialog(bot) {
   });
 }
 
+// ---------------------------------------------------------------- draw.io
+// The self-hosted draw.io editor (/drawio/, docker-compose.yml) in embed mode, in an iframe over the page.
+// It only talks to us with postMessage; reading and saving go through /api/projects/{id}/diagram, which
+// refuses a save when the file changed in the meantime. While the editor is open it looks every 10 s (and when the
+// window gets focus) whether a bot or someone else saved a newer version: without own changes that version is
+// loaded, with own changes draw.io merges it in. A refused save merges too, then the person saves again.
+// Saving also writes a PNG next to the .drawio file, for ![..](/workspace/....png) in the chat.
+document.addEventListener('click', (ev) => {
+  const b = ev.target.closest && ev.target.closest('[data-drawio]');
+  if (b) { ev.preventDefault(); openDiagram(b.dataset.drawio); }
+});
+// A [name](/workspace/...) link in the chat: show that file in the Bestanden page, in its own folder.
+document.addEventListener('click', (ev) => {
+  const a = ev.target.closest && ev.target.closest('[data-wsfile]');
+  if (!a || !S.project) return;
+  ev.preventDefault();
+  const raw = a.dataset.wsfile.replace(/^\/workspace\//, '');
+  const rel = raw.replace(/\/+$/, '') || '.';
+  if (raw.endsWith('/') || rel === '.') { FILES.path = rel; FILES.open = null; } // a folder
+  else { FILES.path = rel.includes('/') ? rel.slice(0, rel.lastIndexOf('/')) : '.'; FILES.open = rel; }
+  guard(showFiles)();
+});
+
+async function openDiagram(path, { create = false } = {}) {
+  if (!S.project) return;
+  const pid = S.project.id;
+  const url = `/api/projects/${pid}/diagram?path=${encodeURIComponent(path)}`;
+  // The file as it is now: { xml, etag }, null when it does not exist, or 'same' when it still has etag.
+  const fetchDiagram = async (etag) => {
+    const r = await fetch(url, { credentials: 'same-origin', cache: 'no-store', headers: etag ? { 'If-None-Match': etag } : {} });
+    if (r.status === 304) return 'same';
+    if (r.status === 404) return null;
+    if (!r.ok) { let msg = `HTTP ${r.status}`; try { msg = (await r.json()).detail || msg; } catch (e) { /* no JSON */ } throw new Error(msg); }
+    return { xml: await r.text(), etag: r.headers.get('ETag') };
+  };
+  let xml = '', etag = null;
+  if (!create) {
+    let cur;
+    try { cur = await fetchDiagram(null); } catch (e) { toast(e.message || 'Diagram kon niet geladen worden', true); return; }
+    if (cur === null) { if (!confirm(`${path} bestaat niet. Een nieuw diagram maken?`)) return; }
+    else ({ xml, etag } = cur);
+  }
+  const name = path.split('/').pop();
+  const params = new URLSearchParams({ embed: 1, proto: 'json', spin: 1, modified: 'unsavedChanges', saveAndExit: 0,
+    noExitBtn: 0, lang: 'nl', stealth: 1, pwa: 0, configure: 0 });
+  if (document.documentElement.dataset.theme === 'dark'
+      || (!document.documentElement.dataset.theme && matchMedia('(prefers-color-scheme: dark)').matches)) params.set('dark', 1);
+  const d = h(`<dialog class="dlg drawio" aria-label="${esc(name)} bewerken"><iframe title="draw.io: ${esc(name)}" src="/drawio/?${params}"></iframe></dialog>`);
+  const frame = d.querySelector('iframe');
+  const post = (msg) => frame.contentWindow.postMessage(JSON.stringify(msg), location.origin);
+  const status = (message, modified) => post({ action: 'status', message, modified });
+  let pendingXml = null;   // being saved: waits for the PNG export
+  let dirty = false;       // changes in the editor that are not saved yet (draw.io's autosave events; nothing is saved then)
+  let busy = false;        // a save or a check for a newer version is running
+  let merging = null;      // the newer version being merged in, until draw.io answers
+  let timer = null;
+
+  // Someone else (a bot, a colleague) saved the file while it is open here. Without own changes the editor
+  // simply loads their version; with own changes draw.io merges theirs in, so nothing is lost on either side.
+  function takeIn(cur, why) {
+    if (!dirty) {
+      ({ xml, etag } = cur);
+      post({ action: 'load', xml, title: name, autosave: 1 });
+      status(`${why}Bijgewerkt naar de nieuwste versie.`, false);
+      return;
+    }
+    merging = cur;
+    post({ action: 'merge', xml: cur.xml });
+  }
+  async function check() {
+    if (busy || merging || !etag || downSince) return;
+    busy = true;
+    try {
+      const cur = await fetchDiagram(etag);
+      if (cur === null) status('Let op: het bestand is intussen verwijderd. Opslaan maakt het opnieuw aan.', dirty);
+      else if (cur !== 'same') takeIn(cur, 'Iemand anders heeft het diagram gewijzigd. ');
+    } catch (e) { /* try again on the next tick */ } finally { busy = false; }
+  }
+  const close = () => {
+    clearInterval(timer); window.removeEventListener('message', onMsg); window.removeEventListener('focus', check); d.remove();
+  };
+  async function save(png) {
+    const headers = etag ? { 'If-Match': etag } : { 'If-None-Match': '*' };
+    try {
+      const r = await api(url, { method: 'PUT', body: { xml: pendingXml, png }, headers });
+      etag = r.etag; xml = pendingXml; dirty = false;
+      status('Opgeslagen', false);
+      if (r.png) refreshImages(r.png);
+      toast(`${name} opgeslagen`);
+    } catch (e) {
+      if (e instanceof Unavailable) return;
+      if (e.status !== 409) { status('Niet opgeslagen', true); toast(e.message, true); return; }
+      // Changed, created or deleted since we last saw it: merge it in, let the person check, then save again.
+      let cur = null;
+      try { cur = await fetchDiagram(null); } catch (e2) { /* treated as gone */ }
+      dirty = true;
+      if (cur && cur !== 'same') {
+        takeIn(cur, '');
+        toast('Het diagram was intussen gewijzigd. De wijzigingen worden samengevoegd: controleer en sla opnieuw op.');
+      } else { etag = null; status('Niet opgeslagen: het bestand is intussen verwijderd. Sla opnieuw op om het aan te maken.', true); }
+    }
+  }
+  async function onMsg(ev) {
+    if (ev.source !== frame.contentWindow || ev.origin !== location.origin || typeof ev.data !== 'string') return;
+    let msg; try { msg = JSON.parse(ev.data); } catch (e) { return; }
+    if (msg.event === 'init') post({ action: 'load', xml, title: name, autosave: 1 });
+    else if (msg.event === 'autosave') dirty = true;
+    else if (msg.event === 'merge') {
+      const cur = merging; merging = null;
+      if (!cur) return;
+      etag = cur.etag;  // either way, what is saved next replaces this version
+      if (msg.error) {
+        // draw.io could not merge: the person's version stays; saving it replaces the other one
+        status('Iemand anders heeft het diagram gewijzigd en samenvoegen lukte niet. Opslaan overschrijft hun versie.', true);
+        toast('Het diagram is intussen door iemand anders gewijzigd; samenvoegen lukte niet.', true);
+      } else status('Wijzigingen van iemand anders zijn samengevoegd met de jouwe. Nog niet opgeslagen.', true);
+    } else if (msg.event === 'save') {
+      if (busy || merging) { status('Er wordt een nieuwere versie verwerkt. Sla daarna opnieuw op.', true); return; }
+      busy = true;
+      pendingXml = msg.xml;
+      post({ action: 'export', format: 'xmlpng', xml: msg.xml, spinKey: 'saving' });
+    } else if (msg.event === 'export') {
+      if (pendingXml === null) return;
+      const png = typeof msg.data === 'string' && msg.data.startsWith('data:image/png;base64,') ? msg.data.split(',')[1] : null;
+      try { await save(png); } finally { pendingXml = null; busy = false; }
+    } else if (msg.event === 'exit') {
+      if ((msg.modified || dirty) && !confirm('Er zijn niet-opgeslagen wijzigingen. Toch sluiten?')) return;
+      close();
+    }
+  }
+  window.addEventListener('message', onMsg);
+  window.addEventListener('focus', check);   // back from another tab: look right away
+  timer = setInterval(check, 10000);
+  d.addEventListener('cancel', (ev) => ev.preventDefault()); // Esc belongs to the editor; close with its own button
+  document.body.append(d);
+  d.showModal();
+}
+
+// After a save the chat's copy of the PNG is stale (cached for a minute): load it again.
+function refreshImages(path) {
+  const q = `path=${encodeURIComponent(path)}`;
+  for (const img of document.querySelectorAll('a.chatimg img')) {
+    const src = img.getAttribute('src');
+    if (src.split('&v=')[0].endsWith(q)) img.src = `${src.split('&v=')[0]}&v=${Date.now()}`;
+  }
+}
+
 // ---------------------------------------------------------------- pages
-async function showFiles() {
+// The whole /workspace: it opens in the coding worktree of the current chat (work/chat-<id>/<repo>); the
+// worktree list and the path above lead to the other worktrees and folders. Uploads keep their own section.
+const FILES = { path: null, open: null, hidden: false }; // folder shown; file opened in it; .git and friends
+const fmtSize = (n) => (n < 1024 ? `${n} B` : n < 1048576 ? `${(n / 1024).toFixed(1)} kB` : `${(n / 1048576).toFixed(1)} MB`);
+const fmtDate = (t) => { if (!t) return ''; const d = typeof t === 'number' ? new Date(t * 1000) : new Date(t); return isNaN(d) ? '' : d.toLocaleString('nl-NL', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }); };
+const wtOf = (wts, path) => wts.find((w) => path === w.path || path.startsWith(w.path + '/'));
+const wtLabel = (w) => `${w.chat_name ? '# ' + esc(w.chat_name) : 'chat ' + w.chat_id} · ${esc(w.branch || 'losse commit')}`;
+
+// path undefined: stay where you are (refresh); null: the default (the chat's worktree); else that folder.
+async function showFiles(path) {
+  if (path !== undefined) { FILES.path = path; FILES.open = null; }
   S.view = 'files'; render();
-  const files = await api(`/api/projects/${S.project.id}/files`);
+  const pid = S.project.id;
+  const [wts, uploads] = await Promise.all([
+    api(`/api/projects/${pid}/worktrees${S.chatId ? `?chat_id=${S.chatId}` : ''}`).catch(() => []),
+    api(`/api/projects/${pid}/files`),
+  ]);
+  if (FILES.path == null) { const a = wts.find((w) => w.active); FILES.path = a ? a.path : '.'; }
+  let listing;
+  try {
+    listing = await api(`/api/projects/${pid}/tree?path=${encodeURIComponent(FILES.path)}${FILES.hidden ? '&hidden=1' : ''}`);
+  } catch (e) {
+    if (FILES.path === '.' || (e.status !== 404 && e.status !== 400)) throw e;
+    FILES.path = '.'; FILES.open = null; return showFiles();
+  }
+  if (S.view !== 'files') return;
   const col = $('#col');
-  col.innerHTML = `<div class="page"><h1>Bestanden</h1><p class="muted">In /workspace/uploads op de projectcomputer. Iedereen en elke bot in het project kan ze lezen. Max 25 MB per bestand.</p>
-    <div class="rowbtns"><button class="btn primary" id="up">Uploaden</button><input type="file" id="upf" hidden multiple></div><h2>Bestanden</h2><div id="fl"></div></div>`;
+  col.innerHTML = `<div class="page files"><h1>Bestanden</h1>
+    <p class="muted">De hele /workspace van de projectcomputer, alleen lezen. Je begint in de worktree van deze chat; via het pad ga je omhoog naar de andere worktrees en mappen.</p>
+    <h2>Worktrees</h2><div id="wtl"></div>
+    <h2>Map</h2><div class="crumbs" id="crumbs"></div><div id="wtinfo"></div>
+    <label class="hidtog"><input type="checkbox" id="hid" ${FILES.hidden ? 'checked' : ''}> Verborgen mappen tonen (.git, node_modules, …)</label>
+    <div id="tl"></div>
+    <h2>Uploads</h2><p class="muted">In /workspace/uploads. Iedereen en elke bot in het project kan ze lezen. Max 25 MB per bestand.</p>
+    <div class="rowbtns"><button class="btn primary" id="up">Uploaden</button><button class="btn" id="newdia">Nieuw diagram</button><input type="file" id="upf" hidden multiple></div><div id="fl"></div></div>`;
+
+  // worktrees, the chat's own first
+  const wtl = $('#wtl');
+  if (!wts.length) wtl.append(h(`<div class="none">Nog geen worktrees. Die maakt @code per chat in work/chat-&lt;id&gt;/.</div>`));
+  for (const w of [...wts].sort((a, b) => b.active - a.active)) {
+    const on = wtOf([w], FILES.path);
+    const row = h(`<div class="li wt ${on ? 'on' : ''}"><div class="tx"><a href="#">${esc(w.repo)}</a> <span class="muted">${wtLabel(w)}</span>
+      ${w.active ? '<span class="tag ok">deze chat</span>' : ''}${w.dirty ? ' <span class="tag warn">gewijzigd</span>' : ''}
+      <small class="mono">${esc(w.path)}${w.commit ? ` · ${esc(w.commit.hash)} ${esc(w.commit.subject)} · ${fmtDate(w.commit.date)}` : ''}</small></div></div>`);
+    row.querySelector('a').onclick = (ev) => { ev.preventDefault(); guard(showFiles)(w.path); };
+    wtl.append(row);
+  }
+
+  // breadcrumb: workspace › work › chat-27 › teambots (› file)
+  const crumbs = $('#crumbs');
+  const parts = listing.path === '.' ? [] : listing.path.split('/');
+  const crumb = (label, p) => {
+    const a = h(`<a href="#">${esc(label)}</a>`);
+    a.onclick = (ev) => { ev.preventDefault(); guard(showFiles)(p); };
+    return a;
+  };
+  crumbs.append(crumb('workspace', '.'));
+  parts.forEach((part, i) => { crumbs.append(h('<span class="sep">›</span>'), crumb(part, parts.slice(0, i + 1).join('/'))); });
+  if (FILES.open) crumbs.append(h('<span class="sep">›</span>'), h(`<b>${esc(FILES.open.split('/').pop())}</b>`));
+
+  const wt = wtOf(wts, listing.path);
+  if (wt) $('#wtinfo').append(h(`<div class="wtinfo"><span class="mono">/workspace/${esc(wt.path)}</span> · branch <b>${esc(wt.branch || 'losse commit')}</b>
+    ${wt.commit ? ` · <span class="mono">${esc(wt.commit.hash)}</span> ${esc(wt.commit.subject)} <span class="muted">(${fmtDate(wt.commit.date)})</span>` : ''}</div>`));
+  $('#hid').onchange = (ev) => { FILES.hidden = ev.target.checked; guard(showFiles)(); };
+
+  const tl = $('#tl');
+  if (FILES.open) await showFileIn(tl, FILES.open);
+  else {
+    if (!listing.entries.length) tl.append(h(`<div class="none">Lege map.</div>`));
+    for (const e of listing.entries) {
+      const w = e.is_dir ? wts.find((x) => x.path === e.path) : null;
+      const chatDir = e.is_dir && /^work\/chat-(\d+)$/.exec(e.path);
+      const chat = chatDir && S.project.chats.find((c) => c.id === Number(chatDir[1]));
+      const note = w ? wtLabel(w) : chat ? `# ${esc(chat.name)}` : '';
+      const meta = e.is_dir ? fmtDate(e.mtime) : `${fmtSize(e.size)} · ${fmtDate(e.mtime)}`;
+      const row = h(`<div class="li tr"><span class="ic">${e.is_dir ? '▸' : '·'}</span><div class="tx"><a href="#">${esc(e.name)}${e.is_dir ? '/' : ''}</a>
+        ${note ? `<span class="muted"> ${note}</span>` : ''}${e.outside ? ' <span class="tag warn">buiten /workspace</span>' : ''}</div>
+        <small class="muted">${meta}</small></div>`);
+      row.querySelector('a').onclick = (ev) => {
+        ev.preventDefault();
+        if (e.is_dir) guard(showFiles)(e.path); else { FILES.open = e.path; guard(showFiles)(); }
+      };
+      tl.append(row);
+    }
+    if (listing.truncated) tl.append(h(`<div class="none">Alleen de eerste ${listing.entries.length} items.</div>`));
+  }
+
   const fl = $('#fl');
-  if (!files.length) fl.append(h(`<div class="none">Nog geen bestanden.</div>`));
-  for (const f of files) {
-    const url = `/api/projects/${S.project.id}/files/${encodeURIComponent(f.name)}`;
+  if (!uploads.length) fl.append(h(`<div class="none">Nog geen bestanden.</div>`));
+  for (const f of uploads) {
+    const url = `/api/projects/${pid}/files/${encodeURIComponent(f.name)}`;
     const row = h(`<div class="li"><div class="tx"><a href="${url}" target="_blank" rel="noopener">${esc(f.name)}</a><small>${(f.size / 1024).toFixed(1)} kB</small></div>
-      <div class="li-act"><button class="btn sm danger">Verwijderen</button></div></div>`);
-    row.querySelector('button').onclick = guard(async () => {
+      <div class="li-act">${/\.drawio$/i.test(f.name) ? '<button class="btn sm edit">Bewerken</button>' : ''}<button class="btn sm danger">Verwijderen</button></div></div>`);
+    const edit = row.querySelector('.edit');
+    if (edit) edit.onclick = () => openDiagram(`/workspace/uploads/${f.name}`);
+    row.querySelector('.danger').onclick = guard(async () => {
       if (!confirm(`${f.name} verwijderen?`)) return;
       await api(url, { method: 'DELETE' }); await showFiles();
     });
     fl.append(row);
   }
   $('#up').onclick = () => $('#upf').click();
+  $('#newdia').onclick = () => {
+    const name = (prompt('Naam van het diagram') || '').trim().replace(/\.drawio$/i, '').replace(/[^A-Za-z0-9._ -]/g, '_').replace(/^[. ]+/, '');
+    if (!name) return;
+    if (uploads.some((f) => f.name === `${name}.drawio`)) { toast(`${name}.drawio bestaat al`, true); return; }
+    openDiagram(`/workspace/uploads/${name}.drawio`, { create: true });
+  };
   $('#upf').onchange = guard(async () => {
-    for (const f of $('#upf').files) { const fd = new FormData(); fd.append('file', f); await api(`/api/projects/${S.project.id}/files`, { method: 'POST', body: fd }); }
+    for (const f of $('#upf').files) { const fd = new FormData(); fd.append('file', f); await api(`/api/projects/${pid}/files`, { method: 'POST', body: fd }); }
     await showFiles();
   });
+}
+
+// One file of the workspace: text in a <pre>, an image inline, anything else (or too large) as a download.
+async function showFileIn(el, path) {
+  const base = `/api/projects/${S.project.id}/tree/file?path=${encodeURIComponent(path)}`;
+  const box = h(`<div class="fview"><div class="rowbtns"><button class="btn sm" id="fclose">Terug naar de map</button>
+    <a class="btn sm" href="${base}&download=1">Downloaden</a></div><div class="fbody"><div class="spin"></div></div></div>`);
+  el.append(box);
+  box.querySelector('#fclose').onclick = () => { FILES.open = null; guard(showFiles)(); };
+  const body = box.querySelector('.fbody');
+  const r = await fetch(base, { credentials: 'same-origin' });
+  const ctype = r.headers.get('Content-Type') || '';
+  if (r.ok && ctype.startsWith('image/')) body.replaceChildren(h(`<img alt="${esc(path)}" src="${base}">`));
+  else if (r.ok && ctype.startsWith('text/plain')) { const pre = document.createElement('pre'); pre.textContent = await r.text(); body.replaceChildren(pre); }
+  else if (r.ok) body.replaceChildren(h(`<div class="none">Dit bestand kan hier niet getoond worden; download het om het te openen.</div>`));
+  else if (r.status === 413) body.replaceChildren(h(`<div class="none">Te groot om hier te tonen (meer dan 1 MB); download het.</div>`));
+  else { let d = `HTTP ${r.status}`; try { d = (await r.json()).detail || d; } catch (e) { /* no JSON */ } body.replaceChildren(h(`<div class="none">${esc(d)}</div>`)); }
 }
 
 function renderSettings() {

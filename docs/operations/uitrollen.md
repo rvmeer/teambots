@@ -1,0 +1,62 @@
+# Uitrollen en CI/CD
+
+Zie ook [besluit 013](../decisions/013-infra-wijziging-stopt-pipeline.md).
+
+## Running locally
+
+```bash
+python3.12 -m venv .venv && .venv/bin/pip install -r requirements.txt
+.venv/bin/uvicorn tests.mock_llm:app --port 8791 &          # scripted model
+TB_DEV_LOGIN=1 TB_SANDBOX=local TB_LLM_BASE_URL=http://127.0.0.1:8791 TB_LLM_API_KEY=test-key \
+TB_MODELS=gpt-4o TB_SECRET_TEAMBOTS_SECRET_KEY=dev TB_SECRET_TEAMBOTS_ADMINS=you@ict.nl \
+TB_SECRET_TEAMBOTS_ENTRA_CLIENT_SECRET=x TB_PUBLIC_URL=http://localhost:8090 \
+.venv/bin/uvicorn app.main:app --port 8090
+```
+
+Open http://localhost:8090 and sign in with the development login. A message like `@bot TOOL:{"name":"run_command","arguments":{"command":"ls"}}` makes the mock call a tool. `TB_SANDBOX=local` runs commands as plain processes on your machine. It is for development only and needs `tmux`.
+
+## Tests
+
+```bash
+.venv/bin/pytest
+```
+
+## Deploying to Azure
+
+```bash
+./scripts/deploy.sh
+```
+
+The script runs these steps in order, and is safe to run again:
+
+1. Creates `rg-teambots`.
+2. Deploys `infra/main.bicep`: VM, network, ACR, Key Vault, backup, Log Analytics with Application Insights, and roles on `tandi-openai`.
+3. Creates the Entra app registration `TeamBots`.
+4. Sets the Key Vault secrets.
+5. Builds the images in ACR.
+6. Starts the app on the VM with docker compose.
+
+You need Owner on the subscription and the right to create app registrations. If users in the tenant may not consent to Azure DevOps themselves, an Entra admin must grant admin consent once for the `TeamBots` app.
+
+Change the admins:
+
+```bash
+az keyvault secret set --vault-name <kv-teambots-...> -n teambots-admins --value "a@ict.nl,b@ict.nl"
+```
+
+The app picks up the change within 5 minutes.
+
+### CI/CD
+
+Every push to `main` (so every merge) runs the pipeline in `azure-pipelines.yml`: the tests, and when they pass, `TB_APP_ONLY=1 scripts/deploy.sh`. That builds the images and rolls out the app; it skips Bicep, the app registration and Key Vault. A merge during a run waits for it.
+
+The pipeline signs in through the service connection `teambots-deploy`: Azure Resource Manager with workload identity federation on the managed identity `id-teambots-deploy` in `rg-teambots`. Each run gets a short-lived OIDC token, so there is no password or secret in DevOps that can leak or expire. The identity has Contributor on `rg-teambots` only, so it cannot hand out roles.
+
+A branch policy on `main` requires the same tests on every pull request (build validation, without the deploy): a PR can only be completed when they pass. That also blocks direct pushes to `main`, except for accounts with "Bypass policies when pushing" on the repo (today: ralf.van.meer@ict.nl). Bots push with the token of the person who asked them, so they have that person's rights.
+
+A change in `infra/` stops the pipeline's deploy: run `./scripts/deploy.sh` locally as an Owner first. That run records the deployed `infra/` in the tag `teambots-infra-tree` on the resource group; the pipeline compares against it.
+
+Logs, traces and metrics go to Application Insights `appi-teambots` (see [docs/observability.md](observability.md)).
+
+Manage the VM with `az vm run-command invoke -g rg-teambots -n vm-teambots --command-id RunShellScript --scripts "..."`. SSH is closed in the NSG. For real SSH, temporarily add a rule for your own IP; the key is in `.deploy/`.
+

@@ -7,6 +7,9 @@ def _flag(name: str, default: str = "0") -> bool:
 
 
 DATA_DIR = os.environ.get("TB_DATA_DIR", "./data")
+# Approval cards for tool calls (run_command, write_file, scm writes and pushes). Off by default: every action is
+# allowed. Set TB_APPROVALS=1 to bring back the rules in app/tools.py (needs_approval).
+APPROVALS = _flag("TB_APPROVALS")
 os.makedirs(DATA_DIR, exist_ok=True)
 DB_URL = os.environ.get("TB_DB_URL", f"sqlite:///{DATA_DIR}/teambots.db")
 # Browser-facing base URL; builds the Entra redirect URI (`{PUBLIC_URL}/auth/callback`).

@@ -10,6 +10,7 @@ import base64
 import json
 import logging
 import re
+import time
 from collections import defaultdict
 from datetime import datetime, timedelta
 from typing import Optional
@@ -17,8 +18,10 @@ from zoneinfo import ZoneInfo
 
 from sqlmodel import Session, select
 
-from . import config, db, events, llm, people, tools
+from . import config, db, events, llm, people, telemetry, tools
 from .sandbox import get_sandbox
+
+log = logging.getLogger(__name__)
 
 AGENTS_MD_LIMIT = 12_000
 QUESTION_HOURS = 72  # a bot's question to a person stays open this long
@@ -58,15 +61,25 @@ with @{handle}.
 How you work:
 - Reply in the language of the person who addressed you. Keep replies short and concrete.
 - Prefer acting over asking: use your tools to look things up and do the work, then report what you did.
+- Naming another bot with @handle (in your reply or with post_chat) starts that bot; it works for the same person. \
+Only write @bot when you want that bot to act. With post_chat you can place a message in another chat of this \
+project, for example a summary.
 - Your terminal and files are on the project's shared computer (folder /workspace); other bots of this project use \
 the same computer. Uploaded files are in /workspace/uploads.
+- You see only this chat. To look at another chat of this project, use list_chats and read_chat.
 - To show an image in the chat, put ![short description](/workspace/path/to/image.png) in your reply (PNG, JPG, GIF \
 or WebP). Use view_image to look at an image yourself, for example to check one you made or one someone uploaded.
+- Make diagrams as draw.io files (.drawio, uncompressed XML) with a PNG of the same name next to them, and show both: \
+![short description](/workspace/path/name.png) and [name.drawio](/workspace/path/name.drawio). People open that \
+link in the draw.io editor in TeamBots; saving there writes the .drawio file and its PNG again. So read a \
+.drawio file again right before you change it (someone may have edited it), change only what was asked, and make \
+the PNG again after every change; if you cannot, say that the PNG is outdated until someone saves the diagram in the \
+editor.
 - The team section below lists the people in this project with their role. Adapt your reply to the role of the \
 person who addressed you.
 - When you lack information or need a decision, ask the person whose role fits with their @handle and end your \
-reply there. Their next message in this chat comes back to you, also without mentioning you.
-- Some actions wait for approval by {requester}; if they deny it, accept that and continue or explain."""
+reply there. Their next message in this chat comes back to you, also without mentioning you."""
+APPROVAL_RULE = "\n- Some actions wait for approval by {requester}; if they deny it, accept that and continue or explain."
 
 
 def parse_mentions(text: str, bots: list) -> list:
@@ -158,11 +171,12 @@ def _notify(session: Session, project_id: int, message: db.Message, user_ids: li
 
 
 def _start_turn(session: Session, project: db.Project, bot: db.Bot, message: db.Message,
-                task_by: Optional[int] = None) -> db.Turn:
-    """The author of the message acts in the turn (approvals, DevOps); task_by is who gave the task when that is
-    someone else."""
-    turn = db.Turn(bot_id=bot.id, chat_id=message.chat_id, requested_by=message.author_user_id,
-                   task_by=task_by if task_by != message.author_user_id else None, trigger_message_id=message.id)
+                task_by: Optional[int] = None, acting: Optional[int] = None, bot_depth: int = 0) -> db.Turn:
+    """The author of the message acts in the turn (approvals, DevOps), or `acting` for a message from a bot;
+    task_by is who gave the task when that is someone else."""
+    acting = acting if acting is not None else message.author_user_id
+    turn = db.Turn(bot_id=bot.id, chat_id=message.chat_id, requested_by=acting,
+                   task_by=task_by if task_by != acting else None, trigger_message_id=message.id, bot_depth=bot_depth)
     session.add(turn)
     session.commit()
     session.refresh(turn)
@@ -187,6 +201,24 @@ def open_questions(chat_ids: list[int]):
     """Query for the questions in these chats that still wait for an answer, oldest first."""
     return select(db.Question).where(db.Question.chat_id.in_(chat_ids), db.Question.answered_at == None,  # noqa: E711
                                      db.Question.created_at >= question_cutoff()).order_by(db.Question.id)
+
+
+# A bot that names another bot starts it; a chain of bots starting each other stops after this many steps, so two
+# bots that keep naming each other do not run forever.
+MAX_BOT_CHAIN = 5
+
+
+def on_bot_message(session: Session, ctx: "tools.TurnContext", message: db.Message) -> list[db.Turn]:
+    """Start every other bot that a bot's text message names with @handle, in the chat of that message. The person
+    who acts in the bot's turn acts in the new turns too, on the same task. Must run on the event loop."""
+    depth = (ctx.turn.bot_depth or 0) + 1
+    if depth > MAX_BOT_CHAIN:
+        return []
+    bots = session.exec(select(db.Bot).where(db.Bot.project_id == ctx.project.id)).all()
+    named = [b for b in parse_mentions(message.content, bots) if b.id != message.author_bot_id]
+    owner = (ctx.task_owner or ctx.requester).id
+    return [_start_turn(session, ctx.project, b, message, task_by=owner, acting=ctx.requester.id, bot_depth=depth)
+            for b in named]
 
 
 def has_open_question(session: Session, chat_id: int, user_id: int) -> bool:
@@ -255,7 +287,8 @@ def _system_prompt(session: Session, bot: db.Bot, project: db.Project, requester
     owner = task_owner or requester
     handle = next((m.handle for u, m in members if u.id == owner.id), "")
     who = (owner.name or owner.email) + (f" (@{handle})" if handle else "")
-    parts = [WORKING_RULES.format(name=bot.name, project=project.name, requester=who, handle=bot.handle),
+    rules = WORKING_RULES + (APPROVAL_RULE if config.APPROVALS else "")
+    parts = [rules.format(name=bot.name, project=project.name, requester=who, handle=bot.handle),
              _team_section(members)]
     if task_owner is not None:
         parts.append(people.continuation_note(members, requester, task_owner))
@@ -321,15 +354,17 @@ async def _ask_approval(session: Session, ctx: tools.TurnContext, name: str, arg
     session.add(approval)
     session.commit()
     _notify(session, ctx.project.id, msg, [ctx.requester.id])  # only they can approve, so they need to know
-    await _wait_for_decision(approval.id, cancel)
-    _decisions.pop(approval.id, None)
-    session.refresh(approval)
-    if approval.status == "pending":  # stopped while waiting
-        approval.status = "deny"
-        session.add(approval)
-        session.commit()
-        return "cancelled"
-    return approval.status
+    async with telemetry.approval_span(name, approval.id) as record:
+        await _wait_for_decision(approval.id, cancel)
+        _decisions.pop(approval.id, None)
+        session.refresh(approval)
+        if approval.status == "pending":  # stopped while waiting
+            approval.status = "deny"
+            session.add(approval)
+            session.commit()
+            return "cancelled"
+        record["decision"] = approval.status
+        return approval.status
 
 
 def decide(session: Session, approval: db.Approval, decision: str, user: db.User) -> None:
@@ -365,7 +400,7 @@ async def stop(session: Session, turn: db.Turn) -> None:
         try:
             await get_sandbox().interrupt(bot.project_id, bot.id, turn.chat_id)
         except Exception:
-            logging.exception("interrupt failed")
+            log.exception("interrupt failed")
     if turn.status == "queued":
         _finish(session, turn, "stopped")
 
@@ -452,7 +487,6 @@ def _expire_approvals(session: Session, turn_id: int | None = None, project_id: 
 
 
 async def _run_turn(turn_id: int) -> None:
-    from . import coding
     with Session(db.get_engine()) as session:
         turn = session.get(db.Turn, turn_id)
         lock = _bot_locks[(turn.bot_id, turn.chat_id)]
@@ -463,20 +497,38 @@ async def _run_turn(turn_id: int) -> None:
             cancel = _cancelled.setdefault(turn.id, _event())
             bot, chat = session.get(db.Bot, turn.bot_id), session.get(db.Chat, turn.chat_id)
             project, requester = session.get(db.Project, chat.project_id), session.get(db.User, turn.requested_by)
-            if project.archived_at is not None:
-                _finish(session, turn, "stopped")
+            with telemetry.turn_span(telemetry.turn_attributes(turn, bot, chat, project)) as record:
+                try:
+                    await _run_locked(session, turn, bot, chat, project, requester, cancel, record)
+                finally:
+                    try:
+                        session.refresh(turn)
+                        record.status = turn.status
+                    except Exception:
+                        pass
+
+
+async def _run_locked(session: Session, turn: db.Turn, bot: db.Bot, chat: db.Chat, project: db.Project,
+                      requester: db.User, cancel: asyncio.Event, record: telemetry.TurnRecord) -> None:
+    from . import coding
+    if project.archived_at is not None:
+        _finish(session, turn, "stopped")
+        return
+    slot = bot.kind == "coding"
+    try:
+        if slot:
+            waiting = time.monotonic()
+            got_slot = await _wait_for_slot(session, turn, project, cancel)
+            record.slot_waited(time.monotonic() - waiting)
+            if not got_slot:
+                session.refresh(turn)
+                if turn.status == "queued":
+                    _finish(session, turn, "stopped")
                 return
-            slot = bot.kind == "coding"
-            try:
-                if slot and not await _wait_for_slot(session, turn, project, cancel):
-                    session.refresh(turn)
-                    if turn.status == "queued":
-                        _finish(session, turn, "stopped")
-                    return
-                await _run_started(session, turn, bot, chat, project, requester, cancel)
-            finally:
-                if slot:
-                    coding.release_slot(project.id, turn.id)
+        await _run_started(session, turn, bot, chat, project, requester, cancel)
+    finally:
+        if slot:
+            coding.release_slot(project.id, turn.id)
 
 
 async def _run_started(session: Session, turn: db.Turn, bot: db.Bot, chat: db.Chat, project: db.Project,
@@ -497,7 +549,8 @@ async def _run_started(session: Session, turn: db.Turn, bot: db.Bot, chat: db.Ch
                                                         task_owner(session, turn)),
                               cancel)
     except Exception as e:
-        logging.exception("turn %s failed", turn_id)
+        log.exception("turn %s failed", turn_id)
+        telemetry.trace.get_current_span().record_exception(e)
         add_message(session, project.id, chat_id=chat.id, author_bot_id=bot.id, turn_id=turn.id,
                     kind="error", content=f"Er ging iets mis: {e}")
         status = "error"
@@ -528,6 +581,7 @@ async def _loop(session: Session, ctx: tools.TurnContext, cancel: asyncio.Event)
             final = add_message(session, ctx.project.id, chat_id=ctx.chat.id, author_bot_id=ctx.bot.id,
                                 turn_id=ctx.turn.id, kind="text", content=reply.get("content") or "")
             _record_questions(session, ctx, final)
+            on_bot_message(session, ctx, final)
             return "done"
         if (reply.get("content") or "").strip():
             set_progress(session, ctx.project.id, ctx.turn, note=reply["content"].strip()[:NOTE_LIMIT])
