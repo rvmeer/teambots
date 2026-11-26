@@ -84,11 +84,11 @@ def test_proxy_refuses_other_models(client, turn):
     assert r.status_code == 403
 
 
-def test_mcp_offers_approve_and_scm_tools_only_when_enabled(client, turn):
+def test_mcp_offers_approve_chat_and_scm_tools_only_when_enabled(client, turn):
     _, token, ids = turn
     init = _rpc(client, token, "initialize", {"protocolVersion": "2025-06-18"})
     assert init["serverInfo"]["name"] == "teambots" and "tools" in init["capabilities"]
-    assert [t["name"] for t in _rpc(client, token, "tools/list")["tools"]] == ["approve"]
+    assert [t["name"] for t in _rpc(client, token, "tools/list")["tools"]] == ["approve", "list_chats", "read_chat"]
     with db.Session(db.get_engine()) as s:
         p = s.get(db.Project, ids["project"])
         p.scm_provider, p.scm_org, p.scm_project = "azure-devops", "ictnv", "Center of Innovation"
@@ -174,3 +174,11 @@ def test_own_mcp_tools_get_no_second_card(client, turn):
         "tool_name": "mcp__teambots__scm_push", "input": {"repo": "x"}}})
     assert '"allow"' in r["content"][0]["text"]
     assert not [m for m in messages(a, ids["chat"]) if m["kind"] == "approval"]
+
+
+def test_mcp_reads_another_chat_without_approval(client, turn):
+    a, token, ids = turn
+    other = a.post(f"/api/projects/{ids['project']}/chats", json={"name": "ontwerp"}).json()["id"]
+    a.post(f"/api/chats/{other}/messages", json={"content": "we kiezen voor optie B"})
+    out = _rpc(client, token, "tools/call", {"name": "read_chat", "arguments": {"chat": "ontwerp"}})
+    assert not out["isError"] and "we kiezen voor optie B" in out["content"][0]["text"]
