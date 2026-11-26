@@ -1,6 +1,9 @@
 # The TeamBots app and sandboxd (same image, different command; see docker-compose.yml).
 # docker-cli is used by sandboxd only, the one container with the Docker socket.
-FROM python:3.12-slim
+# BASE: scripts/deploy.sh passes a copy in our own ACR (base/python), because ACR builds pull Docker Hub
+# anonymously from shared IPs and run into its rate limit.
+ARG BASE=python:3.12-slim
+FROM $BASE
 RUN apt-get update && apt-get install -y --no-install-recommends docker-cli ca-certificates sqlite3 \
     && rm -rf /var/lib/apt/lists/* && command -v docker
 WORKDIR /srv

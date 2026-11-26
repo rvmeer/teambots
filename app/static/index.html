@@ -9,6 +9,13 @@
 <link rel="service-desc" href="/api/v1/openapi.json" type="application/openapi+json" title="TeamBots read-only API">
 <link rel="service-doc" href="/llms.txt" type="text/markdown" title="llms.txt">
 <link rel="api-catalog" href="/.well-known/api-catalog" type="application/linkset+json">
+<link rel="manifest" href="/manifest.webmanifest">
+<meta name="theme-color" content="#0c0c0d">
+<link rel="apple-touch-icon" href="/static/apple-touch-icon.png">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="TeamBots">
+<meta name="apple-mobile-web-app-status-bar-style" content="black">
 <script>try { const t = localStorage.getItem('tb_theme'); if (t === 'light' || t === 'dark') document.documentElement.dataset.theme = t; } catch (e) {}</script>
 <link rel="stylesheet" href="/static/app.css?v=1">
 </head>
@@ -17,5 +24,6 @@
 <div id="root"></div>
 <div id="toasts"></div>
 <script src="/static/app.js?v=1"></script>
+<script>if ('serviceWorker' in navigator) addEventListener('load', () => navigator.serviceWorker.register('/sw.js').catch(() => {}));</script>
 </body>
 </html>

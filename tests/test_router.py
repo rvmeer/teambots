@@ -68,22 +68,54 @@ def test_a_sure_answer_for_a_person_is_a_mention(login, decision):
     assert _unread(koen, pid)[chat] == 1
 
 
-@pytest.mark.parametrize("answer", [
-    _answer("dev", 0.8, koen=0.1),             # a bot needs 0.85
-    _answer("koen", 0.7, _algemeen=0.3),       # a person needs 0.75
-    _answer("koen", 0.76, dev=0.6),            # not clearly ahead of number two
-    _answer("_algemeen", 0.99),                # for everyone
-    _answer("ralf", 0.99),                     # the author, not an option
-    _answer("nobody", 0.99),                   # no such handle
+@pytest.mark.parametrize("answer, offered", [
+    (_answer("dev", 0.8, koen=0.1), ["dev"]),                 # a bot needs 0.85
+    (_answer("koen", 0.7, _algemeen=0.3), ["koen"]),          # a person needs 0.75
+    (_answer("koen", 0.56, dev=0.4), ["koen", "dev"]),        # not clearly ahead of number two
+    (_answer("koen", 0.3, _algemeen=0.6), []),                # mostly for everyone: nothing to offer
+    (_answer("_algemeen", 0.99), []),                         # for everyone
+    (_answer("ralf", 0.99), []),                              # the author, not an option
+    (_answer("nobody", 0.99), []),                            # no such handle
 ])
-def test_an_unsure_or_invalid_answer_adds_nothing(login, decision, answer):
+def test_an_unsure_or_invalid_answer_adds_no_mention_but_may_offer_options(login, decision, answer, offered):
     ralf, koen, pid, chat = _project(login)
     make_bot(ralf, pid, "Dev")
     decision["answer"] = answer
     m = ralf.post(f"/api/chats/{chat}/messages", json={"content": "wat vinden we hiervan?"}).json()
     assert m["content"] == "wat vinden we hiervan?" and "auto_mention" not in m["meta"]
+    assert [o["handle"] for o in m["meta"].get("mention_options", [])] == offered
     assert _unread(koen, pid)[chat] == 0
     assert _decision_requests()
+
+
+def test_in_doubt_the_author_picks_and_the_bot_starts(login, decision):
+    ralf, koen, pid, chat = _project(login)
+    make_bot(ralf, pid, "Dev")
+    decision["answer"] = _answer("dev", 0.6, koen=0.35)
+    m = ralf.post(f"/api/chats/{chat}/messages", json={"content": "maak de tests groen"}).json()
+    assert m["meta"]["mention_options"] == [{"handle": "dev", "confidence": 0.6, "bot": True},
+                                            {"handle": "koen", "confidence": 0.35, "bot": False}]
+    url = f"/api/messages/{m['id']}/mention"
+    assert koen.post(url, json={"handle": "dev"}).status_code == 403           # only the author
+    assert ralf.post(url, json={"handle": "ralf"}).status_code == 400          # only an offered one
+    picked = ralf.post(url, json={"handle": "dev"}).json()
+    assert picked["content"] == "@dev maak de tests groen"
+    assert picked["meta"] == {"auto_mention": {"handle": "dev", "confidence": 0.6, "picked": True}}
+    wait_for(lambda: bot_texts(ralf, chat))
+    assert bot_texts(ralf, chat) == ["ECHO[gpt-4o]: Ralf van Meer: @dev maak de tests groen"]
+    assert ralf.post(url, json={"handle": "dev"}).status_code == 409           # once
+
+
+def test_in_doubt_picking_a_person_mentions_them_and_none_forgets_the_options(login, decision):
+    ralf, koen, pid, chat = _project(login)
+    decision["answer"] = _answer("koen", 0.5, _algemeen=0.4)
+    m = ralf.post(f"/api/chats/{chat}/messages", json={"content": "review?"}).json()
+    ralf.post(f"/api/messages/{m['id']}/mention", json={"handle": "koen"})
+    assert _unread(koen, pid)[chat] == 1
+    m2 = ralf.post(f"/api/chats/{chat}/messages", json={"content": "nog een"}).json()
+    gone = ralf.post(f"/api/messages/{m2['id']}/mention", json={"handle": None}).json()
+    assert gone["content"] == "nog een" and gone["meta"] == {}
+    assert _unread(koen, pid)[chat] == 1
 
 
 def test_a_slow_or_failing_model_never_blocks_the_message(login, decision, monkeypatch):
