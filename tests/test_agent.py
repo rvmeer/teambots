@@ -126,6 +126,20 @@ def test_auto_approve_skips_card(login, agent_env):
     assert not [m for m in messages(a, chat) if m["kind"] == "approval"]
 
 
+@needs_tmux
+def test_without_approvals_every_action_runs_without_a_card(login, agent_env, monkeypatch):
+    from app import config, db, tools
+    monkeypatch.setattr(config, "APPROVALS", False)
+    (a,), pid, chat = setup_project(login, "a@ict.nl")
+    make_bot(a, pid)
+    _post(a, chat, "@dev " + tool("run_command", command="echo vrij"))
+    assert "vrij" in wait_for(lambda: bot_texts(a, chat))[0]
+    assert not [m for m in messages(a, chat) if m["kind"] == "approval"]
+    bot = db.Bot(id=1, project_id=pid, name="x", handle="x")
+    for name, args in [("scm_push", {"repo": "r", "branch": "main"}), ("scm_api", {"method": "DELETE", "path": "x"})]:
+        assert not tools.needs_approval(None, bot, chat, name, args, 1)
+
+
 def test_read_file_needs_no_approval(login, agent_env):
     (a,), pid, chat = setup_project(login, "a@ict.nl")
     make_bot(a, pid)

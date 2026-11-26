@@ -190,6 +190,16 @@ def test_auto_approve_skips_permission_prompts(login, fake_claude):
     assert r["skip"] and r["prompt_tool"] is None
 
 
+def test_without_approvals_claude_code_skips_permission_prompts(login, fake_claude, monkeypatch):
+    from app import config
+    monkeypatch.setattr(config, "APPROVALS", False)
+    (a,), pid, chat = setup_project(login, "a@ict.nl")
+    _coder(a, pid)
+    a.post(f"/api/chats/{chat}/messages", json={"content": "@coder doe iets"})
+    r = _result(wait_for(lambda: bot_texts(a, chat))[0])
+    assert r["skip"] and r["prompt_tool"] is None
+
+
 def test_stop_kills_claude_code(login, fake_claude):
     import time
     (a,), pid, chat = setup_project(login, "a@ict.nl")
