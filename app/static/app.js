@@ -8,6 +8,22 @@ const S = {
   workOpen: {}, // turn id -> whether its "Stappen" are open, once someone clicked them
 };
 
+// ---------------------------------------------------------------- keyboard on phones
+// The on-screen keyboard shrinks the visible area; the browser then slides the whole page up to keep the
+// text field in view, which pushes the top bar off screen. Instead, make the app exactly as tall as the
+// visible area and keep the page at the top. Not while pinch-zoomed: then the user is panning on purpose.
+if (window.visualViewport) {
+  const vv = window.visualViewport;
+  const fit = () => {
+    if (vv.scale > 1.01) return;
+    document.documentElement.style.setProperty('--app-h', `${Math.round(vv.height)}px`);
+    if (window.scrollY || vv.offsetTop) window.scrollTo(0, 0);
+  };
+  vv.addEventListener('resize', fit);
+  vv.addEventListener('scroll', fit);
+  fit();
+}
+
 // ---------------------------------------------------------------- helpers
 const $ = (sel, el = document) => el.querySelector(sel);
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
