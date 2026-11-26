@@ -4,7 +4,7 @@ import mimetypes
 from dataclasses import dataclass
 from typing import Optional
 
-from . import db
+from . import config, db
 from .sandbox import Sandbox
 
 READ_LIMIT = 20_000
@@ -60,16 +60,17 @@ BASE_TOOLS = [
         {"path": {"type": "string"}}, []),
 ]
 
-# "never": no approval; "default": approval unless the bot auto-approves; "always": approval even then.
+# Only with config.APPROVALS on. "never": no approval; "default": approval unless the bot auto-approves; "always": approval even then.
 # A tool marked "Always allow" for this bot in this chat needs no approval at all. scm_push to a feature branch also
 # needs none when the requester turned on PushAllow for the bot; a push to main or master always asks.
 APPROVAL = {"run_command": "default", "write_file": "default", "read_file": "never", "list_files": "never",
-            "view_image": "never"}
+            "view_image": "never", "list_chats": "never", "read_chat": "never"}
 
 
 def definitions(bot: db.Bot, project: db.Project) -> list[dict]:
+    from .chat_tools import CHAT_DEFINITIONS
     from .scm.tools import scm_definitions
-    return BASE_TOOLS + scm_definitions(bot, project)
+    return BASE_TOOLS + CHAT_DEFINITIONS + scm_definitions(bot, project)
 
 
 def approval_policy(name: str, args: dict) -> str:
@@ -80,6 +81,8 @@ def approval_policy(name: str, args: dict) -> str:
 def needs_approval(session, bot: db.Bot, chat_id: int, name: str, args: dict, requester_id: int) -> bool:
     from sqlmodel import select
     from .scm.tools import protected_push
+    if not config.APPROVALS:
+        return False  # approvals are off: every action is allowed
     policy = approval_policy(name, args)
     if policy == "never":
         return False
@@ -140,6 +143,10 @@ async def execute(ctx: TurnContext, name: str, args: dict) -> str | ToolImage:
         if name == "list_files":
             entries = await ctx.sandbox.list_files(pid, args.get("path") or ".")
             return json.dumps([{"path": e.path, "size": e.size, "dir": e.is_dir} for e in entries]) or "[]"
+        from .chat_tools import execute_chat
+        result = execute_chat(ctx, name, args)
+        if result is not None:
+            return result
         from .scm.tools import execute_scm
         result = await execute_scm(ctx, name, args)
         if result is not None:

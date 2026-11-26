@@ -48,9 +48,22 @@ services:
       start_period: 20s
     restart: unless-stopped
 
+  # The draw.io editor, self-hosted so diagrams never leave the VM. Served by caddy at /drawio/ (the context
+  # path follows DRAWIO_SERVER_URL); the app opens it in an iframe in embed mode and does all reading and
+  # saving itself (app/api/files.py, app/static/app.js openDiagram). The CSP keeps it from calling out.
+  drawio:
+    image: jgraph/drawio:32.7.7
+    environment:
+      DRAWIO_SERVER_URL: https://${TB_DOMAIN}/drawio/
+      DRAWIO_LANG: nl
+      DRAWIO_CSP_HEADER: "default-src 'self'; script-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' data: blob:; font-src 'self' data:; style-src 'self' 'unsafe-inline'; frame-src 'self'; worker-src 'self' blob:"
+    mem_limit: 768m
+    networks: [tb-app]
+    restart: unless-stopped
+
   caddy:
     image: caddy:2.8
-    depends_on: [app]
+    depends_on: [app, drawio]
     ports: ["80:80", "443:443"]
     environment:
       TB_DOMAIN: ${TB_DOMAIN}

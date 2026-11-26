@@ -8,6 +8,22 @@ const S = {
   workOpen: {}, // turn id -> whether its "Stappen" are open, once someone clicked them
 };
 
+// ---------------------------------------------------------------- keyboard on phones
+// The on-screen keyboard shrinks the visible area; the browser then slides the whole page up to keep the
+// text field in view, which pushes the top bar off screen. Instead, make the app exactly as tall as the
+// visible area and keep the page at the top. Not while pinch-zoomed: then the user is panning on purpose.
+if (window.visualViewport) {
+  const vv = window.visualViewport;
+  const fit = () => {
+    if (vv.scale > 1.01) return;
+    document.documentElement.style.setProperty('--app-h', `${Math.round(vv.height)}px`);
+    if (window.scrollY || vv.offsetTop) window.scrollTo(0, 0);
+  };
+  vv.addEventListener('resize', fit);
+  vv.addEventListener('scroll', fit);
+  fit();
+}
+
 // ---------------------------------------------------------------- helpers
 const $ = (sel, el = document) => el.querySelector(sel);
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -16,7 +32,7 @@ const initials = (name) => esc((name || '?').trim().slice(0, 1));
 const timeOf = (iso) => { try { return new Date(iso.endsWith('Z') || iso.includes('+') ? iso : iso + 'Z').toLocaleTimeString('nl-NL', { hour: '2-digit', minute: '2-digit' }); } catch (e) { return ''; } };
 
 async function api(path, opts = {}) {
-  const init = { method: opts.method || 'GET', headers: {}, credentials: 'same-origin' };
+  const init = { method: opts.method || 'GET', headers: { ...(opts.headers || {}) }, credentials: 'same-origin' };
   if (opts.body instanceof FormData) init.body = opts.body;
   else if (opts.body !== undefined) { init.body = JSON.stringify(opts.body); init.headers['Content-Type'] = 'application/json'; }
   let r;
@@ -133,7 +149,7 @@ function setTheme(t) {
 }
 
 // Markdown for chat messages: fenced code, headings, lists, tables, quotes, rules, paragraphs;
-// inline code, bold, italics, strikethrough, links, images from /workspace and @mentions.
+// inline code, bold, italics, strikethrough, links, images and draw.io diagrams from /workspace and @mentions.
 function md(text) {
   const parts = String(text || '').replace(/\r\n?/g, '\n').split(/```([^\n`]*)\n?([\s\S]*?)(?:```|$)/g);
   let out = '';
@@ -234,11 +250,23 @@ function wsImage(_, alt, path) {
   const url = `/api/projects/${S.project ? S.project.id : 0}/workspace?path=${encodeURIComponent(p)}`;
   return `<a href="${url}" target="_blank" rel="noopener" class="chatimg"><img src="${url}" alt="${alt}" title="${alt || esc(p)}" loading="lazy"></a>`;
 }
+// [name](/workspace/....drawio) opens the diagram in the draw.io editor (openDiagram).
+function wsDiagram(_, label, path) {
+  let p = path.replace(/&amp;/g, '&');
+  try { p = decodeURI(p); } catch (e) { /* keep as typed */ }
+  return `<button type="button" class="drawlink" data-drawio="${esc(p)}" title="Bewerken in draw.io: ${esc(p)}">✏️ ${label}</button>`;
+}
+// Text emoticons like :-) become emoji, only as a separate word (not inside URLs or code).
+const EMOTICONS = { ':-)': '🙂', ':)': '🙂', ';-)': '😉', ';)': '😉', ':-D': '😄', ':D': '😄', 'xD': '😆', 'XD': '😆',
+  ':-(': '🙁', ':(': '🙁', ":'(": '😢', ':-P': '😛', ':P': '😛', ':-p': '😛', ':p': '😛', ':-O': '😮', ':O': '😮', ':-o': '😮', ':o': '😮',
+  ':-/': '😕', ':-|': '😐', ':|': '😐', '8-)': '😎', 'B-)': '😎', ':-*': '😘', '&lt;3': '❤️', '&lt;/3': '💔', '^^': '😊', '^_^': '😊' };
+const EMO_RE = new RegExp(`(^|\\s)(${Object.keys(EMOTICONS).sort((x, y) => y.length - x.length).map((k) => k.replace(/[.*+?^${}()|[\]\\\/]/g, '\\$&')).join('|')})(?=$|\\s|[.,!?])`, 'g');
 function inline(s) {
   const codes = [];
   return esc(s)
     .replace(/`([^`]+)`/g, (_, c) => { codes.push(`<code>${c}</code>`); return `\u0000${codes.length - 1}\u0000`; })
     .replace(/!\[([^\]]*)\]\((\/workspace\/[^)\s]+)\)/g, wsImage)
+    .replace(/\[([^\]]+)\]\((\/workspace\/[^)\s]+\.drawio)\)/gi, wsDiagram)
     .replace(/\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)/g, '<a href="$2" target="_blank" rel="noopener">$1</a>')
     .replace(/(^|[^\w"=\/>])(https?:\/\/[^\s<)]+[^\s<).,;:!?'"])/g, '$1<a href="$2" target="_blank" rel="noopener">$2</a>')
     .replace(/\*\*(?=\S)([\s\S]*?\S)\*\*/g, '<strong>$1</strong>')
@@ -247,6 +275,7 @@ function inline(s) {
     .replace(/(^|[^\w])_(?=\S)([^_\n]*?\S)_(?!\w)/g, '$1<em>$2</em>')
     .replace(/~~(?=\S)([^~\n]*?\S)~~/g, '<del>$1</del>')
     .replace(/(^|[\s(])(@[a-z0-9][a-z0-9-]*)/gi, (_, pre, m) => `${pre}<span class="mention${m.slice(1).toLowerCase() === myHandle() ? ' mention-me' : ''}">${m}</span>`)
+    .replace(EMO_RE, (_, pre, e) => pre + EMOTICONS[e])
     .replace(/\u0000(\d+)\u0000/g, (_, n) => codes[+n]);
 }
 function myHandle() {
@@ -430,12 +459,36 @@ function render() {
   if (!S.me) { root.replaceChildren(renderAuth()); return; }
   if (!$('#app')) {
     root.replaceChildren(h(`<div id="app">
-      <aside id="side"></aside>
+      <aside id="side"></aside><div id="sideGrip" title="Sleep om de zijbalk breder of smaller te maken; dubbelklik zet hem terug"></div>
       <main id="main"><div id="top"></div><div id="view"><div id="col"></div></div><div id="dock"></div></main>
     </div>`));
   }
   renderSide(); renderTop(); renderView(); syncUnread();
 }
+
+// The sidebar width can be dragged with the grip on its right edge and is remembered per browser.
+const SIDE_W = { min: 200, def: 264, max: 560 };
+function setSideWidth(w, save) {
+  const v = Math.round(Math.max(SIDE_W.min, Math.min(SIDE_W.max, w)));
+  document.documentElement.style.setProperty('--sidew', `${v}px`);
+  if (save) { try { if (v === SIDE_W.def) localStorage.removeItem('tb-sidew'); else localStorage.setItem('tb-sidew', String(v)); } catch (x) { /* private mode */ } }
+}
+try { const w = +localStorage.getItem('tb-sidew'); if (w) setSideWidth(w); } catch (x) { /* private mode */ }
+document.addEventListener('pointerdown', (ev) => {
+  const grip = ev.target.closest && ev.target.closest('#sideGrip');
+  if (!grip || ev.button !== 0) return;
+  ev.preventDefault();
+  const side = $('#side'); const startX = ev.clientX; const startW = side.getBoundingClientRect().width;
+  document.body.classList.add('resizing');
+  const move = (e) => setSideWidth(startW + e.clientX - startX);
+  const up = (e) => {
+    document.removeEventListener('pointermove', move); document.removeEventListener('pointerup', up);
+    document.body.classList.remove('resizing');
+    setSideWidth(startW + e.clientX - startX, true);
+  };
+  document.addEventListener('pointermove', move); document.addEventListener('pointerup', up);
+});
+document.addEventListener('dblclick', (ev) => { if (ev.target.id === 'sideGrip') setSideWidth(SIDE_W.def, true); });
 
 function renderAuth() {
   const qs = new URLSearchParams(location.search);
@@ -479,7 +532,7 @@ function renderSide() {
     // The current project as a card; it opens a list of the other projects.
     const chev = '<svg class="chev" width="14" height="14" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 6l4 4 4-4" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>';
     const pick = h(`<div class="pswitch"><button class="project on" aria-haspopup="listbox" aria-expanded="false">
-      <span class="pname"><b>${esc(cur ? cur.name : 'Kies een project')}</b><small>${cur ? sub(cur) : `${S.projects.length} projecten`}</small></span>
+      <span class="pname"><b title="${esc(cur ? cur.name : '')}">${esc(cur ? cur.name : 'Kies een project')}</b><small>${cur ? sub(cur) : `${S.projects.length} projecten`}</small></span>
       ${badge(S.projects.reduce((n, x) => n + (cur && x.id === cur.id ? 0 : x.unread || 0), 0))}${chev}</button><div class="plist" role="listbox" hidden></div></div>`);
     const btn = pick.querySelector('button'); const list = pick.querySelector('.plist');
     for (const pr of S.projects) {
@@ -507,7 +560,7 @@ function renderSide() {
   if (p) {
     sc.append(h(`<div class="sec">Chats <button class="ib" id="newChat" title="Nieuwe chat">+</button></div>`));
     const chatItem = (c) => {
-      const it = h(`<div class="item ${c.archived ? 'archived' : ''} ${S.view === 'chat' && S.chatId === c.id ? 'on' : ''}"><span class="lead">#</span><span class="grow">${esc(c.name)}</span>
+      const it = h(`<div class="item ${c.archived ? 'archived' : ''} ${S.view === 'chat' && S.chatId === c.id ? 'on' : ''}"><span class="lead">#</span><span class="grow" title="${esc(c.name)}">${esc(c.name)}</span>
         ${busyDot(c)}${badge(c.unread)}<button class="ib more" title="Chat-opties">⋯</button></div>`);
       it.onclick = guard(() => { closeSide(); return openChat(c.id); });
       it.querySelector('.more').onclick = (ev) => { ev.stopPropagation(); chatMenu(ev.currentTarget, c); };
@@ -806,7 +859,7 @@ function renderComposer() {
     dock.append(note);
     return;
   }
-  const el = h(`<form class="composer"><textarea rows="1" placeholder="Bericht aan het team, of @bot ..."></textarea>
+  const el = h(`<form class="composer"><div class="catt" hidden></div><textarea rows="1" placeholder="Bericht aan het team, of @bot ..."></textarea>
     <div class="crow"><button type="button" class="cbtn" title="Bestand toevoegen">📎</button>
     <span class="hint">Enter verstuurt, Shift+Enter nieuwe regel. ${S.project && S.project.auto_mention && S.project.auto_mention.enabled
       ? 'Zonder @ kiest TeamBots zelf een ontvanger als het zeker genoeg is.' : 'Bots reageren alleen op @naam.'}</span>
@@ -817,9 +870,19 @@ function renderComposer() {
   const ta = el.querySelector('textarea'); const send = el.querySelector('.send'); const file = el.querySelector('input[type=file]');
   const chatId = S.chatId;
   let menu = null; let sel = 0; let matches = [];
+  // Attached images show as thumbnails above the text; their ![..](/workspace/..) refs go after the text on send.
+  const IMG_REF = /!\[([^\]]*)\]\((\/workspace\/[^)\s]+)\)/g;
+  const catt = el.querySelector('.catt');
+  let atts = [];
+  const full = () => [ta.value.trim(), ...atts].filter(Boolean).join('\n');
   const grow = () => {
-    ta.style.height = 'auto'; ta.style.height = `${Math.min(ta.scrollHeight, 220)}px`; send.disabled = !ta.value.trim();
-    setDraft(chatId, ta.value);
+    ta.style.height = 'auto'; ta.style.height = `${Math.min(ta.scrollHeight, 220)}px`; send.disabled = !full();
+    setDraft(chatId, full());
+  };
+  const renderAtts = () => {
+    catt.hidden = !atts.length;
+    catt.innerHTML = atts.map((r, i) => `<span class="th">${r.replace(IMG_REF, (_, alt, path) => wsImage(_, esc(alt), path))}<button type="button" class="x" data-i="${i}" title="Weghalen">×</button></span>`).join('');
+    catt.querySelectorAll('.x').forEach((b) => { b.onclick = () => { atts.splice(+b.dataset.i, 1); renderAtts(); grow(); ta.focus(); }; });
   };
   const closeMenu = () => { if (menu) menu.remove(); menu = null; };
   const mentionAt = () => { const m = /(^|\s)@([a-z0-9-]*)$/i.exec(ta.value.slice(0, ta.selectionStart)); return m ? m[2].toLowerCase() : null; };
@@ -852,10 +915,10 @@ function renderComposer() {
   ta.onblur = () => setTimeout(closeMenu, 100);
   el.onsubmit = guard(async (ev) => {
     ev.preventDefault();
-    const text = ta.value.trim(); if (!text) return;
+    const text = full(); if (!text) return;
     send.disabled = true;
     const m = await api(`/api/chats/${chatId}/messages`, { method: 'POST', body: { content: text } });
-    ta.value = ''; grow();
+    ta.value = ''; atts = []; renderAtts(); grow();
     if (!S.messages.some((x) => x.id === m.id)) { S.messages.push(m); renderMessages(); }
     scrollDown();
     S.turns = await api(`/api/chats/${S.chatId}/turns`); renderRunning();
@@ -865,9 +928,10 @@ function renderComposer() {
       const fd = new FormData(); fd.append('file', f);
       const r = await api(`/api/projects/${S.project.id}/files`, { method: 'POST', body: fd });
       const path = `/workspace/${r.path}`;
-      const ref = /\.(png|jpe?g|gif|webp)$/i.test(r.name) ? `![${r.name.replace(/[[\]]/g, '')}](${encodeURI(path).replace(/[()]/g, escape)})` : path;
-      ta.value += `${ta.value && !/\s$/.test(ta.value) ? '\n' : ''}${ref}\n`;
-      toast(`${r.name} geupload`);
+      if (/\.(png|jpe?g|gif|webp)$/i.test(r.name)) { atts.push(`![${r.name.replace(/[[\]]/g, '')}](${encodeURI(path).replace(/[()]/g, escape)})`); renderAtts(); } else {
+        ta.value += `${ta.value && !/\s$/.test(ta.value) ? '\n' : ''}${path}\n`;
+        toast(`${r.name} geupload`);
+      }
     }
     grow(); ta.focus();
   });
@@ -883,7 +947,9 @@ function renderComposer() {
     const stamp = new Date().toISOString().slice(0, 19).replace(/[-:]/g, '').replace('T', '-');
     upload(imgs.map((f, i) => new File([f], `plak-${stamp}${imgs.length > 1 ? `-${i + 1}` : ''}.${(f.type.split('/')[1] || 'png').replace('jpeg', 'jpg')}`, { type: f.type })));
   };
-  ta.value = getDraft(chatId); grow();
+  const draft = getDraft(chatId);
+  atts = draft.match(IMG_REF) || [];
+  ta.value = draft.replace(IMG_REF, '').replace(/\n{3,}/g, '\n\n').trim(); renderAtts(); grow();
   ta.focus();
 }
 
@@ -979,6 +1045,142 @@ async function botDialog(bot) {
   });
 }
 
+// ---------------------------------------------------------------- draw.io
+// The self-hosted draw.io editor (/drawio/, docker-compose.yml) in embed mode, in an iframe over the page.
+// It only talks to us with postMessage; reading and saving go through /api/projects/{id}/diagram, which
+// refuses a save when the file changed in the meantime. While the editor is open it looks every 10 s (and when the
+// window gets focus) whether a bot or someone else saved a newer version: without own changes that version is
+// loaded, with own changes draw.io merges it in. A refused save merges too, then the person saves again.
+// Saving also writes a PNG next to the .drawio file, for ![..](/workspace/....png) in the chat.
+document.addEventListener('click', (ev) => {
+  const b = ev.target.closest && ev.target.closest('[data-drawio]');
+  if (b) { ev.preventDefault(); openDiagram(b.dataset.drawio); }
+});
+
+async function openDiagram(path, { create = false } = {}) {
+  if (!S.project) return;
+  const pid = S.project.id;
+  const url = `/api/projects/${pid}/diagram?path=${encodeURIComponent(path)}`;
+  // The file as it is now: { xml, etag }, null when it does not exist, or 'same' when it still has etag.
+  const fetchDiagram = async (etag) => {
+    const r = await fetch(url, { credentials: 'same-origin', cache: 'no-store', headers: etag ? { 'If-None-Match': etag } : {} });
+    if (r.status === 304) return 'same';
+    if (r.status === 404) return null;
+    if (!r.ok) { let msg = `HTTP ${r.status}`; try { msg = (await r.json()).detail || msg; } catch (e) { /* no JSON */ } throw new Error(msg); }
+    return { xml: await r.text(), etag: r.headers.get('ETag') };
+  };
+  let xml = '', etag = null;
+  if (!create) {
+    let cur;
+    try { cur = await fetchDiagram(null); } catch (e) { toast(e.message || 'Diagram kon niet geladen worden', true); return; }
+    if (cur === null) { if (!confirm(`${path} bestaat niet. Een nieuw diagram maken?`)) return; }
+    else ({ xml, etag } = cur);
+  }
+  const name = path.split('/').pop();
+  const params = new URLSearchParams({ embed: 1, proto: 'json', spin: 1, modified: 'unsavedChanges', saveAndExit: 0,
+    noExitBtn: 0, lang: 'nl', stealth: 1, pwa: 0, configure: 0 });
+  if (document.documentElement.dataset.theme === 'dark'
+      || (!document.documentElement.dataset.theme && matchMedia('(prefers-color-scheme: dark)').matches)) params.set('dark', 1);
+  const d = h(`<dialog class="dlg drawio" aria-label="${esc(name)} bewerken"><iframe title="draw.io: ${esc(name)}" src="/drawio/?${params}"></iframe></dialog>`);
+  const frame = d.querySelector('iframe');
+  const post = (msg) => frame.contentWindow.postMessage(JSON.stringify(msg), location.origin);
+  const status = (message, modified) => post({ action: 'status', message, modified });
+  let pendingXml = null;   // being saved: waits for the PNG export
+  let dirty = false;       // changes in the editor that are not saved yet (draw.io's autosave events; nothing is saved then)
+  let busy = false;        // a save or a check for a newer version is running
+  let merging = null;      // the newer version being merged in, until draw.io answers
+  let timer = null;
+
+  // Someone else (a bot, a colleague) saved the file while it is open here. Without own changes the editor
+  // simply loads their version; with own changes draw.io merges theirs in, so nothing is lost on either side.
+  function takeIn(cur, why) {
+    if (!dirty) {
+      ({ xml, etag } = cur);
+      post({ action: 'load', xml, title: name, autosave: 1 });
+      status(`${why}Bijgewerkt naar de nieuwste versie.`, false);
+      return;
+    }
+    merging = cur;
+    post({ action: 'merge', xml: cur.xml });
+  }
+  async function check() {
+    if (busy || merging || !etag || downSince) return;
+    busy = true;
+    try {
+      const cur = await fetchDiagram(etag);
+      if (cur === null) status('Let op: het bestand is intussen verwijderd. Opslaan maakt het opnieuw aan.', dirty);
+      else if (cur !== 'same') takeIn(cur, 'Iemand anders heeft het diagram gewijzigd. ');
+    } catch (e) { /* try again on the next tick */ } finally { busy = false; }
+  }
+  const close = () => {
+    clearInterval(timer); window.removeEventListener('message', onMsg); window.removeEventListener('focus', check); d.remove();
+  };
+  async function save(png) {
+    const headers = etag ? { 'If-Match': etag } : { 'If-None-Match': '*' };
+    try {
+      const r = await api(url, { method: 'PUT', body: { xml: pendingXml, png }, headers });
+      etag = r.etag; xml = pendingXml; dirty = false;
+      status('Opgeslagen', false);
+      if (r.png) refreshImages(r.png);
+      toast(`${name} opgeslagen`);
+    } catch (e) {
+      if (e instanceof Unavailable) return;
+      if (e.status !== 409) { status('Niet opgeslagen', true); toast(e.message, true); return; }
+      // Changed, created or deleted since we last saw it: merge it in, let the person check, then save again.
+      let cur = null;
+      try { cur = await fetchDiagram(null); } catch (e2) { /* treated as gone */ }
+      dirty = true;
+      if (cur && cur !== 'same') {
+        takeIn(cur, '');
+        toast('Het diagram was intussen gewijzigd. De wijzigingen worden samengevoegd: controleer en sla opnieuw op.');
+      } else { etag = null; status('Niet opgeslagen: het bestand is intussen verwijderd. Sla opnieuw op om het aan te maken.', true); }
+    }
+  }
+  async function onMsg(ev) {
+    if (ev.source !== frame.contentWindow || ev.origin !== location.origin || typeof ev.data !== 'string') return;
+    let msg; try { msg = JSON.parse(ev.data); } catch (e) { return; }
+    if (msg.event === 'init') post({ action: 'load', xml, title: name, autosave: 1 });
+    else if (msg.event === 'autosave') dirty = true;
+    else if (msg.event === 'merge') {
+      const cur = merging; merging = null;
+      if (!cur) return;
+      etag = cur.etag;  // either way, what is saved next replaces this version
+      if (msg.error) {
+        // draw.io could not merge: the person's version stays; saving it replaces the other one
+        status('Iemand anders heeft het diagram gewijzigd en samenvoegen lukte niet. Opslaan overschrijft hun versie.', true);
+        toast('Het diagram is intussen door iemand anders gewijzigd; samenvoegen lukte niet.', true);
+      } else status('Wijzigingen van iemand anders zijn samengevoegd met de jouwe. Nog niet opgeslagen.', true);
+    } else if (msg.event === 'save') {
+      if (busy || merging) { status('Er wordt een nieuwere versie verwerkt. Sla daarna opnieuw op.', true); return; }
+      busy = true;
+      pendingXml = msg.xml;
+      post({ action: 'export', format: 'xmlpng', xml: msg.xml, spinKey: 'saving' });
+    } else if (msg.event === 'export') {
+      if (pendingXml === null) return;
+      const png = typeof msg.data === 'string' && msg.data.startsWith('data:image/png;base64,') ? msg.data.split(',')[1] : null;
+      try { await save(png); } finally { pendingXml = null; busy = false; }
+    } else if (msg.event === 'exit') {
+      if ((msg.modified || dirty) && !confirm('Er zijn niet-opgeslagen wijzigingen. Toch sluiten?')) return;
+      close();
+    }
+  }
+  window.addEventListener('message', onMsg);
+  window.addEventListener('focus', check);   // back from another tab: look right away
+  timer = setInterval(check, 10000);
+  d.addEventListener('cancel', (ev) => ev.preventDefault()); // Esc belongs to the editor; close with its own button
+  document.body.append(d);
+  d.showModal();
+}
+
+// After a save the chat's copy of the PNG is stale (cached for a minute): load it again.
+function refreshImages(path) {
+  const q = `path=${encodeURIComponent(path)}`;
+  for (const img of document.querySelectorAll('a.chatimg img')) {
+    const src = img.getAttribute('src');
+    if (src.split('&v=')[0].endsWith(q)) img.src = `${src.split('&v=')[0]}&v=${Date.now()}`;
+  }
+}
+
 // ---------------------------------------------------------------- pages
 // The whole /workspace: it opens in the coding worktree of the current chat (work/chat-<id>/<repo>); the
 // worktree list and the path above lead to the other worktrees and folders. Uploads keep their own section.
@@ -1014,7 +1216,7 @@ async function showFiles(path) {
     <label class="hidtog"><input type="checkbox" id="hid" ${FILES.hidden ? 'checked' : ''}> Verborgen mappen tonen (.git, node_modules, …)</label>
     <div id="tl"></div>
     <h2>Uploads</h2><p class="muted">In /workspace/uploads. Iedereen en elke bot in het project kan ze lezen. Max 25 MB per bestand.</p>
-    <div class="rowbtns"><button class="btn primary" id="up">Uploaden</button><input type="file" id="upf" hidden multiple></div><div id="fl"></div></div>`;
+    <div class="rowbtns"><button class="btn primary" id="up">Uploaden</button><button class="btn" id="newdia">Nieuw diagram</button><input type="file" id="upf" hidden multiple></div><div id="fl"></div></div>`;
 
   // worktrees, the chat's own first
   const wtl = $('#wtl');
@@ -1072,14 +1274,22 @@ async function showFiles(path) {
   for (const f of uploads) {
     const url = `/api/projects/${pid}/files/${encodeURIComponent(f.name)}`;
     const row = h(`<div class="li"><div class="tx"><a href="${url}" target="_blank" rel="noopener">${esc(f.name)}</a><small>${(f.size / 1024).toFixed(1)} kB</small></div>
-      <div class="li-act"><button class="btn sm danger">Verwijderen</button></div></div>`);
-    row.querySelector('button').onclick = guard(async () => {
+      <div class="li-act">${/\.drawio$/i.test(f.name) ? '<button class="btn sm edit">Bewerken</button>' : ''}<button class="btn sm danger">Verwijderen</button></div></div>`);
+    const edit = row.querySelector('.edit');
+    if (edit) edit.onclick = () => openDiagram(`/workspace/uploads/${f.name}`);
+    row.querySelector('.danger').onclick = guard(async () => {
       if (!confirm(`${f.name} verwijderen?`)) return;
       await api(url, { method: 'DELETE' }); await showFiles();
     });
     fl.append(row);
   }
   $('#up').onclick = () => $('#upf').click();
+  $('#newdia').onclick = () => {
+    const name = (prompt('Naam van het diagram') || '').trim().replace(/\.drawio$/i, '').replace(/[^A-Za-z0-9._ -]/g, '_').replace(/^[. ]+/, '');
+    if (!name) return;
+    if (uploads.some((f) => f.name === `${name}.drawio`)) { toast(`${name}.drawio bestaat al`, true); return; }
+    openDiagram(`/workspace/uploads/${name}.drawio`, { create: true });
+  };
   $('#upf').onchange = guard(async () => {
     for (const f of $('#upf').files) { const fd = new FormData(); fd.append('file', f); await api(`/api/projects/${pid}/files`, { method: 'POST', body: fd }); }
     await showFiles();

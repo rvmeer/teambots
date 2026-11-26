@@ -9,7 +9,7 @@ built here, never to a remote a repo names.
 import json
 import re
 
-from .. import auth
+from .. import auth, config
 from .base import get_provider
 
 _REPO = re.compile(r"^[A-Za-z0-9._][A-Za-z0-9._ -]{0,99}$")
@@ -32,8 +32,8 @@ def scm_definitions(bot, project) -> list[dict]:
         return []
     p = get_provider(project.scm_provider)
     return [
-        _fn("scm_api", f"Call the {p.label} REST API as the person who addressed you. {p.api_help()} Anything but "
-            "GET needs approval.",
+        _fn("scm_api", f"Call the {p.label} REST API as the person who addressed you. {p.api_help()}"
+            + (" Anything but GET needs approval." if config.APPROVALS else ""),
             {"method": {"type": "string", "enum": ["GET", "POST", "PUT", "PATCH", "DELETE"]},
              "path": {"type": "string"}, "body": {"description": "JSON body (object or list)"}},
             ["method", "path"]),
@@ -41,8 +41,8 @@ def scm_definitions(bot, project) -> list[dict]:
             {"repo": {"type": "string"}, "branch": {"type": "string"}}, ["repo"]),
         _fn("scm_fetch", f"Fetch the latest branches of a cloned repo from {p.label} into origin/*; merge or rebase "
             "yourself with run_command.", {"repo": {"type": "string"}}, ["repo"]),
-        _fn("scm_push", f"Push a local branch of /workspace/repos/<repo> to the same branch in {p.label}. Needs "
-            "approval.",
+        _fn("scm_push", f"Push a local branch of /workspace/repos/<repo> to the same branch in {p.label}."
+            + (" Needs approval." if config.APPROVALS else ""),
             {"repo": {"type": "string"}, "branch": {"type": "string"}}, ["repo", "branch"]),
     ]
 

@@ -126,6 +126,13 @@ async def _approval(session: Session, ctx: tools.TurnContext, t: _Turn, name: st
     return "allow" if decision.startswith("allow") else decision
 
 
+def _definitions(ctx: tools.TurnContext) -> list[dict]:
+    """The app's own tools a coding agent gets besides approve: reading other chats, and DevOps when enabled."""
+    from .chat_tools import CHAT_DEFINITIONS
+    from .scm.tools import scm_definitions
+    return CHAT_DEFINITIONS + scm_definitions(ctx.bot, ctx.project)
+
+
 async def _call(session: Session, t: _Turn, name: str, args: dict) -> dict:
     ctx = _context(session, t)
     who = ctx.requester.name or ctx.requester.email
@@ -138,8 +145,7 @@ async def _call(session: Session, t: _Turn, name: str, args: dict) -> dict:
             return _text(json.dumps({"behavior": "allow", "updatedInput": tool_input}))
         return _text(json.dumps({"behavior": "deny", "message": f"Geweigerd door {who}; voer dit niet uit."
                                  if decision == "deny" else "De beurt is gestopt."}))
-    from .scm.tools import scm_definitions
-    if name not in {d["function"]["name"] for d in scm_definitions(ctx.bot, ctx.project)}:
+    if name not in {d["function"]["name"] for d in _definitions(ctx)}:
         return _text(f"onbekende tool: {name}", True)
     decision = await _approval(session, ctx, t, name, args)
     if decision != "allow":
@@ -162,11 +168,10 @@ async def mcp(request: Request):
         elif method == "ping":
             result = {}
         elif method == "tools/list":
-            from .scm.tools import scm_definitions
             ctx = _context(session, t)
             result = {"tools": [APPROVE_TOOL] + [
                 {"name": d["function"]["name"], "description": d["function"]["description"],
-                 "inputSchema": d["function"]["parameters"]} for d in scm_definitions(ctx.bot, ctx.project)]}
+                 "inputSchema": d["function"]["parameters"]} for d in _definitions(ctx)]}
         elif method == "tools/call":
             result = await _call(session, t, params.get("name", ""), params.get("arguments") or {})
         else:

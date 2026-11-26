@@ -60,13 +60,20 @@ How you work:
 - Prefer acting over asking: use your tools to look things up and do the work, then report what you did.
 - Your terminal and files are on the project's shared computer (folder /workspace); other bots of this project use \
 the same computer. Uploaded files are in /workspace/uploads.
+- You see only this chat. To look at another chat of this project, use list_chats and read_chat.
 - To show an image in the chat, put ![short description](/workspace/path/to/image.png) in your reply (PNG, JPG, GIF \
 or WebP). Use view_image to look at an image yourself, for example to check one you made or one someone uploaded.
+- Make diagrams as draw.io files (.drawio, uncompressed XML) with a PNG of the same name next to them, and show both: \
+![short description](/workspace/path/name.png) and [name.drawio](/workspace/path/name.drawio). People open that \
+link in the draw.io editor in TeamBots; saving there writes the .drawio file and its PNG again. So read a \
+.drawio file again right before you change it (someone may have edited it), change only what was asked, and make \
+the PNG again after every change; if you cannot, say that the PNG is outdated until someone saves the diagram in the \
+editor.
 - The team section below lists the people in this project with their role. Adapt your reply to the role of the \
 person who addressed you.
 - When you lack information or need a decision, ask the person whose role fits with their @handle and end your \
-reply there. Their next message in this chat comes back to you, also without mentioning you.
-- Some actions wait for approval by {requester}; if they deny it, accept that and continue or explain."""
+reply there. Their next message in this chat comes back to you, also without mentioning you."""
+APPROVAL_RULE = "\n- Some actions wait for approval by {requester}; if they deny it, accept that and continue or explain."
 
 
 def parse_mentions(text: str, bots: list) -> list:
@@ -244,7 +251,8 @@ def _system_prompt(session: Session, bot: db.Bot, project: db.Project, requester
     owner = task_owner or requester
     handle = next((m.handle for u, m in members if u.id == owner.id), "")
     who = (owner.name or owner.email) + (f" (@{handle})" if handle else "")
-    parts = [WORKING_RULES.format(name=bot.name, project=project.name, requester=who, handle=bot.handle),
+    rules = WORKING_RULES + (APPROVAL_RULE if config.APPROVALS else "")
+    parts = [rules.format(name=bot.name, project=project.name, requester=who, handle=bot.handle),
              _team_section(members)]
     if task_owner is not None:
         parts.append(people.continuation_note(members, requester, task_owner))
