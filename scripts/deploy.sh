@@ -190,6 +190,7 @@ TB_FOUNDRY_ENDPOINT=https://tandi-openai.cognitiveservices.azure.com/
 TB_FOUNDRY_RESOURCE_ID=$FOUNDRY_ID
 TB_ROUTER_MODEL=${TB_ROUTER_MODEL-router-decision}
 TB_TIMEZONE=Europe/Amsterdam
+TB_APPROVALS=${TB_APPROVALS-1}
 EOF
 printf 'ACR=%s\nTAG=%s\nSANDBOX_TAG=%s\nTB_DOMAIN=%s\n' "$ACR_SERVER" "$TAG" "$SANDBOX_TAG" "$FQDN" > "$STATE/compose.env"
 cat > "$STATE/remote.sh" <<EOF
