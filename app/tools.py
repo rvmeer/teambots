@@ -4,7 +4,7 @@ import mimetypes
 from dataclasses import dataclass
 from typing import Optional
 
-from . import db
+from . import config, db
 from .sandbox import Sandbox
 
 READ_LIMIT = 20_000
@@ -60,7 +60,7 @@ BASE_TOOLS = [
         {"path": {"type": "string"}}, []),
 ]
 
-# "never": no approval; "default": approval unless the bot auto-approves; "always": approval even then.
+# Only with config.APPROVALS on. "never": no approval; "default": approval unless the bot auto-approves; "always": approval even then.
 # A tool marked "Always allow" for this bot in this chat needs no approval at all. scm_push to a feature branch also
 # needs none when the requester turned on PushAllow for the bot; a push to main or master always asks.
 APPROVAL = {"run_command": "default", "write_file": "default", "read_file": "never", "list_files": "never",
@@ -80,6 +80,8 @@ def approval_policy(name: str, args: dict) -> str:
 def needs_approval(session, bot: db.Bot, chat_id: int, name: str, args: dict, requester_id: int) -> bool:
     from sqlmodel import select
     from .scm.tools import protected_push
+    if not config.APPROVALS:
+        return False  # approvals are off: every action is allowed
     policy = approval_policy(name, args)
     if policy == "never":
         return False

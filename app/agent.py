@@ -71,8 +71,8 @@ editor.
 - The team section below lists the people in this project with their role. Adapt your reply to the role of the \
 person who addressed you.
 - When you lack information or need a decision, ask the person whose role fits with their @handle and end your \
-reply there. Their next message in this chat comes back to you, also without mentioning you.
-- Some actions wait for approval by {requester}; if they deny it, accept that and continue or explain."""
+reply there. Their next message in this chat comes back to you, also without mentioning you."""
+APPROVAL_RULE = "\n- Some actions wait for approval by {requester}; if they deny it, accept that and continue or explain."
 
 
 def parse_mentions(text: str, bots: list) -> list:
@@ -250,7 +250,8 @@ def _system_prompt(session: Session, bot: db.Bot, project: db.Project, requester
     owner = task_owner or requester
     handle = next((m.handle for u, m in members if u.id == owner.id), "")
     who = (owner.name or owner.email) + (f" (@{handle})" if handle else "")
-    parts = [WORKING_RULES.format(name=bot.name, project=project.name, requester=who, handle=bot.handle),
+    rules = WORKING_RULES + (APPROVAL_RULE if config.APPROVALS else "")
+    parts = [rules.format(name=bot.name, project=project.name, requester=who, handle=bot.handle),
              _team_section(members)]
     if task_owner is not None:
         parts.append(people.continuation_note(members, requester, task_owner))

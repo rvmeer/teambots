@@ -273,7 +273,7 @@ async def run(session: Session, ctx: tools.TurnContext, cancel: asyncio.Event) -
                                   "2>/dev/null | grep -q .")).exit_code:
         resume = None  # Claude Code no longer has that session: start a new one with the chat as context
     flags = ["--output-format", "stream-json", "--verbose", "--model", bot.model, "--mcp-config", f"{d}/mcp.json"]
-    flags += ["--dangerously-skip-permissions"] if bot.auto_approve else [
+    flags += ["--dangerously-skip-permissions"] if bot.auto_approve or not config.APPROVALS else [
         "--permission-prompt-tool", "mcp__teambots__approve"]
     if resume:
         flags += ["--resume", resume]
