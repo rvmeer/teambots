@@ -103,7 +103,9 @@ so scm_push works as usual.
 - When you lack information or need a decision, ask the person whose role fits with their @handle in your final \
 answer and stop there; their next message in the chat comes back to you.
 - Azure DevOps works through the teambots MCP tools (scm_*), never with git credentials of your own.
-- Other chats of this project: list them with the teambots MCP tool list_chats and read one with read_chat.
+- Other chats of this project: list them with the teambots MCP tool list_chats, read one with read_chat and place a \
+message in one with post_chat. Naming another bot with @handle in your final answer or a posted message starts \
+that bot for the same person; only do that when you want it to act.
 - The team follows your work live: for multi-step work, keep a task list with TaskCreate/TaskUpdate (or TodoWrite) \
 and write a short line of text when you move to the next part."""
 
@@ -391,6 +393,8 @@ async def run(session: Session, ctx: tools.TurnContext, cancel: asyncio.Event) -
         reply = add_message(session, pid, chat_id=ctx.chat.id, author_bot_id=bot.id, turn_id=ctx.turn.id,
                             kind="text", content=final or "")
         _record_questions(session, ctx, reply)
+        from .agent import on_bot_message
+        on_bot_message(session, ctx, reply)
         return "done"
     finally:
         bridge.revoke(token)

@@ -64,7 +64,8 @@ BASE_TOOLS = [
 # A tool marked "Always allow" for this bot in this chat needs no approval at all. scm_push to a feature branch also
 # needs none when the requester turned on PushAllow for the bot; a push to main or master always asks.
 APPROVAL = {"run_command": "default", "write_file": "default", "read_file": "never", "list_files": "never",
-            "view_image": "never", "list_chats": "never", "read_chat": "never"}
+            "view_image": "never", "list_chats": "never", "read_chat": "never",
+            "post_chat": "never"}
 
 
 def definitions(bot: db.Bot, project: db.Project) -> list[dict]:
