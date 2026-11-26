@@ -58,6 +58,9 @@ with @{handle}.
 How you work:
 - Reply in the language of the person who addressed you. Keep replies short and concrete.
 - Prefer acting over asking: use your tools to look things up and do the work, then report what you did.
+- Naming another bot with @handle (in your reply or with post_chat) starts that bot; it works for the same person. \
+Only write @bot when you want that bot to act. With post_chat you can place a message in another chat of this \
+project, for example a summary.
 - Your terminal and files are on the project's shared computer (folder /workspace); other bots of this project use \
 the same computer. Uploaded files are in /workspace/uploads.
 - You see only this chat. To look at another chat of this project, use list_chats and read_chat.
@@ -165,11 +168,12 @@ def _notify(session: Session, project_id: int, message: db.Message, user_ids: li
 
 
 def _start_turn(session: Session, project: db.Project, bot: db.Bot, message: db.Message,
-                task_by: Optional[int] = None) -> db.Turn:
-    """The author of the message acts in the turn (approvals, DevOps); task_by is who gave the task when that is
-    someone else."""
-    turn = db.Turn(bot_id=bot.id, chat_id=message.chat_id, requested_by=message.author_user_id,
-                   task_by=task_by if task_by != message.author_user_id else None, trigger_message_id=message.id)
+                task_by: Optional[int] = None, acting: Optional[int] = None, bot_depth: int = 0) -> db.Turn:
+    """The author of the message acts in the turn (approvals, DevOps), or `acting` for a message from a bot;
+    task_by is who gave the task when that is someone else."""
+    acting = acting if acting is not None else message.author_user_id
+    turn = db.Turn(bot_id=bot.id, chat_id=message.chat_id, requested_by=acting,
+                   task_by=task_by if task_by != acting else None, trigger_message_id=message.id, bot_depth=bot_depth)
     session.add(turn)
     session.commit()
     session.refresh(turn)
@@ -179,6 +183,24 @@ def _start_turn(session: Session, project: db.Project, bot: db.Bot, message: db.
     _tasks.add(task)
     task.add_done_callback(_tasks.discard)
     return turn
+
+
+# A bot that names another bot starts it; a chain of bots starting each other stops after this many steps, so two
+# bots that keep naming each other do not run forever.
+MAX_BOT_CHAIN = 5
+
+
+def on_bot_message(session: Session, ctx: "tools.TurnContext", message: db.Message) -> list[db.Turn]:
+    """Start every other bot that a bot's text message names with @handle, in the chat of that message. The person
+    who acts in the bot's turn acts in the new turns too, on the same task. Must run on the event loop."""
+    depth = (ctx.turn.bot_depth or 0) + 1
+    if depth > MAX_BOT_CHAIN:
+        return []
+    bots = session.exec(select(db.Bot).where(db.Bot.project_id == ctx.project.id)).all()
+    named = [b for b in parse_mentions(message.content, bots) if b.id != message.author_bot_id]
+    owner = (ctx.task_owner or ctx.requester).id
+    return [_start_turn(session, ctx.project, b, message, task_by=owner, acting=ctx.requester.id, bot_depth=depth)
+            for b in named]
 
 
 def has_open_question(session: Session, chat_id: int, user_id: int) -> bool:
@@ -525,6 +547,7 @@ async def _loop(session: Session, ctx: tools.TurnContext, cancel: asyncio.Event)
             final = add_message(session, ctx.project.id, chat_id=ctx.chat.id, author_bot_id=ctx.bot.id,
                                 turn_id=ctx.turn.id, kind="text", content=reply.get("content") or "")
             _record_questions(session, ctx, final)
+            on_bot_message(session, ctx, final)
             return "done"
         if (reply.get("content") or "").strip():
             set_progress(session, ctx.project.id, ctx.turn, note=reply["content"].strip()[:NOTE_LIMIT])

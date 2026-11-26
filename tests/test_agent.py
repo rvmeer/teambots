@@ -48,9 +48,11 @@ def test_mentions_unknown_deleted_and_multiple(login, agent_env):
     gone = make_bot(a, pid, "Oud")
     a.delete(f"/api/bots/{gone['id']}")
     _post(a, chat, "@dev en @ops en @oud en @niemand, mail@dev.nl")
-    wait_for(lambda: len(bot_texts(a, chat)) == 2)
-    authors = sorted(m["author"]["name"] for m in messages(a, chat) if m["author"]["type"] == "bot")
-    assert authors == ["Dev", "Ops"]
+    wait_for(lambda: len(bot_texts(a, chat)) >= 2)
+    # The echoing mock bots name each other, so they start each other until the chain limit; never @oud.
+    wait_for(lambda: all(t["status"] in ("done", "error", "stopped") for t in a.get(f"/api/chats/{chat}/turns").json()))
+    authors = {m["author"]["name"] for m in messages(a, chat) if m["author"]["type"] == "bot"}
+    assert authors == {"Dev", "Ops"}
 
 
 def test_parse_mentions_ignores_emails():
