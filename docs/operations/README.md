@@ -1,0 +1,13 @@
+# Beheer
+
+| Document | Inhoud |
+|---|---|
+| [uitrollen.md](uitrollen.md) | Lokaal draaien, tests, `deploy.sh`, CI/CD, VM-beheer (in het Engels, uit de README) |
+| [configuratie.md](configuratie.md) | Omgevingsvariabelen en secrets |
+| [github-app.md](github-app.md) | GitHub App registreren, secrets, installeren per organisatie |
+| [observability.md](observability.md) | Traces, metrics, logs en queries in Application Insights |
+
+Bekende valkuilen (26-11):
+- Na een merge die `infra/` wijzigt rolt niets meer uit tot een Owner `./scripts/deploy.sh` lokaal draait.
+- Twee deploys tegelijk geven op de VM "Run command extension execution is in progress": wachten en de pipeline opnieuw starten.
+- Een PR-aanmaak door een bot wacht op de goedkeuringskaart; na 5 minuten breekt hij af.

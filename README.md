@@ -4,6 +4,8 @@ TeamBots lets a small team work together with AI bots in shared projects. Each p
 
 The design is in `docs/superpowers/specs/2026-11-20-teambots-azure-design.md`, the build plan in `docs/superpowers/plans/`. A comparison with OpenShell (as a possible sandbox layer) is in `docs/vergelijking-teambots-openshell.md`.
 
+Full documentation (architecture, specs, decisions, operations): [docs/README.md](docs/README.md).
+
 ## What it does
 
 - **Sign-in** with Entra ID (ICT tenant). Admins are a comma-separated list in Key Vault (`teambots-admins`).
@@ -100,7 +102,7 @@ A branch policy on `main` requires the same tests on every pull request (build v
 
 A change in `infra/` stops the pipeline's deploy: run `./scripts/deploy.sh` locally as an Owner first. That run records the deployed `infra/` in the tag `teambots-infra-tree` on the resource group; the pipeline compares against it.
 
-Logs, traces and metrics go to Application Insights `appi-teambots` (see [docs/observability.md](docs/observability.md)).
+Logs, traces and metrics go to Application Insights `appi-teambots` (see [docs/observability.md](docs/operations/observability.md)).
 
 Manage the VM with `az vm run-command invoke -g rg-teambots -n vm-teambots --command-id RunShellScript --scripts "..."`. SSH is closed in the NSG. For real SSH, temporarily add a rule for your own IP; the key is in `.deploy/`.
 
