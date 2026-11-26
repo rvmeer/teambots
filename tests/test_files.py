@@ -138,3 +138,16 @@ def test_diagram_validation_and_access(login):
     outsider = login("c@ict.nl")
     assert outsider.get(f"/api/projects/{pid}/diagram", params={"path": "x.drawio"}).status_code == 404
     assert _save(outsider, pid, "x.drawio", **{"If-Match": "*"}).status_code == 404
+
+
+def test_open_editor_sees_a_newer_version(login):
+    """The editor polls with If-None-Match: 304 while nothing changed, the new version once someone saved."""
+    (a, b), pid, _ = setup_project(login, "a@ict.nl", "b@ict.nl")
+    etag = _save(a, pid, "d.drawio", **{"If-None-Match": "*"}).json()["etag"]
+    get = lambda c, tag: c.get(f"/api/projects/{pid}/diagram", params={"path": "d.drawio"},
+                               headers={"If-None-Match": tag})
+    assert get(b, etag).status_code == 304
+    new = DRAWIO.replace("P1", "van-a")
+    _save(a, pid, "d.drawio", new, **{"If-Match": etag})
+    r = get(b, etag)
+    assert r.status_code == 200 and r.text == new and r.headers["etag"] != etag

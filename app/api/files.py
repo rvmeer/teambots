@@ -142,13 +142,16 @@ async def _read_or_none(project_id: int, path: str) -> bytes | None:
 
 @router.get("/projects/{project_id}/diagram")
 async def read_diagram(project_id: int, path: str, user: db.User = Depends(current_user),
-                       session: Session = Depends(db.get_session)):
-    """A .drawio file anywhere in /workspace, for the editor. Its ETag goes back with the save."""
+                       session: Session = Depends(db.get_session), if_none_match: str | None = Header(None)):
+    """A .drawio file anywhere in /workspace, for the editor. Its ETag goes back with the save; the open editor
+    asks with If-None-Match every few seconds whether someone else saved a newer version (304 if not)."""
     access.member_project(session, user, project_id)
     path = _diagram_path(path)
     data = await _read_or_none(project_id, path)
     if data is None:
         raise HTTPException(404, "Bestand niet gevonden")
+    if if_none_match == _etag(data):
+        return Response(status_code=304, headers={"ETag": if_none_match, "Cache-Control": "no-store"})
     return Response(data, media_type="text/plain; charset=utf-8",
                     headers={"ETag": _etag(data), "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"})
 

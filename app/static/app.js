@@ -969,7 +969,9 @@ async function botDialog(bot) {
 // ---------------------------------------------------------------- draw.io
 // The self-hosted draw.io editor (/drawio/, docker-compose.yml) in embed mode, in an iframe over the page.
 // It only talks to us with postMessage; reading and saving go through /api/projects/{id}/diagram, which
-// refuses a save when the file changed since it was opened (a bot, someone else): then we ask first.
+// refuses a save when the file changed in the meantime. While the editor is open it looks every 10 s (and when the
+// window gets focus) whether a bot or someone else saved a newer version: without own changes that version is
+// loaded, with own changes draw.io merges it in. A refused save merges too, then the person saves again.
 // Saving also writes a PNG next to the .drawio file, for ![..](/workspace/....png) in the chat.
 document.addEventListener('click', (ev) => {
   const b = ev.target.closest && ev.target.closest('[data-drawio]');
@@ -980,16 +982,20 @@ async function openDiagram(path, { create = false } = {}) {
   if (!S.project) return;
   const pid = S.project.id;
   const url = `/api/projects/${pid}/diagram?path=${encodeURIComponent(path)}`;
+  // The file as it is now: { xml, etag }, null when it does not exist, or 'same' when it still has etag.
+  const fetchDiagram = async (etag) => {
+    const r = await fetch(url, { credentials: 'same-origin', cache: 'no-store', headers: etag ? { 'If-None-Match': etag } : {} });
+    if (r.status === 304) return 'same';
+    if (r.status === 404) return null;
+    if (!r.ok) { let msg = `HTTP ${r.status}`; try { msg = (await r.json()).detail || msg; } catch (e) { /* no JSON */ } throw new Error(msg); }
+    return { xml: await r.text(), etag: r.headers.get('ETag') };
+  };
   let xml = '', etag = null;
   if (!create) {
-    let r;
-    try { r = await fetch(url, { credentials: 'same-origin', cache: 'no-store' }); } catch (e) { toast('Diagram kon niet geladen worden', true); return; }
-    if (r.status === 404) {
-      if (!confirm(`${path} bestaat niet. Een nieuw diagram maken?`)) return;
-    } else if (!r.ok) {
-      let msg = `HTTP ${r.status}`; try { msg = (await r.json()).detail || msg; } catch (e) { /* no JSON */ }
-      toast(msg, true); return;
-    } else { xml = await r.text(); etag = r.headers.get('ETag'); }
+    let cur;
+    try { cur = await fetchDiagram(null); } catch (e) { toast(e.message || 'Diagram kon niet geladen worden', true); return; }
+    if (cur === null) { if (!confirm(`${path} bestaat niet. Een nieuw diagram maken?`)) return; }
+    else ({ xml, etag } = cur);
   }
   const name = path.split('/').pop();
   const params = new URLSearchParams({ embed: 1, proto: 'json', spin: 1, modified: 'unsavedChanges', saveAndExit: 0,
@@ -999,43 +1005,89 @@ async function openDiagram(path, { create = false } = {}) {
   const d = h(`<dialog class="dlg drawio" aria-label="${esc(name)} bewerken"><iframe title="draw.io: ${esc(name)}" src="/drawio/?${params}"></iframe></dialog>`);
   const frame = d.querySelector('iframe');
   const post = (msg) => frame.contentWindow.postMessage(JSON.stringify(msg), location.origin);
-  let pendingXml = null;
-  const close = () => { window.removeEventListener('message', onMsg); d.remove(); };
-  async function save(png, ifMatch) {
-    const headers = ifMatch ? { 'If-Match': ifMatch } : etag ? { 'If-Match': etag } : { 'If-None-Match': '*' };
+  const status = (message, modified) => post({ action: 'status', message, modified });
+  let pendingXml = null;   // being saved: waits for the PNG export
+  let dirty = false;       // changes in the editor that are not saved yet (draw.io's autosave events; nothing is saved then)
+  let busy = false;        // a save or a check for a newer version is running
+  let merging = null;      // the newer version being merged in, until draw.io answers
+  let timer = null;
+
+  // Someone else (a bot, a colleague) saved the file while it is open here. Without own changes the editor
+  // simply loads their version; with own changes draw.io merges theirs in, so nothing is lost on either side.
+  function takeIn(cur, why) {
+    if (!dirty) {
+      ({ xml, etag } = cur);
+      post({ action: 'load', xml, title: name, autosave: 1 });
+      status(`${why}Bijgewerkt naar de nieuwste versie.`, false);
+      return;
+    }
+    merging = cur;
+    post({ action: 'merge', xml: cur.xml });
+  }
+  async function check() {
+    if (busy || merging || !etag || downSince) return;
+    busy = true;
+    try {
+      const cur = await fetchDiagram(etag);
+      if (cur === null) status('Let op: het bestand is intussen verwijderd. Opslaan maakt het opnieuw aan.', dirty);
+      else if (cur !== 'same') takeIn(cur, 'Iemand anders heeft het diagram gewijzigd. ');
+    } catch (e) { /* try again on the next tick */ } finally { busy = false; }
+  }
+  const close = () => {
+    clearInterval(timer); window.removeEventListener('message', onMsg); window.removeEventListener('focus', check); d.remove();
+  };
+  async function save(png) {
+    const headers = etag ? { 'If-Match': etag } : { 'If-None-Match': '*' };
     try {
       const r = await api(url, { method: 'PUT', body: { xml: pendingXml, png }, headers });
-      etag = r.etag;
-      post({ action: 'status', message: 'Opgeslagen', modified: false });
+      etag = r.etag; xml = pendingXml; dirty = false;
+      status('Opgeslagen', false);
       if (r.png) refreshImages(r.png);
       toast(`${name} opgeslagen`);
     } catch (e) {
       if (e instanceof Unavailable) return;
-      if (e.status === 409 && confirm(`${e.message}\n\nToch overschrijven met jouw versie? Kies Annuleren om je versie niet op te slaan.`)) {
-        await save(png, '*'); return;
-      }
-      post({ action: 'status', message: 'Niet opgeslagen', modified: true });
-      if (e.status !== 409) toast(e.message, true);
+      if (e.status !== 409) { status('Niet opgeslagen', true); toast(e.message, true); return; }
+      // Changed, created or deleted since we last saw it: merge it in, let the person check, then save again.
+      let cur = null;
+      try { cur = await fetchDiagram(null); } catch (e2) { /* treated as gone */ }
+      dirty = true;
+      if (cur && cur !== 'same') {
+        takeIn(cur, '');
+        toast('Het diagram was intussen gewijzigd. De wijzigingen worden samengevoegd: controleer en sla opnieuw op.');
+      } else { etag = null; status('Niet opgeslagen: het bestand is intussen verwijderd. Sla opnieuw op om het aan te maken.', true); }
     }
   }
   async function onMsg(ev) {
     if (ev.source !== frame.contentWindow || ev.origin !== location.origin || typeof ev.data !== 'string') return;
     let msg; try { msg = JSON.parse(ev.data); } catch (e) { return; }
-    if (msg.event === 'init') post({ action: 'load', xml, title: name, autosave: 0 });
-    else if (msg.event === 'save') {
+    if (msg.event === 'init') post({ action: 'load', xml, title: name, autosave: 1 });
+    else if (msg.event === 'autosave') dirty = true;
+    else if (msg.event === 'merge') {
+      const cur = merging; merging = null;
+      if (!cur) return;
+      etag = cur.etag;  // either way, what is saved next replaces this version
+      if (msg.error) {
+        // draw.io could not merge: the person's version stays; saving it replaces the other one
+        status('Iemand anders heeft het diagram gewijzigd en samenvoegen lukte niet. Opslaan overschrijft hun versie.', true);
+        toast('Het diagram is intussen door iemand anders gewijzigd; samenvoegen lukte niet.', true);
+      } else status('Wijzigingen van iemand anders zijn samengevoegd met de jouwe. Nog niet opgeslagen.', true);
+    } else if (msg.event === 'save') {
+      if (busy || merging) { status('Er wordt een nieuwere versie verwerkt. Sla daarna opnieuw op.', true); return; }
+      busy = true;
       pendingXml = msg.xml;
       post({ action: 'export', format: 'xmlpng', xml: msg.xml, spinKey: 'saving' });
     } else if (msg.event === 'export') {
       if (pendingXml === null) return;
       const png = typeof msg.data === 'string' && msg.data.startsWith('data:image/png;base64,') ? msg.data.split(',')[1] : null;
-      await save(png);
-      pendingXml = null;
+      try { await save(png); } finally { pendingXml = null; busy = false; }
     } else if (msg.event === 'exit') {
-      if (msg.modified && !confirm('Er zijn niet-opgeslagen wijzigingen. Toch sluiten?')) return;
+      if ((msg.modified || dirty) && !confirm('Er zijn niet-opgeslagen wijzigingen. Toch sluiten?')) return;
       close();
     }
   }
   window.addEventListener('message', onMsg);
+  window.addEventListener('focus', check);   // back from another tab: look right away
+  timer = setInterval(check, 10000);
   d.addEventListener('cancel', (ev) => ev.preventDefault()); // Esc belongs to the editor; close with its own button
   document.body.append(d);
   d.showModal();
