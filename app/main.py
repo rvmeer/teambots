@@ -10,7 +10,7 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
 from . import agent, auth, config, db, github_auth
-from .api import admin, bots, chats, events, files, models, projects, scm
+from .api import admin, bots, chats, events, files, models, projects, scm, tree
 
 STATIC = Path(__file__).parent / "static"
 
@@ -75,7 +75,7 @@ def create_app() -> FastAPI:
     agent.abandon_unfinished_turns()
     app.include_router(auth.router)
     app.include_router(github_auth.router)
-    for module in (projects, admin, events, models, bots, chats, files, scm):
+    for module in (projects, admin, events, models, bots, chats, files, scm, tree):
         app.include_router(module.router)
 
     def stop_archived(project_id: int) -> None:

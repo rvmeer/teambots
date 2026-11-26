@@ -250,3 +250,15 @@ dialog.dlg.down::backdrop { background:rgba(0,0,0,.7); backdrop-filter:blur(2px)
 dialog.dlg.down .downhead { display:flex; align-items:center; gap:10px; margin-bottom:10px; }
 dialog.dlg.down h2 { margin:0; }
 dialog.dlg.down p { margin:0 0 8px; line-height:1.45; }
+
+/* files: the workspace browser */
+.files .crumbs { display:flex; flex-wrap:wrap; align-items:center; gap:6px; font-size:14px; margin-bottom:6px; }
+.files .crumbs .sep { color:var(--muted); }
+.files .wtinfo { font-size:13px; color:var(--ink2); background:var(--s1); border:1px solid var(--line); border-radius:10px; padding:7px 10px; margin:6px 0; overflow-wrap:anywhere; }
+.files .hidtog { display:flex; align-items:center; gap:6px; font-size:12.5px; color:var(--muted); margin:6px 0; }
+.files .li.wt.on { background:var(--s1); border-radius:10px; padding-left:8px; padding-right:8px; }
+.files .li.tr { padding:6px 0; flex-wrap:nowrap; } .files .li.tr .ic { width:14px; color:var(--muted); flex:none; }
+.files .li.tr small { white-space:nowrap; font-size:12px; }
+.files .fview .fbody { margin-top:10px; }
+.files .fview pre { margin:0; font:12.5px/1.5 var(--mono); white-space:pre; overflow:auto; max-height:70vh; background:var(--s1); border:1px solid var(--line); border-radius:10px; padding:10px 12px; }
+.files .fview img { max-width:100%; border-radius:10px; border:1px solid var(--line); }
