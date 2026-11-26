@@ -64,12 +64,13 @@ BASE_TOOLS = [
 # A tool marked "Always allow" for this bot in this chat needs no approval at all. scm_push to a feature branch also
 # needs none when the requester turned on PushAllow for the bot; a push to main or master always asks.
 APPROVAL = {"run_command": "default", "write_file": "default", "read_file": "never", "list_files": "never",
-            "view_image": "never"}
+            "view_image": "never", "list_chats": "never", "read_chat": "never"}
 
 
 def definitions(bot: db.Bot, project: db.Project) -> list[dict]:
+    from .chat_tools import CHAT_DEFINITIONS
     from .scm.tools import scm_definitions
-    return BASE_TOOLS + scm_definitions(bot, project)
+    return BASE_TOOLS + CHAT_DEFINITIONS + scm_definitions(bot, project)
 
 
 def approval_policy(name: str, args: dict) -> str:
@@ -142,6 +143,10 @@ async def execute(ctx: TurnContext, name: str, args: dict) -> str | ToolImage:
         if name == "list_files":
             entries = await ctx.sandbox.list_files(pid, args.get("path") or ".")
             return json.dumps([{"path": e.path, "size": e.size, "dir": e.is_dir} for e in entries]) or "[]"
+        from .chat_tools import execute_chat
+        result = execute_chat(ctx, name, args)
+        if result is not None:
+            return result
         from .scm.tools import execute_scm
         result = await execute_scm(ctx, name, args)
         if result is not None:

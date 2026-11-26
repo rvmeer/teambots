@@ -103,6 +103,7 @@ so scm_push works as usual.
 - When you lack information or need a decision, ask the person whose role fits with their @handle in your final \
 answer and stop there; their next message in the chat comes back to you.
 - Azure DevOps works through the teambots MCP tools (scm_*), never with git credentials of your own.
+- Other chats of this project: list them with the teambots MCP tool list_chats and read one with read_chat.
 - The team follows your work live: for multi-step work, keep a task list with TaskCreate/TaskUpdate (or TodoWrite) \
 and write a short line of text when you move to the next part."""
 
