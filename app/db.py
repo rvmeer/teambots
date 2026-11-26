@@ -197,6 +197,36 @@ class AlwaysAllow(SQLModel, table=True):
     user_id: Optional[int] = Field(default=None, foreign_key="user.id")
 
 
+class ApiKey(SQLModel, table=True):
+    """A personal key for the MCP server (app/mcp). Only an HMAC of the key is stored; the key is shown once."""
+    id: Optional[int] = Field(default=None, primary_key=True)
+    user_id: int = Field(foreign_key="user.id", index=True)
+    name: str = ""
+    prefix: str = ""  # the first characters, so a person recognises the key in the list
+    key_hash: str = Field(index=True, unique=True)
+    scope: str = "read"  # "read" | "write"; write includes read
+    expires_at: datetime
+    revoked_at: Optional[datetime] = None
+    last_used_at: Optional[datetime] = None
+    created_at: datetime = Field(default_factory=now)
+
+
+class McpAudit(SQLModel, table=True):
+    """One row per MCP request that reached the server: who (key, person), what (method, tool, arguments without
+    secrets) and how it ended. Rejected requests (no or a bad key, rate limit, Origin) are kept too."""
+    id: Optional[int] = Field(default=None, primary_key=True)
+    created_at: datetime = Field(default_factory=now, index=True)
+    api_key_id: Optional[int] = Field(default=None, index=True)
+    user_id: Optional[int] = None
+    ip: str = ""
+    method: str = ""
+    tool: str = ""
+    arguments: str = ""
+    outcome: str = ""  # ok | error | denied | invalid | unauthorized | rate_limited | forbidden_origin
+    detail: str = ""
+    duration_ms: int = 0
+
+
 class PushAllow(SQLModel, table=True):
     """A person lets this bot push to feature branches under their name without asking each time. Pushes to
     protected branches (scm.tools.PROTECTED_BRANCHES) still ask."""

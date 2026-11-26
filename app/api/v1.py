@@ -359,3 +359,367 @@ def approval_page(project_id: int, approval_id: str, request: Request, session: 
 def notification_page(project_id: int, notification_id: str, request: Request,
                       session: Session = Depends(db.get_session)):
     return _page(request, session, project_id, lambda u, p: _notification(session, p, u, notification_id))
+
+
+# ---------------------------------------------------------------- chats, search, open items, tasks, pull requests
+# Also the tools of the MCP server (app/mcp/tools.py), which calls these functions with the key's person.
+
+MESSAGE_LIMIT = 4_000   # characters per message
+READ_DEFAULT, READ_MAX = 30, 100
+SEARCH_DEFAULT, SEARCH_MAX = 20, 50
+SNIPPET = 160
+TASK_DAYS = 7           # "recent" tasks: finished in the last week
+
+
+class ChatRef(BaseModel):
+    id: int
+    name: str
+    archived: bool
+    last_message_at: Optional[str]
+    busy_bots: list[str] = Field(description="Bots that are queued or running in this chat")
+    url: str
+
+
+class ChatList(Generated):
+    project_id: int
+    chats: list[ChatRef]
+
+
+class ChatMessage(BaseModel):
+    id: int
+    time: Optional[str]
+    author: str
+    author_type: Who
+    content: str
+
+
+class ChatMessages(Generated):
+    project_id: int
+    chat_id: int
+    chat: str
+    archived: bool
+    messages: list[ChatMessage] = Field(description="Oldest first")
+    before_id: Optional[int] = Field(description="Pass as before_id for older messages; null when there are none")
+
+
+class SearchHit(BaseModel):
+    chat_id: int
+    chat: str
+    message_id: int
+    time: Optional[str]
+    author: str
+    snippet: str
+
+
+class SearchResult(Generated):
+    project_id: int
+    query: str
+    hits: list[SearchHit] = Field(description="Newest first")
+
+
+class OpenItems(Generated):
+    questions: list[Item] = Field(description="Questions of bots that wait for this person's answer")
+    approvals: list[Item] = Field(description="Bot actions that wait for this person's approval")
+    notifications: list[Item] = Field(description="Unread messages that name this person")
+    bot_tasks: list[Item] = Field(description="Bot tasks queued or running for this person")
+
+
+class TaskList(Generated):
+    project_id: int
+    tasks: list[Item]
+
+
+class Reviewer(BaseModel):
+    name: str
+    vote: str
+
+
+class PullRequest(BaseModel):
+    id: int
+    title: str
+    repo: str
+    status: str = Field(description="active | completed | abandoned (Azure DevOps); open | merged | closed (GitHub)")
+    draft: bool
+    author: str
+    source_branch: str
+    target_branch: str
+    created_at: Optional[str]
+    closed_at: Optional[str]
+    merge_status: Optional[str]
+    reviewers: list[Reviewer]
+    url: str
+
+
+class PullRequests(Generated):
+    project_id: int
+    provider: Optional[str]
+    pull_requests: list[PullRequest]
+
+
+def _clip(text: str, limit: int) -> str:
+    return text if len(text) <= limit else text[:limit] + f"… ({len(text)} tekens, ingekort)"
+
+
+def _limit(value: int | None, default: int, maximum: int) -> int:
+    return max(1, min(int(value or default), maximum))
+
+
+def _authors(session: Session, project_id: int):
+    cache: dict = {}
+
+    def author(m: db.Message) -> dict:
+        key = (m.author_bot_id, m.author_user_id)
+        if key not in cache:
+            cache[key] = (_bot(session.get(db.Bot, m.author_bot_id)) if m.author_bot_id
+                          else _person(session, project_id, m.author_user_id))
+        return cache[key]
+    return author
+
+
+def chats_data(session: Session, user: db.User, project_id: int, include_archived: bool = False) -> dict:
+    p = access.member_project(session, user, project_id)
+    chats = sorted(_live_chats(session, p.id, archived=include_archived).values(), key=lambda c: c.id)
+    ids = [c.id for c in chats]
+    last: dict = {}
+    busy: dict[int, set] = {}
+    if ids:
+        from sqlalchemy import func
+        last = dict(session.exec(select(db.Message.chat_id, func.max(db.Message.created_at)).where(
+            db.Message.chat_id.in_(ids), db.Message.kind == "text").group_by(db.Message.chat_id)).all())
+        for t in live_turn_rows(session, ids):
+            b = session.get(db.Bot, t.bot_id)
+            busy.setdefault(t.chat_id, set()).add(b.name if b else "?")
+    return {"generated_at": db.iso_z(db.now()), "project_id": p.id,
+            "chats": [{"id": c.id, "name": c.name, "archived": c.archived_at is not None,
+                       "last_message_at": db.iso_z(last.get(c.id)), "busy_bots": sorted(busy.get(c.id, ())),
+                       "url": f"/?project={p.id}&chat={c.id}"} for c in chats]}
+
+
+def chat_messages_data(session: Session, user: db.User, project_id: int, chat_id: int, before_id: int | None = None,
+                       limit: int | None = None) -> dict:
+    """Text messages only (no steps, approval cards or tool output); a chat named by id may be archived."""
+    p = access.member_project(session, user, project_id)
+    chat = access.project_chat(session, p, chat_id)
+    limit = _limit(limit, READ_DEFAULT, READ_MAX)
+    q = select(db.Message).where(db.Message.chat_id == chat.id, db.Message.kind == "text")
+    if before_id:
+        q = q.where(db.Message.id < before_id)
+    rows = list(reversed(session.exec(q.order_by(db.Message.id.desc()).limit(limit + 1)).all()))
+    more, rows = len(rows) > limit, rows[-limit:]
+    author = _authors(session, p.id)
+    out = []
+    for m in rows:
+        a = author(m)
+        out.append({"id": m.id, "time": db.iso_z(m.created_at), "author": a["name"]
+                    + (f" (@{a['handle']})" if a["handle"] else ""), "author_type": a["type"],
+                    "content": _clip(m.content or "", MESSAGE_LIMIT)})
+    return {"generated_at": db.iso_z(db.now()), "project_id": p.id, "chat_id": chat.id, "chat": chat.name,
+            "archived": chat.archived_at is not None, "messages": out,
+            "before_id": rows[0].id if more and rows else None}
+
+
+def _snippet(text: str, query: str) -> str:
+    flat = " ".join((text or "").split())
+    i = flat.lower().find(query.lower())
+    if i < 0:
+        return flat[:SNIPPET * 2]
+    start, end = max(0, i - SNIPPET), min(len(flat), i + len(query) + SNIPPET)
+    return ("…" if start else "") + flat[start:end] + ("…" if end < len(flat) else "")
+
+
+def search_data(session: Session, user: db.User, project_id: int, query: str, chat_id: int | None = None,
+                include_archived: bool = False, limit: int | None = None) -> dict:
+    p = access.member_project(session, user, project_id)
+    query = (query or "").strip()
+    if not query or len(query) > 200:
+        raise HTTPException(422, "Zoekopdracht moet 1 tot 200 tekens zijn")
+    if chat_id:
+        chats = {chat_id: access.project_chat(session, p, chat_id)}
+    else:
+        chats = _live_chats(session, p.id, archived=include_archived)
+    hits = []
+    if chats:
+        pattern = "%" + query.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
+        rows = session.exec(select(db.Message).where(
+            db.Message.chat_id.in_(list(chats)), db.Message.kind == "text",
+            db.Message.content.ilike(pattern, escape="\\")).order_by(db.Message.id.desc())
+            .limit(_limit(limit, SEARCH_DEFAULT, SEARCH_MAX))).all()
+        author = _authors(session, p.id)
+        hits = [{"chat_id": m.chat_id, "chat": chats[m.chat_id].name, "message_id": m.id,
+                 "time": db.iso_z(m.created_at), "author": author(m)["name"], "snippet": _snippet(m.content, query)}
+                for m in rows]
+    return {"generated_at": db.iso_z(db.now()), "project_id": p.id, "query": query, "hits": hits}
+
+
+def open_items_data(session: Session, user: db.User, project_id: int | None = None) -> dict:
+    """What waits for this person, in one project or over all their projects."""
+    projects = ([access.member_project(session, user, project_id)] if project_id is not None
+                else _my_projects(session, user))
+    questions, approvals, notifications, tasks = [], [], [], []
+    for p in projects:
+        chats = _live_chats(session, p.id)
+        if chats:
+            questions += [question_out(session, p, q) for q in session.exec(
+                agent.open_questions(list(chats)).where(db.Question.user_id == user.id)).all()]
+            approvals += _pending_approvals(session, p, user)
+            tasks += [turn_action_out(session, p, t) for t in live_turn_rows(session, list(chats))
+                      if (t.task_by or t.requested_by) == user.id]
+        with_archived = _live_chats(session, p.id, archived=True)
+        if with_archived:
+            notifications += [notification_out(session, p, m) for m in session.exec(
+                select(db.Mention).where(*mention_filter(user, list(with_archived)))
+                .order_by(db.Mention.id.desc()).limit(LIST_LIMIT)).all()]
+    by_since = lambda items: sorted(items, key=lambda i: i["since"] or "")  # noqa: E731
+    return {"generated_at": db.iso_z(db.now()), "questions": by_since(questions), "approvals": by_since(approvals),
+            "notifications": by_since(notifications)[-LIST_LIMIT:], "bot_tasks": by_since(tasks)}
+
+
+def tasks_data(session: Session, user: db.User, project_id: int, status: str = "open",
+               limit: int | None = None) -> dict:
+    """Bot tasks (turns): open = queued or running; recent = also those finished in the last week; all."""
+    p = access.member_project(session, user, project_id)
+    if status not in ("open", "recent", "all"):
+        raise HTTPException(422, "status moet open, recent of all zijn")
+    chats = _live_chats(session, p.id, archived=status != "open")
+    rows: list = []
+    if chats:
+        q = select(db.Turn).where(db.Turn.chat_id.in_(list(chats)))
+        if status == "open":
+            q = q.where(db.Turn.status.in_(db.LIVE_TURN))
+        elif status == "recent":
+            from datetime import timedelta
+            since = db.now() - timedelta(days=TASK_DAYS)
+            q = q.where((db.Turn.status.in_(db.LIVE_TURN)) | (db.Turn.created_at >= since))
+        rows = session.exec(q.order_by(db.Turn.id.desc()).limit(_limit(limit, 50, LIST_LIMIT))).all()
+    return {"generated_at": db.iso_z(db.now()), "project_id": p.id,
+            "tasks": [turn_action_out(session, p, t) for t in rows]}
+
+
+# Pull requests: read with the person's own token at the linked provider, only the fields below (no links with
+# tokens, no descriptions).
+PR_STATUS = ("active", "completed", "abandoned", "all")
+PR_MAX = 30
+
+
+def _ado_pr(org: str, project: str, pr: dict) -> dict:
+    repo = (pr.get("repository") or {}).get("name", "")
+    votes = {10: "approved", 5: "approved with suggestions", 0: "no vote", -5: "waiting for author", -10: "rejected"}
+    return {"id": pr.get("pullRequestId"), "title": pr.get("title", ""), "repo": repo, "status": pr.get("status", ""),
+            "draft": bool(pr.get("isDraft")), "author": (pr.get("createdBy") or {}).get("displayName", ""),
+            "source_branch": (pr.get("sourceRefName") or "").removeprefix("refs/heads/"),
+            "target_branch": (pr.get("targetRefName") or "").removeprefix("refs/heads/"),
+            "created_at": pr.get("creationDate"), "closed_at": pr.get("closedDate"),
+            "merge_status": pr.get("mergeStatus"),
+            "reviewers": [{"name": r.get("displayName", ""), "vote": votes.get(r.get("vote", 0), str(r.get("vote")))}
+                          for r in pr.get("reviewers") or []],
+            "url": f"https://dev.azure.com/{quote(org)}/{quote(project)}/_git/{quote(repo)}/pullrequest/"
+                   f"{pr.get('pullRequestId')}"}
+
+
+def _gh_pr(repo: str, pr: dict) -> dict:
+    status = "merged" if pr.get("merged_at") else pr.get("state", "")
+    return {"id": pr.get("number"), "title": pr.get("title", ""), "repo": repo, "status": status,
+            "draft": bool(pr.get("draft")), "author": (pr.get("user") or {}).get("login", ""),
+            "source_branch": (pr.get("head") or {}).get("ref", ""), "target_branch": (pr.get("base") or {}).get("ref", ""),
+            "created_at": pr.get("created_at"), "closed_at": pr.get("closed_at"),
+            "merge_status": pr.get("mergeable_state"),
+            "reviewers": [{"name": r.get("login", ""), "vote": "requested"} for r in pr.get("requested_reviewers") or []],
+            "url": pr.get("html_url", "")}
+
+
+async def pull_requests_data(session: Session, user: db.User, project_id: int, repo: str | None = None,
+                             pr_id: int | None = None, status: str = "active") -> dict:
+    import json as _json
+    from ..scm.base import get_provider
+    p = access.member_project(session, user, project_id)
+    if status not in PR_STATUS:
+        raise HTTPException(422, "status moet active, completed, abandoned of all zijn")
+    out = {"generated_at": db.iso_z(db.now()), "project_id": p.id, "provider": p.scm_provider, "pull_requests": []}
+    if not p.scm_provider or not p.scm_org or not p.scm_project:
+        raise HTTPException(409, "Dit project is niet gekoppeld aan Azure DevOps of GitHub")
+    provider = get_provider(p.scm_provider)
+
+    async def get(path: str):
+        from ..auth import ReloginRequired
+        try:
+            code, text = await provider.api(user.id, p.scm_org, "GET", path, None)
+        except ReloginRequired:
+            raise HTTPException(409, f"Log opnieuw in bij {provider.label} in TeamBots; je token is verlopen")
+        except ValueError as e:
+            raise HTTPException(422, str(e))
+        if code == 404:
+            raise HTTPException(404, "Pull request of repo niet gevonden")
+        if code in (401, 403):
+            raise HTTPException(403, f"{provider.label} weigert de toegang met jouw account")
+        if code != 200:
+            raise HTTPException(502, f"{provider.label} gaf HTTP {code}")
+        return _json.loads(text)
+
+    if p.scm_provider == "azure-devops":
+        proj = quote(p.scm_project)
+        base = f"{proj}/_apis/git" + (f"/repositories/{quote(repo)}" if repo else "")
+        if pr_id:
+            prs = [await get(f"{base}/pullrequests/{int(pr_id)}?api-version=7.1")]
+        else:
+            prs = (await get(f"{base}/pullrequests?searchCriteria.status={status}&$top={PR_MAX}"
+                             f"&api-version=7.1")).get("value", [])
+        out["pull_requests"] = [_ado_pr(p.scm_org, p.scm_project, pr) for pr in prs]
+    else:
+        linked = provider.repos(p.scm_project) or []
+        repos = [r for r in linked if not repo or r.lower() == repo.lower()]
+        if not repos:
+            raise HTTPException(404, f"Repo {repo} is niet gekoppeld aan dit project")
+        state = {"active": "open", "completed": "closed", "abandoned": "closed", "all": "all"}[status]
+        prs = []
+        for r in repos[:10]:
+            if pr_id:
+                if len(repos) > 1 and not repo:
+                    raise HTTPException(422, "Geef repo mee: dit project heeft meer dan één repo")
+                prs.append((r, await get(f"repos/{p.scm_org}/{r}/pulls/{int(pr_id)}")))
+            else:
+                prs += [(r, pr) for pr in await get(f"repos/{p.scm_org}/{r}/pulls?state={state}&per_page={PR_MAX}")]
+        items = [_gh_pr(r, pr) for r, pr in prs]
+        if status == "completed":
+            items = [i for i in items if i["status"] == "merged"]
+        elif status == "abandoned":
+            items = [i for i in items if i["status"] == "closed"]
+        out["pull_requests"] = items
+    return out
+
+
+@router.get("/projects/{project_id}/chats", response_model=ChatList)
+def chats(project_id: int, include_archived: bool = False, user: db.User = Depends(current_user),
+          session: Session = Depends(db.get_session)):
+    return chats_data(session, user, project_id, include_archived)
+
+
+@router.get("/projects/{project_id}/chats/{chat_id}/messages", response_model=ChatMessages)
+def chat_messages(project_id: int, chat_id: int, before_id: Optional[int] = None, limit: Optional[int] = None,
+                  user: db.User = Depends(current_user), session: Session = Depends(db.get_session)):
+    return chat_messages_data(session, user, project_id, chat_id, before_id, limit)
+
+
+@router.get("/projects/{project_id}/search", response_model=SearchResult)
+def search(project_id: int, q: str, chat_id: Optional[int] = None, include_archived: bool = False,
+           limit: Optional[int] = None, user: db.User = Depends(current_user),
+           session: Session = Depends(db.get_session)):
+    return search_data(session, user, project_id, q, chat_id, include_archived, limit)
+
+
+@router.get("/me/open-items", response_model=OpenItems)
+def my_open_items(project_id: Optional[int] = None, user: db.User = Depends(current_user),
+                  session: Session = Depends(db.get_session)):
+    return open_items_data(session, user, project_id)
+
+
+@router.get("/projects/{project_id}/tasks", response_model=TaskList)
+def project_tasks(project_id: int, status: str = "open", limit: Optional[int] = None,
+                  user: db.User = Depends(current_user), session: Session = Depends(db.get_session)):
+    return tasks_data(session, user, project_id, status, limit)
+
+
+@router.get("/projects/{project_id}/pull-requests", response_model=PullRequests)
+async def pull_requests(project_id: int, repo: Optional[str] = None, pr_id: Optional[int] = None,
+                        status: str = "active", user: db.User = Depends(current_user),
+                        session: Session = Depends(db.get_session)):
+    return await pull_requests_data(session, user, project_id, repo, pr_id, status)
