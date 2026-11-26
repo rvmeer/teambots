@@ -157,14 +157,20 @@ TAG="$(git rev-parse --short HEAD)"
   echo "  Let op: niet-gecommitte wijzigingen worden niet uitgerold"
 SRC="$(mktemp -d)"
 git archive HEAD | tar -x -C "$SRC"
-az acr build -r "$ACR" -t "teambots-app:$TAG" --no-logs -o none "$SRC"
+# The base image from our own ACR when it is there: an ACR build pulls Docker Hub anonymously from shared IPs and
+# hits its rate limit (toomanyrequests). Put it there once with docker pull/tag/push to <acr>/base/python:3.12-slim.
+BASE_ARG=()
+if az acr repository show -n "$ACR" --image base/python:3.12-slim -o none 2>/dev/null; then
+  BASE_ARG=(--build-arg "BASE=$ACR.azurecr.io/base/python:3.12-slim")
+fi
+az acr build -r "$ACR" -t "teambots-app:$TAG" ${BASE_ARG[@]+"${BASE_ARG[@]}"} --no-logs -o none "$SRC"
 # The sandbox image is tagged with the last commit that changed sandbox/ and only built when ACR does not have
 # it yet: app-only releases skip that build, and project containers keep their image (no needless recreate).
 SANDBOX_TAG="$(git log -1 --format=%h -- sandbox)"
 if az acr repository show -n "$ACR" --image "teambots-sandbox:$SANDBOX_TAG" -o none 2>/dev/null; then
   echo "  sandbox ongewijzigd, tag $SANDBOX_TAG hergebruikt"
 else
-  az acr build -r "$ACR" -t "teambots-sandbox:$SANDBOX_TAG" --no-logs -o none "$SRC/sandbox"
+  az acr build -r "$ACR" -t "teambots-sandbox:$SANDBOX_TAG" ${BASE_ARG[@]+"${BASE_ARG[@]}"} --no-logs -o none "$SRC/sandbox"
 fi
 rm -rf "$SRC"
 echo "  tag $TAG, sandbox $SANDBOX_TAG"
