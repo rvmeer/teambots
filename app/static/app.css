@@ -21,6 +21,10 @@
 * { box-sizing:border-box; }
 [hidden] { display:none !important; }
 html, body, #root { height:100%; }
+/* Phones: the app is as tall as the part of the screen you can see, so when the keyboard opens the chat
+   shrinks instead of the page sliding up and taking the top bar out of view. --app-h is set from
+   visualViewport in app.js (iOS Safari); 100dvh with interactive-widget=resizes-content covers Android. */
+html { height:100dvh; height:var(--app-h, 100dvh); }
 /* Installed on a phone (viewport-fit=cover): keep the UI clear of the notch and the home indicator. */
 #root { padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left); }
 body { margin:0; font:15px/1.55 var(--sans); background:var(--bg); color:var(--ink); -webkit-font-smoothing:antialiased; overflow:hidden; }
