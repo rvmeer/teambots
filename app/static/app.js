@@ -234,6 +234,11 @@ function wsImage(_, alt, path) {
   const url = `/api/projects/${S.project ? S.project.id : 0}/workspace?path=${encodeURIComponent(p)}`;
   return `<a href="${url}" target="_blank" rel="noopener" class="chatimg"><img src="${url}" alt="${alt}" title="${alt || esc(p)}" loading="lazy"></a>`;
 }
+// Text emoticons like :-) become emoji, only as a separate word (not inside URLs or code).
+const EMOTICONS = { ':-)': '🙂', ':)': '🙂', ';-)': '😉', ';)': '😉', ':-D': '😄', ':D': '😄', 'xD': '😆', 'XD': '😆',
+  ':-(': '🙁', ':(': '🙁', ":'(": '😢', ':-P': '😛', ':P': '😛', ':-p': '😛', ':p': '😛', ':-O': '😮', ':O': '😮', ':-o': '😮', ':o': '😮',
+  ':-/': '😕', ':-|': '😐', ':|': '😐', '8-)': '😎', 'B-)': '😎', ':-*': '😘', '&lt;3': '❤️', '&lt;/3': '💔', '^^': '😊', '^_^': '😊' };
+const EMO_RE = new RegExp(`(^|\\s)(${Object.keys(EMOTICONS).sort((x, y) => y.length - x.length).map((k) => k.replace(/[.*+?^${}()|[\]\\\/]/g, '\\$&')).join('|')})(?=$|\\s|[.,!?])`, 'g');
 function inline(s) {
   const codes = [];
   return esc(s)
@@ -247,6 +252,7 @@ function inline(s) {
     .replace(/(^|[^\w])_(?=\S)([^_\n]*?\S)_(?!\w)/g, '$1<em>$2</em>')
     .replace(/~~(?=\S)([^~\n]*?\S)~~/g, '<del>$1</del>')
     .replace(/(^|[\s(])(@[a-z0-9][a-z0-9-]*)/gi, (_, pre, m) => `${pre}<span class="mention${m.slice(1).toLowerCase() === myHandle() ? ' mention-me' : ''}">${m}</span>`)
+    .replace(EMO_RE, (_, pre, e) => pre + EMOTICONS[e])
     .replace(/\u0000(\d+)\u0000/g, (_, n) => codes[+n]);
 }
 function myHandle() {
@@ -430,12 +436,36 @@ function render() {
   if (!S.me) { root.replaceChildren(renderAuth()); return; }
   if (!$('#app')) {
     root.replaceChildren(h(`<div id="app">
-      <aside id="side"></aside>
+      <aside id="side"></aside><div id="sideGrip" title="Sleep om de zijbalk breder of smaller te maken; dubbelklik zet hem terug"></div>
       <main id="main"><div id="top"></div><div id="view"><div id="col"></div></div><div id="dock"></div></main>
     </div>`));
   }
   renderSide(); renderTop(); renderView(); syncUnread();
 }
+
+// The sidebar width can be dragged with the grip on its right edge and is remembered per browser.
+const SIDE_W = { min: 200, def: 264, max: 560 };
+function setSideWidth(w, save) {
+  const v = Math.round(Math.max(SIDE_W.min, Math.min(SIDE_W.max, w)));
+  document.documentElement.style.setProperty('--sidew', `${v}px`);
+  if (save) { try { if (v === SIDE_W.def) localStorage.removeItem('tb-sidew'); else localStorage.setItem('tb-sidew', String(v)); } catch (x) { /* private mode */ } }
+}
+try { const w = +localStorage.getItem('tb-sidew'); if (w) setSideWidth(w); } catch (x) { /* private mode */ }
+document.addEventListener('pointerdown', (ev) => {
+  const grip = ev.target.closest && ev.target.closest('#sideGrip');
+  if (!grip || ev.button !== 0) return;
+  ev.preventDefault();
+  const side = $('#side'); const startX = ev.clientX; const startW = side.getBoundingClientRect().width;
+  document.body.classList.add('resizing');
+  const move = (e) => setSideWidth(startW + e.clientX - startX);
+  const up = (e) => {
+    document.removeEventListener('pointermove', move); document.removeEventListener('pointerup', up);
+    document.body.classList.remove('resizing');
+    setSideWidth(startW + e.clientX - startX, true);
+  };
+  document.addEventListener('pointermove', move); document.addEventListener('pointerup', up);
+});
+document.addEventListener('dblclick', (ev) => { if (ev.target.id === 'sideGrip') setSideWidth(SIDE_W.def, true); });
 
 function renderAuth() {
   const qs = new URLSearchParams(location.search);
@@ -479,7 +509,7 @@ function renderSide() {
     // The current project as a card; it opens a list of the other projects.
     const chev = '<svg class="chev" width="14" height="14" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 6l4 4 4-4" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>';
     const pick = h(`<div class="pswitch"><button class="project on" aria-haspopup="listbox" aria-expanded="false">
-      <span class="pname"><b>${esc(cur ? cur.name : 'Kies een project')}</b><small>${cur ? sub(cur) : `${S.projects.length} projecten`}</small></span>
+      <span class="pname"><b title="${esc(cur ? cur.name : '')}">${esc(cur ? cur.name : 'Kies een project')}</b><small>${cur ? sub(cur) : `${S.projects.length} projecten`}</small></span>
       ${badge(S.projects.reduce((n, x) => n + (cur && x.id === cur.id ? 0 : x.unread || 0), 0))}${chev}</button><div class="plist" role="listbox" hidden></div></div>`);
     const btn = pick.querySelector('button'); const list = pick.querySelector('.plist');
     for (const pr of S.projects) {
@@ -507,7 +537,7 @@ function renderSide() {
   if (p) {
     sc.append(h(`<div class="sec">Chats <button class="ib" id="newChat" title="Nieuwe chat">+</button></div>`));
     const chatItem = (c) => {
-      const it = h(`<div class="item ${c.archived ? 'archived' : ''} ${S.view === 'chat' && S.chatId === c.id ? 'on' : ''}"><span class="lead">#</span><span class="grow">${esc(c.name)}</span>
+      const it = h(`<div class="item ${c.archived ? 'archived' : ''} ${S.view === 'chat' && S.chatId === c.id ? 'on' : ''}"><span class="lead">#</span><span class="grow" title="${esc(c.name)}">${esc(c.name)}</span>
         ${busyDot(c)}${badge(c.unread)}<button class="ib more" title="Chat-opties">⋯</button></div>`);
       it.onclick = guard(() => { closeSide(); return openChat(c.id); });
       it.querySelector('.more').onclick = (ev) => { ev.stopPropagation(); chatMenu(ev.currentTarget, c); };
@@ -806,7 +836,7 @@ function renderComposer() {
     dock.append(note);
     return;
   }
-  const el = h(`<form class="composer"><textarea rows="1" placeholder="Bericht aan het team, of @bot ..."></textarea>
+  const el = h(`<form class="composer"><div class="catt" hidden></div><textarea rows="1" placeholder="Bericht aan het team, of @bot ..."></textarea>
     <div class="crow"><button type="button" class="cbtn" title="Bestand toevoegen">📎</button>
     <span class="hint">Enter verstuurt, Shift+Enter nieuwe regel. ${S.project && S.project.auto_mention && S.project.auto_mention.enabled
       ? 'Zonder @ kiest TeamBots zelf een ontvanger als het zeker genoeg is.' : 'Bots reageren alleen op @naam.'}</span>
@@ -817,9 +847,19 @@ function renderComposer() {
   const ta = el.querySelector('textarea'); const send = el.querySelector('.send'); const file = el.querySelector('input[type=file]');
   const chatId = S.chatId;
   let menu = null; let sel = 0; let matches = [];
+  // Attached images show as thumbnails above the text; their ![..](/workspace/..) refs go after the text on send.
+  const IMG_REF = /!\[([^\]]*)\]\((\/workspace\/[^)\s]+)\)/g;
+  const catt = el.querySelector('.catt');
+  let atts = [];
+  const full = () => [ta.value.trim(), ...atts].filter(Boolean).join('\n');
   const grow = () => {
-    ta.style.height = 'auto'; ta.style.height = `${Math.min(ta.scrollHeight, 220)}px`; send.disabled = !ta.value.trim();
-    setDraft(chatId, ta.value);
+    ta.style.height = 'auto'; ta.style.height = `${Math.min(ta.scrollHeight, 220)}px`; send.disabled = !full();
+    setDraft(chatId, full());
+  };
+  const renderAtts = () => {
+    catt.hidden = !atts.length;
+    catt.innerHTML = atts.map((r, i) => `<span class="th">${r.replace(IMG_REF, (_, alt, path) => wsImage(_, esc(alt), path))}<button type="button" class="x" data-i="${i}" title="Weghalen">×</button></span>`).join('');
+    catt.querySelectorAll('.x').forEach((b) => { b.onclick = () => { atts.splice(+b.dataset.i, 1); renderAtts(); grow(); ta.focus(); }; });
   };
   const closeMenu = () => { if (menu) menu.remove(); menu = null; };
   const mentionAt = () => { const m = /(^|\s)@([a-z0-9-]*)$/i.exec(ta.value.slice(0, ta.selectionStart)); return m ? m[2].toLowerCase() : null; };
@@ -852,10 +892,10 @@ function renderComposer() {
   ta.onblur = () => setTimeout(closeMenu, 100);
   el.onsubmit = guard(async (ev) => {
     ev.preventDefault();
-    const text = ta.value.trim(); if (!text) return;
+    const text = full(); if (!text) return;
     send.disabled = true;
     const m = await api(`/api/chats/${chatId}/messages`, { method: 'POST', body: { content: text } });
-    ta.value = ''; grow();
+    ta.value = ''; atts = []; renderAtts(); grow();
     if (!S.messages.some((x) => x.id === m.id)) { S.messages.push(m); renderMessages(); }
     scrollDown();
     S.turns = await api(`/api/chats/${S.chatId}/turns`); renderRunning();
@@ -865,9 +905,10 @@ function renderComposer() {
       const fd = new FormData(); fd.append('file', f);
       const r = await api(`/api/projects/${S.project.id}/files`, { method: 'POST', body: fd });
       const path = `/workspace/${r.path}`;
-      const ref = /\.(png|jpe?g|gif|webp)$/i.test(r.name) ? `![${r.name.replace(/[[\]]/g, '')}](${encodeURI(path).replace(/[()]/g, escape)})` : path;
-      ta.value += `${ta.value && !/\s$/.test(ta.value) ? '\n' : ''}${ref}\n`;
-      toast(`${r.name} geupload`);
+      if (/\.(png|jpe?g|gif|webp)$/i.test(r.name)) { atts.push(`![${r.name.replace(/[[\]]/g, '')}](${encodeURI(path).replace(/[()]/g, escape)})`); renderAtts(); } else {
+        ta.value += `${ta.value && !/\s$/.test(ta.value) ? '\n' : ''}${path}\n`;
+        toast(`${r.name} geupload`);
+      }
     }
     grow(); ta.focus();
   });
@@ -883,7 +924,9 @@ function renderComposer() {
     const stamp = new Date().toISOString().slice(0, 19).replace(/[-:]/g, '').replace('T', '-');
     upload(imgs.map((f, i) => new File([f], `plak-${stamp}${imgs.length > 1 ? `-${i + 1}` : ''}.${(f.type.split('/')[1] || 'png').replace('jpeg', 'jpg')}`, { type: f.type })));
   };
-  ta.value = getDraft(chatId); grow();
+  const draft = getDraft(chatId);
+  atts = draft.match(IMG_REF) || [];
+  ta.value = draft.replace(IMG_REF, '').replace(/\n{3,}/g, '\n\n').trim(); renderAtts(); grow();
   ta.focus();
 }
 
