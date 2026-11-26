@@ -17,7 +17,7 @@ class BotIn(BaseModel):
     model: str
     instructions: str = ""
     auto_approve: bool = False
-    scm_enabled: bool = False
+    scm_enabled: bool | None = None  # "Repo's gebruiken"; default on when the project has a repo link
     kind: Literal["chat", "coding"] = "chat"
 
 
@@ -86,7 +86,8 @@ async def create_bot(project_id: int, body: BotIn, user: db.User = Depends(curre
     _check_handle(session, p.id, handle)
     await _check_model(body.model, body.kind)
     b = db.Bot(project_id=p.id, name=body.name.strip(), handle=handle, model=body.model,
-               instructions=body.instructions, auto_approve=body.auto_approve, scm_enabled=body.scm_enabled,
+               instructions=body.instructions, auto_approve=body.auto_approve,
+               scm_enabled=bool(p.scm_provider) if body.scm_enabled is None else body.scm_enabled,
                kind=body.kind, engine="claude-code" if body.kind == "coding" else "")
     session.add(b)
     session.commit()

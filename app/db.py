@@ -35,6 +35,7 @@ class UserToken(SQLModel, table=True):
     user_id: int = Field(foreign_key="user.id", index=True)
     provider: str  # "azure-devops"
     refresh_token_enc: str
+    account: str = ""  # the person's login at the provider, where it differs from TeamBots (GitHub)
     updated_at: datetime = Field(default_factory=now)
 
 
@@ -42,6 +43,7 @@ class Project(SQLModel, table=True):
     id: Optional[int] = Field(default=None, primary_key=True)
     name: str
     description: str = ""
+    # Who created the project; informative only. Owners are the memberships with role "owner" (access.is_owner).
     owner_id: int = Field(foreign_key="user.id")
     agents_md: str = ""
     archived_at: Optional[datetime] = None
@@ -52,6 +54,7 @@ class Project(SQLModel, table=True):
     created_at: datetime = Field(default_factory=now)
     memory_gb: int = 2  # memory of the project computer; set by TeamBots admins
     max_parallel_coding: Optional[int] = None  # coding runs at the same time; None follows the advice (coding.py)
+    auto_mention: bool = False  # a message without @ gets one when the router model is sure enough (router.py)
 
 
 class Membership(SQLModel, table=True):
@@ -106,6 +109,8 @@ class Message(SQLModel, table=True):
     turn_id: Optional[int] = Field(default=None, foreign_key="turn.id")
     kind: str = "text"  # text | step | approval | error | relogin
     content: str = ""
+    # Extra data per kind; a person's text message that got an automatic @mention has
+    # meta["auto_mention"] = {"handle", "confidence"} (router.py).
     meta: dict = Field(default_factory=dict, sa_column=Column(JSON))
     created_at: datetime = Field(default_factory=now)
 
@@ -114,7 +119,11 @@ class Turn(SQLModel, table=True):
     id: Optional[int] = Field(default=None, primary_key=True)
     bot_id: int = Field(foreign_key="bot.id", index=True)
     chat_id: int = Field(foreign_key="chat.id")
+    # Who acts in this turn: approves its actions, and DevOps and git run with their token. That is whoever wrote
+    # the trigger message, also when it answers a bot's question.
     requested_by: int = Field(foreign_key="user.id")
+    # When the turn continues after an answer: who gave the task the bot still works on (None: requested_by).
+    task_by: Optional[int] = Field(default=None, foreign_key="user.id")
     trigger_message_id: Optional[int] = None
     status: str = "queued"  # queued | running | done | stopped | error
     waiting_for: str = ""   # while queued: "slot" when the project's coding runs are all taken
@@ -130,14 +139,15 @@ class Question(SQLModel, table=True):
     chat_id: int = Field(foreign_key="chat.id", index=True)
     bot_id: int = Field(foreign_key="bot.id")
     user_id: int = Field(foreign_key="user.id")       # who was asked
-    requester_id: int = Field(foreign_key="user.id")  # whom the bot works for
+    requester_id: int = Field(foreign_key="user.id")  # who gave the task the bot works on
     message_id: int
     created_at: datetime = Field(default_factory=now)
     answered_at: Optional[datetime] = None
 
 
 class Mention(SQLModel, table=True):
-    """A person named with @handle in a chat message; unread until they open that chat."""
+    """A person named with @handle in a chat message, or asked to approve a bot's action; unread until they open
+    that chat."""
     id: Optional[int] = Field(default=None, primary_key=True)
     user_id: int = Field(foreign_key="user.id", index=True)
     chat_id: int = Field(foreign_key="chat.id", index=True)
@@ -206,9 +216,11 @@ def get_engine():
 _ADDED_COLUMNS = {"membership": {"handle": "VARCHAR NOT NULL DEFAULT ''",
                                  "description": "VARCHAR NOT NULL DEFAULT ''"},
                   "bot": {"kind": "VARCHAR NOT NULL DEFAULT 'chat'", "engine": "VARCHAR NOT NULL DEFAULT ''"},
-                  "project": {"memory_gb": "INTEGER NOT NULL DEFAULT 2", "max_parallel_coding": "INTEGER"},
+                  "project": {"memory_gb": "INTEGER NOT NULL DEFAULT 2", "max_parallel_coding": "INTEGER",
+                              "auto_mention": "BOOLEAN NOT NULL DEFAULT 0"},
                   "chat": {"deleted_at": "DATETIME", "created_by": "INTEGER", "archived_at": "DATETIME"},
-                  "turn": {"progress": "JSON", "waiting_for": "VARCHAR NOT NULL DEFAULT ''"}}
+                  "turn": {"progress": "JSON", "waiting_for": "VARCHAR NOT NULL DEFAULT ''", "task_by": "INTEGER"},
+                  "usertoken": {"account": "VARCHAR NOT NULL DEFAULT ''"}}
 
 
 def init_db() -> None:
@@ -221,6 +233,13 @@ def init_db() -> None:
             for name, ddl in columns.items():
                 if name not in have:
                     con.execute(text(f"ALTER TABLE {table} ADD COLUMN {name} {ddl}"))
+        # Ownership moved from Project.owner_id to Membership.role: a project without an owner membership gets its
+        # creator back as owner. Afterwards the rules (access.set_owner) keep at least one owner.
+        con.execute(text(
+            "UPDATE membership SET role = 'owner' WHERE removed_at IS NULL AND EXISTS ("
+            " SELECT 1 FROM project p WHERE p.id = membership.project_id AND p.owner_id = membership.user_id)"
+            " AND NOT EXISTS (SELECT 1 FROM membership o WHERE o.project_id = membership.project_id"
+            " AND o.role = 'owner' AND o.removed_at IS NULL)"))
 
 
 def get_session():

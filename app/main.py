@@ -9,8 +9,8 @@ from fastapi import FastAPI
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
-from . import agent, auth, config, db, telemetry
-from .api import admin, bots, chats, events, files, models, projects, scm
+from . import agent, auth, config, db, github_auth, telemetry
+from .api import admin, bots, chats, events, files, models, projects, scm, tree
 
 STATIC = Path(__file__).parent / "static"
 log = logging.getLogger(__name__)
@@ -77,7 +77,8 @@ def create_app() -> FastAPI:
     db.init_db()
     agent.abandon_unfinished_turns()
     app.include_router(auth.router)
-    for module in (projects, admin, events, models, bots, chats, files, scm):
+    app.include_router(github_auth.router)
+    for module in (projects, admin, events, models, bots, chats, files, scm, tree):
         app.include_router(module.router)
 
     def stop_archived(project_id: int) -> None:
@@ -106,6 +107,16 @@ def create_app() -> FastAPI:
     @app.get("/", include_in_schema=False)
     def index():
         return FileResponse(STATIC / "index.html", headers={"Cache-Control": "no-cache"})
+
+    # Served from the root so the service worker's scope covers the whole app (installable PWA).
+    @app.get("/sw.js", include_in_schema=False)
+    def service_worker():
+        return FileResponse(STATIC / "sw.js", media_type="text/javascript", headers={"Cache-Control": "no-cache"})
+
+    @app.get("/manifest.webmanifest", include_in_schema=False)
+    def manifest():
+        return FileResponse(STATIC / "manifest.webmanifest", media_type="application/manifest+json",
+                            headers={"Cache-Control": "no-cache"})
 
     app.mount("/static", RevalidatedStatic(directory=STATIC), name="static")
 

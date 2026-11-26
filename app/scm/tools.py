@@ -1,6 +1,7 @@
-"""Source-control tools for bots with "DevOps gebruiken" in a linked project.
+"""Source-control tools for bots with "Repo's gebruiken" in a project with a repo link, the same for every provider
+(app/scm/base.py).
 
-The person who addressed the bot is who acts in DevOps: every call uses their delegated token. Git
+The person who acts in the turn is who acts in the provider: every call uses their delegated token. Git
 runs in a separate worker (see GIT_WORKER in app/sandbox/base.py) that gets the token on stdin and
 ignores every config and hook the bots can write. Clone, fetch and push always go to the provider URL
 built here, never to a remote a repo names.
@@ -8,7 +9,7 @@ built here, never to a remote a repo names.
 import json
 import re
 
-from .. import auth
+from .. import auth, config
 from .base import get_provider
 
 _REPO = re.compile(r"^[A-Za-z0-9._][A-Za-z0-9._ -]{0,99}$")
@@ -29,18 +30,19 @@ def scm_enabled(bot, project) -> bool:
 def scm_definitions(bot, project) -> list[dict]:
     if not scm_enabled(bot, project):
         return []
+    p = get_provider(project.scm_provider)
     return [
-        _fn("scm_api", "Call the Azure DevOps REST API as the person who addressed you. path is relative to the "
-            "organisation, e.g. '<project>/_apis/git/repositories' or '<project>/_apis/wit/wiql'. api-version 7.1 "
-            "is added. For work item create/update send body as a JSON Patch list. Anything but GET needs approval.",
+        _fn("scm_api", f"Call the {p.label} REST API as the person who addressed you. {p.api_help()}"
+            + (" Anything but GET needs approval." if config.APPROVALS else ""),
             {"method": {"type": "string", "enum": ["GET", "POST", "PUT", "PATCH", "DELETE"]},
              "path": {"type": "string"}, "body": {"description": "JSON body (object or list)"}},
             ["method", "path"]),
         _fn("scm_clone", "Clone a repository of the linked project into /workspace/repos/<repo>.",
             {"repo": {"type": "string"}, "branch": {"type": "string"}}, ["repo"]),
-        _fn("scm_fetch", "Fetch the latest branches of a cloned repo from DevOps into origin/*; merge or rebase "
+        _fn("scm_fetch", f"Fetch the latest branches of a cloned repo from {p.label} into origin/*; merge or rebase "
             "yourself with run_command.", {"repo": {"type": "string"}}, ["repo"]),
-        _fn("scm_push", "Push a local branch of /workspace/repos/<repo> to the same branch in DevOps. Needs approval.",
+        _fn("scm_push", f"Push a local branch of /workspace/repos/<repo> to the same branch in {p.label}."
+            + (" Needs approval." if config.APPROVALS else ""),
             {"repo": {"type": "string"}, "branch": {"type": "string"}}, ["repo", "branch"]),
     ]
 
@@ -66,11 +68,7 @@ def scm_approval_policy(name: str, args: dict) -> str:
 def scm_prompt(bot, project) -> str:
     if not scm_enabled(bot, project):
         return ""
-    return (f"## Azure DevOps\nThis project is linked to Azure DevOps organisation `{project.scm_org}`, project "
-            f"`{project.scm_project}` (https://dev.azure.com/{project.scm_org}). You act there as the person who "
-            "addressed you, with their rights. Use scm_api for repos, branches, pull requests, work items and "
-            "pipelines; scm_clone, scm_fetch and scm_push for git. Clones live in /workspace/repos/<repo>. Commits you "
-            "make carry the name of the person who addressed you. Writes to DevOps wait for their approval.")
+    return get_provider(project.scm_provider).prompt(project.scm_org, project.scm_project)
 
 
 def _check_repo(repo: str) -> str:
@@ -85,35 +83,55 @@ def _check_branch(branch: str) -> str:
     return branch
 
 
+async def _hint(ctx, provider, repo: str, status: int) -> str:
+    """Explains a refusal (403/404) with what is missing, e.g. no access on GitHub or the app not installed."""
+    hint = await provider.denied_hint(ctx.requester.id, ctx.project.scm_org, repo, status) if status else ""
+    return f"\n\n{hint}" if hint else ""
+
+
+def _repo_of(path: str, org: str) -> str:
+    """The repo a REST path is about, for paths like repos/<org>/<repo>/...; "" otherwise."""
+    parts = path.split("?", 1)[0].split("/")
+    return parts[2] if len(parts) > 2 and parts[0] == "repos" and parts[1].lower() == (org or "").lower() else ""
+
+
 async def _git(ctx, op: str, repo: str, url: str, branch: str = "") -> str:
-    header = await get_provider(ctx.project.scm_provider).git_auth_header(ctx.requester.id)
+    provider = get_provider(ctx.project.scm_provider)
+    header = await provider.git_auth_header(ctx.requester.id)
     r = await ctx.sandbox.git(ctx.project.id, op, repo, url, branch, header)
-    return f"exit {r.exit_code}\n{r.output}"
+    status = provider.denied(0, r.output) if r.exit_code else 0
+    return f"exit {r.exit_code}\n{r.output}" + await _hint(ctx, provider, repo, status)
 
 
 async def _relogin(ctx) -> str:
     from sqlmodel import Session
     from .. import agent, db
     who = ctx.requester.name or ctx.requester.email
+    provider = get_provider(ctx.project.scm_provider)
+    label = provider.label
     with Session(db.get_engine()) as session:
         agent.add_message(session, ctx.project.id, chat_id=ctx.chat.id, author_bot_id=ctx.bot.id, turn_id=ctx.turn.id,
-                          kind="relogin", content=f"{who}, log opnieuw in om DevOps te gebruiken",
-                          meta={"user_id": ctx.requester.id})
-    return f"De DevOps-login van {who} is verlopen of ontbreekt; vraag {who} om opnieuw in te loggen."
+                          kind="relogin", content=f"{who}, log opnieuw in om {label} te gebruiken",
+                          meta={"user_id": ctx.requester.id, "login": provider.login_path, "label": label})
+    return f"De {label}-login van {who} is verlopen of ontbreekt; vraag {who} om opnieuw in te loggen."
 
 
 async def execute_scm(ctx, name: str, args: dict) -> str | None:
     if name not in SCM_TOOLS:
         return None
     if not scm_enabled(ctx.bot, ctx.project):
-        return "fout: deze bot mag DevOps niet gebruiken, of het project is niet gekoppeld"
+        return "fout: deze bot mag geen source control gebruiken, of het project is niet gekoppeld"
     p = ctx.project
     try:
-        if name == "scm_api":
-            status, text = await get_provider(p.scm_provider).api(ctx.requester.id, p.scm_org, args.get("method", "GET"),
-                                                                   args.get("path", ""), args.get("body"))
-            return f"HTTP {status}\n{text}"
         provider = get_provider(p.scm_provider)
+        if name == "scm_api":
+            path = args.get("path", "")
+            status, text = await provider.api(ctx.requester.id, p.scm_org, args.get("method", "GET"), path,
+                                              args.get("body"))
+            repo, denied = _repo_of(path, p.scm_org), provider.denied(status)
+            if denied == 404 and not repo:  # a 404 outside a repo is usually just a wrong path
+                denied = 0
+            return f"HTTP {status}\n{text}" + await _hint(ctx, provider, repo, denied)
         repo = _check_repo(args.get("repo", ""))
         url = provider.clone_url(p.scm_org, p.scm_project, repo)
         if name == "scm_clone":

@@ -8,6 +8,22 @@ const S = {
   workOpen: {}, // turn id -> whether its "Stappen" are open, once someone clicked them
 };
 
+// ---------------------------------------------------------------- keyboard on phones
+// The on-screen keyboard shrinks the visible area; the browser then slides the whole page up to keep the
+// text field in view, which pushes the top bar off screen. Instead, make the app exactly as tall as the
+// visible area and keep the page at the top. Not while pinch-zoomed: then the user is panning on purpose.
+if (window.visualViewport) {
+  const vv = window.visualViewport;
+  const fit = () => {
+    if (vv.scale > 1.01) return;
+    document.documentElement.style.setProperty('--app-h', `${Math.round(vv.height)}px`);
+    if (window.scrollY || vv.offsetTop) window.scrollTo(0, 0);
+  };
+  vv.addEventListener('resize', fit);
+  vv.addEventListener('scroll', fit);
+  fit();
+}
+
 // ---------------------------------------------------------------- helpers
 const $ = (sel, el = document) => el.querySelector(sel);
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -16,10 +32,15 @@ const initials = (name) => esc((name || '?').trim().slice(0, 1));
 const timeOf = (iso) => { try { return new Date(iso.endsWith('Z') || iso.includes('+') ? iso : iso + 'Z').toLocaleTimeString('nl-NL', { hour: '2-digit', minute: '2-digit' }); } catch (e) { return ''; } };
 
 async function api(path, opts = {}) {
-  const init = { method: opts.method || 'GET', headers: {}, credentials: 'same-origin' };
+  const init = { method: opts.method || 'GET', headers: { ...(opts.headers || {}) }, credentials: 'same-origin' };
   if (opts.body instanceof FormData) init.body = opts.body;
   else if (opts.body !== undefined) { init.body = JSON.stringify(opts.body); init.headers['Content-Type'] = 'application/json'; }
-  const r = await fetch(path, init);
+  let r;
+  try { r = await fetch(path, init); } catch (e) {
+    if (navigator.onLine !== false) { appDown(); throw new Unavailable(); }
+    throw new Error('Geen internetverbinding');
+  }
+  if (isDownResponse(r)) { appDown(); throw new Unavailable(); }
   if (r.status === 401 && !opts.allow401) { S.me = null; render(); throw new Error('Niet ingelogd'); }
   let data = null;
   try { data = await r.json(); } catch (e) { data = null; }
@@ -30,13 +51,67 @@ async function api(path, opts = {}) {
   return data;
 }
 
+// ---------------------------------------------------------------- unavailable during a deployment
+// While the app restarts (a deployment), Caddy answers with 503 and X-TeamBots-Down, or the request fails outright.
+// Then a modal covers TeamBots instead of error toasts; once /healthz answers again the page reloads in the same
+// chat, so the browser also gets the new version. Unsent messages stay: drafts are kept in localStorage.
+class Unavailable extends Error { constructor() { super('TeamBots is even niet bereikbaar'); } }
+let downSince = null;
+
+function isDownResponse(r) {
+  if (r.headers.get('X-TeamBots-Down')) return true;
+  // Without the header: the proxy's own 502/504 (no JSON); the app's 502s carry a JSON detail.
+  return (r.status === 502 || r.status === 504) && !(r.headers.get('Content-Type') || '').includes('json');
+}
+
+function appDown() {
+  if (downSince) return;
+  downSince = Date.now();
+  if (S.es) { S.es.close(); S.es = null; }
+  for (const t of document.querySelectorAll('#toasts .toast.bad')) t.remove();
+  const d = h(`<dialog class="dlg down" aria-live="polite"><div class="pad"><div class="downhead"><span class="spin"></span>
+    <h2>TeamBots wordt bijgewerkt</h2></div>
+    <p>Er wordt een nieuwe versie uitgerold. Zodra TeamBots weer bereikbaar is, laadt deze pagina vanzelf opnieuw.</p>
+    <p class="muted">Berichten die je nog niet verstuurd hebt, blijven bewaard. Bots die bezig waren, worden gestopt.</p></div></dialog>`);
+  d.addEventListener('cancel', (ev) => ev.preventDefault()); // Esc does not close it
+  document.body.append(d);
+  d.showModal();
+  setTimeout(waitUntilUp, 2000);
+}
+
+async function waitUntilUp() {
+  try {
+    const r = await fetch('/healthz', { cache: 'no-store' });
+    if (r.ok && !r.headers.get('X-TeamBots-Down')) { reloadHere(); return; }
+  } catch (e) { /* still down */ }
+  setTimeout(waitUntilUp, 2000);
+}
+
+function reloadHere() {
+  const qs = new URLSearchParams();
+  if (S.project) qs.set('project', S.project.id);
+  if (S.project && S.view === 'chat' && S.chatId) qs.set('chat', S.chatId);
+  location.replace('/' + (qs.toString() ? `?${qs}` : ''));
+}
+
+// The event stream breaks first when the app stops; check whether the app is gone or this was a blip.
+async function checkUp() {
+  if (downSince) return;
+  try {
+    const r = await fetch('/healthz', { cache: 'no-store' });
+    if (r.ok || !isDownResponse(r)) return;
+  } catch (e) { if (navigator.onLine === false) return; }
+  appDown();
+}
+
 function toast(text, bad = false) {
+  if (bad && downSince) return; // the modal already says what is going on
   const el = h(`<div class="toast ${bad ? 'bad' : ''}">${esc(text)}</div>`);
   $('#toasts').append(el);
   setTimeout(() => el.remove(), bad ? 6000 : 3000);
 }
 
-const guard = (fn) => async (...args) => { try { await fn(...args); } catch (e) { if (e.message !== 'Niet ingelogd') toast(e.message, true); } };
+const guard = (fn) => async (...args) => { try { await fn(...args); } catch (e) { if (e.message !== 'Niet ingelogd' && !(e instanceof Unavailable)) toast(e.message, true); } };
 
 function dialog(title, bodyHtml, { ok = 'Opslaan', onOk, danger = false } = {}) {
   const d = h(`<dialog class="dlg"><form method="dialog" class="pad"><h2>${esc(title)}</h2>${bodyHtml}
@@ -74,7 +149,7 @@ function setTheme(t) {
 }
 
 // Markdown for chat messages: fenced code, headings, lists, tables, quotes, rules, paragraphs;
-// inline code, bold, italics, strikethrough, links, images from /workspace and @mentions.
+// inline code, bold, italics, strikethrough, links, images and draw.io diagrams from /workspace and @mentions.
 function md(text) {
   const parts = String(text || '').replace(/\r\n?/g, '\n').split(/```([^\n`]*)\n?([\s\S]*?)(?:```|$)/g);
   let out = '';
@@ -175,11 +250,23 @@ function wsImage(_, alt, path) {
   const url = `/api/projects/${S.project ? S.project.id : 0}/workspace?path=${encodeURIComponent(p)}`;
   return `<a href="${url}" target="_blank" rel="noopener" class="chatimg"><img src="${url}" alt="${alt}" title="${alt || esc(p)}" loading="lazy"></a>`;
 }
+// [name](/workspace/....drawio) opens the diagram in the draw.io editor (openDiagram).
+function wsDiagram(_, label, path) {
+  let p = path.replace(/&amp;/g, '&');
+  try { p = decodeURI(p); } catch (e) { /* keep as typed */ }
+  return `<button type="button" class="drawlink" data-drawio="${esc(p)}" title="Bewerken in draw.io: ${esc(p)}">✏️ ${label}</button>`;
+}
+// Text emoticons like :-) become emoji, only as a separate word (not inside URLs or code).
+const EMOTICONS = { ':-)': '🙂', ':)': '🙂', ';-)': '😉', ';)': '😉', ':-D': '😄', ':D': '😄', 'xD': '😆', 'XD': '😆',
+  ':-(': '🙁', ':(': '🙁', ":'(": '😢', ':-P': '😛', ':P': '😛', ':-p': '😛', ':p': '😛', ':-O': '😮', ':O': '😮', ':-o': '😮', ':o': '😮',
+  ':-/': '😕', ':-|': '😐', ':|': '😐', '8-)': '😎', 'B-)': '😎', ':-*': '😘', '&lt;3': '❤️', '&lt;/3': '💔', '^^': '😊', '^_^': '😊' };
+const EMO_RE = new RegExp(`(^|\\s)(${Object.keys(EMOTICONS).sort((x, y) => y.length - x.length).map((k) => k.replace(/[.*+?^${}()|[\]\\\/]/g, '\\$&')).join('|')})(?=$|\\s|[.,!?])`, 'g');
 function inline(s) {
   const codes = [];
   return esc(s)
     .replace(/`([^`]+)`/g, (_, c) => { codes.push(`<code>${c}</code>`); return `\u0000${codes.length - 1}\u0000`; })
     .replace(/!\[([^\]]*)\]\((\/workspace\/[^)\s]+)\)/g, wsImage)
+    .replace(/\[([^\]]+)\]\((\/workspace\/[^)\s]+\.drawio)\)/gi, wsDiagram)
     .replace(/\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)/g, '<a href="$2" target="_blank" rel="noopener">$1</a>')
     .replace(/(^|[^\w"=\/>])(https?:\/\/[^\s<)]+[^\s<).,;:!?'"])/g, '$1<a href="$2" target="_blank" rel="noopener">$2</a>')
     .replace(/\*\*(?=\S)([\s\S]*?\S)\*\*/g, '<strong>$1</strong>')
@@ -188,6 +275,7 @@ function inline(s) {
     .replace(/(^|[^\w])_(?=\S)([^_\n]*?\S)_(?!\w)/g, '$1<em>$2</em>')
     .replace(/~~(?=\S)([^~\n]*?\S)~~/g, '<del>$1</del>')
     .replace(/(^|[\s(])(@[a-z0-9][a-z0-9-]*)/gi, (_, pre, m) => `${pre}<span class="mention${m.slice(1).toLowerCase() === myHandle() ? ' mention-me' : ''}">${m}</span>`)
+    .replace(EMO_RE, (_, pre, e) => pre + EMOTICONS[e])
     .replace(/\u0000(\d+)\u0000/g, (_, n) => codes[+n]);
 }
 function myHandle() {
@@ -251,6 +339,7 @@ function connectEvents(projectId) {
   };
   // EventSource reconnects by itself, but events sent while it was away are lost: fetch the state again.
   es.onopen = () => { if (opened) guard(resync)(); opened = true; };
+  es.onerror = () => { if (S.es === es) checkUp(); };
 }
 
 async function resync() {
@@ -332,10 +421,10 @@ function trackBusy(t) {
 }
 
 // ---------------------------------------------------------------- unread mentions (red badges)
-// A person named with @handle gets a badge on that chat until they look at it, like a chat app.
+// A person named with @handle, or asked to approve a bot's action, gets a badge on that chat until they look at it.
 const seeing = (chatId) => S.view === 'chat' && S.chatId === chatId && document.visibilityState === 'visible';
 const chatById = (id) => S.project && S.project.chats.find((c) => c.id === id);
-const badge = (n) => (n > 0 ? `<span class="badge" title="${n} keer genoemd">${n > 99 ? '99+' : n}</span>` : '');
+const badge = (n) => (n > 0 ? `<span class="badge" title="${n} ${n === 1 ? 'melding' : 'meldingen'}: genoemd of goedkeuring gevraagd">${n > 99 ? '99+' : n}</span>` : '');
 
 function syncUnread() {
   const cur = S.project && S.projects.find((x) => x.id === S.project.id);
@@ -370,12 +459,36 @@ function render() {
   if (!S.me) { root.replaceChildren(renderAuth()); return; }
   if (!$('#app')) {
     root.replaceChildren(h(`<div id="app">
-      <aside id="side"></aside>
+      <aside id="side"></aside><div id="sideGrip" title="Sleep om de zijbalk breder of smaller te maken; dubbelklik zet hem terug"></div>
       <main id="main"><div id="top"></div><div id="view"><div id="col"></div></div><div id="dock"></div></main>
     </div>`));
   }
   renderSide(); renderTop(); renderView(); syncUnread();
 }
+
+// The sidebar width can be dragged with the grip on its right edge and is remembered per browser.
+const SIDE_W = { min: 200, def: 264, max: 560 };
+function setSideWidth(w, save) {
+  const v = Math.round(Math.max(SIDE_W.min, Math.min(SIDE_W.max, w)));
+  document.documentElement.style.setProperty('--sidew', `${v}px`);
+  if (save) { try { if (v === SIDE_W.def) localStorage.removeItem('tb-sidew'); else localStorage.setItem('tb-sidew', String(v)); } catch (x) { /* private mode */ } }
+}
+try { const w = +localStorage.getItem('tb-sidew'); if (w) setSideWidth(w); } catch (x) { /* private mode */ }
+document.addEventListener('pointerdown', (ev) => {
+  const grip = ev.target.closest && ev.target.closest('#sideGrip');
+  if (!grip || ev.button !== 0) return;
+  ev.preventDefault();
+  const side = $('#side'); const startX = ev.clientX; const startW = side.getBoundingClientRect().width;
+  document.body.classList.add('resizing');
+  const move = (e) => setSideWidth(startW + e.clientX - startX);
+  const up = (e) => {
+    document.removeEventListener('pointermove', move); document.removeEventListener('pointerup', up);
+    document.body.classList.remove('resizing');
+    setSideWidth(startW + e.clientX - startX, true);
+  };
+  document.addEventListener('pointermove', move); document.addEventListener('pointerup', up);
+});
+document.addEventListener('dblclick', (ev) => { if (ev.target.id === 'sideGrip') setSideWidth(SIDE_W.def, true); });
 
 function renderAuth() {
   const qs = new URLSearchParams(location.search);
@@ -413,13 +526,13 @@ function renderSide() {
       <span class="grow">${esc(S.me.name || S.me.email)}</span></button>`;
   const sc = $('#sideScroll');
   if (!S.projects.length) sc.append(h(`<div class="emptyhint">Nog geen projecten. Maak er een met +, of open een uitnodigingslink.</div>`));
-  const sub = (pr) => `${pr.role === 'owner' ? 'eigenaar' : 'lid'}${pr.scm ? ' · DevOps' : ''}`;
+  const sub = (pr) => `${pr.role === 'owner' ? 'eigenaar' : 'lid'}${pr.scm ? ` · ${esc(pr.scm.label || 'repo')}` : ''}`;
   const cur = p && S.projects.find((x) => x.id === p.id);
   if (S.projects.length) {
     // The current project as a card; it opens a list of the other projects.
     const chev = '<svg class="chev" width="14" height="14" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 6l4 4 4-4" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>';
     const pick = h(`<div class="pswitch"><button class="project on" aria-haspopup="listbox" aria-expanded="false">
-      <span class="pname"><b>${esc(cur ? cur.name : 'Kies een project')}</b><small>${cur ? sub(cur) : `${S.projects.length} projecten`}</small></span>
+      <span class="pname"><b title="${esc(cur ? cur.name : '')}">${esc(cur ? cur.name : 'Kies een project')}</b><small>${cur ? sub(cur) : `${S.projects.length} projecten`}</small></span>
       ${badge(S.projects.reduce((n, x) => n + (cur && x.id === cur.id ? 0 : x.unread || 0), 0))}${chev}</button><div class="plist" role="listbox" hidden></div></div>`);
     const btn = pick.querySelector('button'); const list = pick.querySelector('.plist');
     for (const pr of S.projects) {
@@ -447,7 +560,7 @@ function renderSide() {
   if (p) {
     sc.append(h(`<div class="sec">Chats <button class="ib" id="newChat" title="Nieuwe chat">+</button></div>`));
     const chatItem = (c) => {
-      const it = h(`<div class="item ${c.archived ? 'archived' : ''} ${S.view === 'chat' && S.chatId === c.id ? 'on' : ''}"><span class="lead">#</span><span class="grow">${esc(c.name)}</span>
+      const it = h(`<div class="item ${c.archived ? 'archived' : ''} ${S.view === 'chat' && S.chatId === c.id ? 'on' : ''}"><span class="lead">#</span><span class="grow" title="${esc(c.name)}">${esc(c.name)}</span>
         ${busyDot(c)}${badge(c.unread)}<button class="ib more" title="Chat-opties">⋯</button></div>`);
       it.onclick = guard(() => { closeSide(); return openChat(c.id); });
       it.querySelector('.more').onclick = (ev) => { ev.stopPropagation(); chatMenu(ev.currentTarget, c); };
@@ -480,7 +593,7 @@ function renderSide() {
     }
     sc.append(h(`<div class="sec">Project</div>`));
     const files = h(`<div class="item ${S.view === 'files' ? 'on' : ''}"><span class="lead">▤</span><span class="grow">Bestanden</span></div>`);
-    files.onclick = guard(() => { closeSide(); return showFiles(); });
+    files.onclick = guard(() => { closeSide(); return showFiles(null); });
     const settings = h(`<div class="item ${S.view === 'settings' ? 'on' : ''}"><span class="lead">⚙</span><span class="grow">Instellingen</span></div>`);
     settings.onclick = () => { closeSide(); S.view = 'settings'; render(); };
     sc.append(files, settings);
@@ -658,7 +771,9 @@ function renderApproval(m) {
 function renderRelogin(m) {
   const mine = m.meta && m.meta.user_id === S.me.id;
   const next = `/?project=${S.project.id}&chat=${S.chatId}`;
-  return h(`<div class="askbox"><span class="t">${esc(m.content)}</span>${mine ? `<a class="btn sm primary" href="/auth/login?next=${encodeURIComponent(next)}">Opnieuw inloggen voor DevOps</a>` : ''}</div>`);
+  const login = (m.meta && m.meta.login) || '/auth/login';
+  const label = login === '/auth/login' ? 'Opnieuw inloggen' : `Koppel ${(m.meta && m.meta.label) || 'account'}`;
+  return h(`<div class="askbox"><span class="t">${esc(m.content)}</span>${mine ? `<a class="btn sm primary" href="${esc(login)}?next=${encodeURIComponent(next)}">${esc(label)}</a>` : ''}</div>`);
 }
 
 function renderMessage(m) {
@@ -668,7 +783,38 @@ function renderMessage(m) {
     <div class="who"><span class="av ${isBot ? 'bot' : ''}">${initials(m.author.name)}</span>${esc(m.author.name)}<time>${timeOf(m.created_at)}</time></div>
     <div class="body"></div></div>`);
   el.querySelector('.body').innerHTML = md(m.content);
+  markAutoMention(el, m);
+  if (mine && m.meta && m.meta.mention_options) el.append(mentionPicker(m));
   return el;
+}
+
+// In doubt the router names nobody, but offers the author the likely recipients: one click sends it on.
+function mentionPicker(m) {
+  const opts = m.meta.mention_options;
+  const name = (o) => {
+    const b = S.bots.find((x) => x.handle === o.handle); const p = (S.members || []).find((x) => x.handle === o.handle);
+    return b ? b.name : p ? (p.name || p.email) : o.handle;
+  };
+  const box = h(`<div class="askbox pick"><span class="t">Je noemde niemand, dus niemand reageert. Bedoelde je:</span>
+    ${opts.map((o) => `<button class="btn sm ${o === opts[0] ? 'primary' : ''}" data-h="${esc(o.handle)}" title="${Math.round(o.confidence * 100)}% volgens het model">@${esc(o.handle)} <small>${esc(name(o))}${o.bot ? ' (bot)' : ''}</small></button>`).join('')}
+    <button class="btn sm" data-h="">Niemand</button></div>`);
+  for (const b of box.querySelectorAll('button')) {
+    b.onclick = guard(async () => {
+      box.querySelectorAll('button').forEach((x) => { x.disabled = true; });
+      await api(`/api/messages/${m.id}/mention`, { method: 'POST', body: { handle: b.dataset.h || null } });
+    });
+  }
+  return box;
+}
+
+// A mention TeamBots added itself (router.py) looks different, with how sure the model was.
+function markAutoMention(el, m) {
+  const auto = m.meta && m.meta.auto_mention;
+  if (!auto) return;
+  const span = [...el.querySelectorAll('.body .mention')].find((s) => s.textContent.slice(1).toLowerCase() === auto.handle);
+  if (!span) return;
+  span.classList.add('auto');
+  span.title = `Automatisch toegevoegd (${Math.round((auto.confidence || 0) * 100)}% zeker)`;
 }
 
 function renderRunning() {
@@ -713,9 +859,10 @@ function renderComposer() {
     dock.append(note);
     return;
   }
-  const el = h(`<form class="composer"><textarea rows="1" placeholder="Bericht aan het team, of @bot ..."></textarea>
+  const el = h(`<form class="composer"><div class="catt" hidden></div><textarea rows="1" placeholder="Bericht aan het team, of @bot ..."></textarea>
     <div class="crow"><button type="button" class="cbtn" title="Bestand toevoegen">📎</button>
-    <span class="hint">Enter verstuurt, Shift+Enter nieuwe regel. Bots reageren alleen op @naam.</span>
+    <span class="hint">Enter verstuurt, Shift+Enter nieuwe regel. ${S.project && S.project.auto_mention && S.project.auto_mention.enabled
+      ? 'Zonder @ kiest TeamBots zelf een ontvanger als het zeker genoeg is.' : 'Bots reageren alleen op @naam.'}</span>
     <button class="send" title="Versturen" disabled>↑</button></div>
     <input type="file" hidden multiple></form>`);
   dock.append(el);
@@ -723,9 +870,19 @@ function renderComposer() {
   const ta = el.querySelector('textarea'); const send = el.querySelector('.send'); const file = el.querySelector('input[type=file]');
   const chatId = S.chatId;
   let menu = null; let sel = 0; let matches = [];
+  // Attached images show as thumbnails above the text; their ![..](/workspace/..) refs go after the text on send.
+  const IMG_REF = /!\[([^\]]*)\]\((\/workspace\/[^)\s]+)\)/g;
+  const catt = el.querySelector('.catt');
+  let atts = [];
+  const full = () => [ta.value.trim(), ...atts].filter(Boolean).join('\n');
   const grow = () => {
-    ta.style.height = 'auto'; ta.style.height = `${Math.min(ta.scrollHeight, 220)}px`; send.disabled = !ta.value.trim();
-    setDraft(chatId, ta.value);
+    ta.style.height = 'auto'; ta.style.height = `${Math.min(ta.scrollHeight, 220)}px`; send.disabled = !full();
+    setDraft(chatId, full());
+  };
+  const renderAtts = () => {
+    catt.hidden = !atts.length;
+    catt.innerHTML = atts.map((r, i) => `<span class="th">${r.replace(IMG_REF, (_, alt, path) => wsImage(_, esc(alt), path))}<button type="button" class="x" data-i="${i}" title="Weghalen">×</button></span>`).join('');
+    catt.querySelectorAll('.x').forEach((b) => { b.onclick = () => { atts.splice(+b.dataset.i, 1); renderAtts(); grow(); ta.focus(); }; });
   };
   const closeMenu = () => { if (menu) menu.remove(); menu = null; };
   const mentionAt = () => { const m = /(^|\s)@([a-z0-9-]*)$/i.exec(ta.value.slice(0, ta.selectionStart)); return m ? m[2].toLowerCase() : null; };
@@ -758,10 +915,10 @@ function renderComposer() {
   ta.onblur = () => setTimeout(closeMenu, 100);
   el.onsubmit = guard(async (ev) => {
     ev.preventDefault();
-    const text = ta.value.trim(); if (!text) return;
+    const text = full(); if (!text) return;
     send.disabled = true;
     const m = await api(`/api/chats/${chatId}/messages`, { method: 'POST', body: { content: text } });
-    ta.value = ''; grow();
+    ta.value = ''; atts = []; renderAtts(); grow();
     if (!S.messages.some((x) => x.id === m.id)) { S.messages.push(m); renderMessages(); }
     scrollDown();
     S.turns = await api(`/api/chats/${S.chatId}/turns`); renderRunning();
@@ -771,9 +928,10 @@ function renderComposer() {
       const fd = new FormData(); fd.append('file', f);
       const r = await api(`/api/projects/${S.project.id}/files`, { method: 'POST', body: fd });
       const path = `/workspace/${r.path}`;
-      const ref = /\.(png|jpe?g|gif|webp)$/i.test(r.name) ? `![${r.name.replace(/[[\]]/g, '')}](${encodeURI(path).replace(/[()]/g, escape)})` : path;
-      ta.value += `${ta.value && !/\s$/.test(ta.value) ? '\n' : ''}${ref}\n`;
-      toast(`${r.name} geupload`);
+      if (/\.(png|jpe?g|gif|webp)$/i.test(r.name)) { atts.push(`![${r.name.replace(/[[\]]/g, '')}](${encodeURI(path).replace(/[()]/g, escape)})`); renderAtts(); } else {
+        ta.value += `${ta.value && !/\s$/.test(ta.value) ? '\n' : ''}${path}\n`;
+        toast(`${r.name} geupload`);
+      }
     }
     grow(); ta.focus();
   });
@@ -789,7 +947,9 @@ function renderComposer() {
     const stamp = new Date().toISOString().slice(0, 19).replace(/[-:]/g, '').replace('T', '-');
     upload(imgs.map((f, i) => new File([f], `plak-${stamp}${imgs.length > 1 ? `-${i + 1}` : ''}.${(f.type.split('/')[1] || 'png').replace('jpeg', 'jpg')}`, { type: f.type })));
   };
-  ta.value = getDraft(chatId); grow();
+  const draft = getDraft(chatId);
+  atts = draft.match(IMG_REF) || [];
+  ta.value = draft.replace(IMG_REF, '').replace(/\n{3,}/g, '\n\n').trim(); renderAtts(); grow();
   ta.focus();
 }
 
@@ -839,7 +999,9 @@ async function botDialog(bot) {
     return list;
   };
   const options = (k) => modelsFor(k).map((m) => `<option ${bot && bot.model === m ? 'selected' : ''}>${esc(m)}</option>`).join('');
-  const linked = !!S.project.scm;
+  const scm = S.project.scm;
+  const linked = !!scm;
+  const repoOn = linked && (bot ? bot.scm_enabled : true);  // on by default for a new bot in a linked project
   const d = dialog(bot ? `Bot ${bot.name}` : 'Nieuwe bot', `
     <label class="field"><span>Naam</span><input name="name" required value="${esc(bot ? bot.name : '')}"><small>Aanspreken met @${esc(bot ? bot.handle : 'naam')}</small></label>
     <label class="field"><span>Soort</span><select name="kind" ${bot ? 'disabled' : ''}>
@@ -850,18 +1012,18 @@ async function botDialog(bot) {
       <small>Deployments in AI Foundry tandi-openai.</small></label>
     <label class="field"><span>Instructies</span><textarea name="instructions" rows="5">${esc(bot ? bot.instructions : '')}</textarea></label>
     <label class="check"><input type="checkbox" name="auto_approve" ${bot && bot.auto_approve ? 'checked' : ''}><span>Commando's automatisch goedkeuren
-      <small>Terminal-commando's en het schrijven van bestanden vragen dan geen goedkeuring. Dit geldt niet voor pushes en wijzigingen in DevOps: die vragen om goedkeuring van wie de bot aanspreekt.</small></span></label>
-    <label class="check"><input type="checkbox" name="scm_enabled" ${bot && bot.scm_enabled ? 'checked' : ''}><span>DevOps gebruiken
-      <small>${linked ? `De bot werkt in ${esc(S.project.scm.org)} / ${esc(S.project.scm.project)}, altijd namens wie hem aanspreekt.` : 'Het project is nog niet gekoppeld aan DevOps (Instellingen).'}</small></span></label>
+      <small>Terminal-commando's en het schrijven van bestanden vragen dan geen goedkeuring. Dit geldt niet voor pushes en andere wijzigingen in de repo's: die vragen om goedkeuring van wie de bot aanspreekt.</small></span></label>
+    <label class="check ${linked ? '' : 'off'}"><input type="checkbox" name="scm_enabled" ${repoOn ? 'checked' : ''} ${linked ? '' : 'disabled'}><span>Repo's gebruiken
+      <small>${linked ? `De bot werkt in ${esc(scm.org)} / ${esc(scm.project)} (${esc(scm.label || scm.provider)}), altijd namens wie hem aanspreekt.` : 'Dit project heeft geen repo-koppeling (Instellingen).'}</small></span></label>
     ${bot ? `<label class="check"><input type="checkbox" name="push_auto" ${bot.my_push_auto ? 'checked' : ''}><span>Mijn pushes naar feature-branches automatisch toestaan
-      <small>Alleen voor jou: pusht deze bot in jouw opdracht naar een feature-branch, dan vraagt hij niet om je goedkeuring. Pushes naar main en master en andere wijzigingen in DevOps vragen wel om goedkeuring.</small></span></label>` : ''}
+      <small>Alleen voor jou: pusht deze bot in jouw opdracht naar een feature-branch, dan vraagt hij niet om je goedkeuring. Pushes naar main en master en andere wijzigingen in de repo's vragen wel om goedkeuring.</small></span></label>` : ''}
     ${bot ? '<div class="rowbtns"><button type="button" class="btn sm danger" data-del>Bot verwijderen</button></div>' : ''}`, {
     ok: bot ? 'Opslaan' : 'Aanmaken',
     onOk: async (dl) => {
       const body = {
         name: dl.querySelector('[name=name]').value, model: dl.querySelector('[name=model]').value,
         instructions: dl.querySelector('[name=instructions]').value,
-        auto_approve: dl.querySelector('[name=auto_approve]').checked, scm_enabled: dl.querySelector('[name=scm_enabled]').checked,
+        auto_approve: dl.querySelector('[name=auto_approve]').checked, scm_enabled: linked ? dl.querySelector('[name=scm_enabled]').checked : undefined,  // unlinked: keep what it was
       };
       if (!bot) body.kind = dl.querySelector('[name=kind]').value;
       if (!body.model) throw new Error('Kies een model');
@@ -883,30 +1045,272 @@ async function botDialog(bot) {
   });
 }
 
+// ---------------------------------------------------------------- draw.io
+// The self-hosted draw.io editor (/drawio/, docker-compose.yml) in embed mode, in an iframe over the page.
+// It only talks to us with postMessage; reading and saving go through /api/projects/{id}/diagram, which
+// refuses a save when the file changed in the meantime. While the editor is open it looks every 10 s (and when the
+// window gets focus) whether a bot or someone else saved a newer version: without own changes that version is
+// loaded, with own changes draw.io merges it in. A refused save merges too, then the person saves again.
+// Saving also writes a PNG next to the .drawio file, for ![..](/workspace/....png) in the chat.
+document.addEventListener('click', (ev) => {
+  const b = ev.target.closest && ev.target.closest('[data-drawio]');
+  if (b) { ev.preventDefault(); openDiagram(b.dataset.drawio); }
+});
+
+async function openDiagram(path, { create = false } = {}) {
+  if (!S.project) return;
+  const pid = S.project.id;
+  const url = `/api/projects/${pid}/diagram?path=${encodeURIComponent(path)}`;
+  // The file as it is now: { xml, etag }, null when it does not exist, or 'same' when it still has etag.
+  const fetchDiagram = async (etag) => {
+    const r = await fetch(url, { credentials: 'same-origin', cache: 'no-store', headers: etag ? { 'If-None-Match': etag } : {} });
+    if (r.status === 304) return 'same';
+    if (r.status === 404) return null;
+    if (!r.ok) { let msg = `HTTP ${r.status}`; try { msg = (await r.json()).detail || msg; } catch (e) { /* no JSON */ } throw new Error(msg); }
+    return { xml: await r.text(), etag: r.headers.get('ETag') };
+  };
+  let xml = '', etag = null;
+  if (!create) {
+    let cur;
+    try { cur = await fetchDiagram(null); } catch (e) { toast(e.message || 'Diagram kon niet geladen worden', true); return; }
+    if (cur === null) { if (!confirm(`${path} bestaat niet. Een nieuw diagram maken?`)) return; }
+    else ({ xml, etag } = cur);
+  }
+  const name = path.split('/').pop();
+  const params = new URLSearchParams({ embed: 1, proto: 'json', spin: 1, modified: 'unsavedChanges', saveAndExit: 0,
+    noExitBtn: 0, lang: 'nl', stealth: 1, pwa: 0, configure: 0 });
+  if (document.documentElement.dataset.theme === 'dark'
+      || (!document.documentElement.dataset.theme && matchMedia('(prefers-color-scheme: dark)').matches)) params.set('dark', 1);
+  const d = h(`<dialog class="dlg drawio" aria-label="${esc(name)} bewerken"><iframe title="draw.io: ${esc(name)}" src="/drawio/?${params}"></iframe></dialog>`);
+  const frame = d.querySelector('iframe');
+  const post = (msg) => frame.contentWindow.postMessage(JSON.stringify(msg), location.origin);
+  const status = (message, modified) => post({ action: 'status', message, modified });
+  let pendingXml = null;   // being saved: waits for the PNG export
+  let dirty = false;       // changes in the editor that are not saved yet (draw.io's autosave events; nothing is saved then)
+  let busy = false;        // a save or a check for a newer version is running
+  let merging = null;      // the newer version being merged in, until draw.io answers
+  let timer = null;
+
+  // Someone else (a bot, a colleague) saved the file while it is open here. Without own changes the editor
+  // simply loads their version; with own changes draw.io merges theirs in, so nothing is lost on either side.
+  function takeIn(cur, why) {
+    if (!dirty) {
+      ({ xml, etag } = cur);
+      post({ action: 'load', xml, title: name, autosave: 1 });
+      status(`${why}Bijgewerkt naar de nieuwste versie.`, false);
+      return;
+    }
+    merging = cur;
+    post({ action: 'merge', xml: cur.xml });
+  }
+  async function check() {
+    if (busy || merging || !etag || downSince) return;
+    busy = true;
+    try {
+      const cur = await fetchDiagram(etag);
+      if (cur === null) status('Let op: het bestand is intussen verwijderd. Opslaan maakt het opnieuw aan.', dirty);
+      else if (cur !== 'same') takeIn(cur, 'Iemand anders heeft het diagram gewijzigd. ');
+    } catch (e) { /* try again on the next tick */ } finally { busy = false; }
+  }
+  const close = () => {
+    clearInterval(timer); window.removeEventListener('message', onMsg); window.removeEventListener('focus', check); d.remove();
+  };
+  async function save(png) {
+    const headers = etag ? { 'If-Match': etag } : { 'If-None-Match': '*' };
+    try {
+      const r = await api(url, { method: 'PUT', body: { xml: pendingXml, png }, headers });
+      etag = r.etag; xml = pendingXml; dirty = false;
+      status('Opgeslagen', false);
+      if (r.png) refreshImages(r.png);
+      toast(`${name} opgeslagen`);
+    } catch (e) {
+      if (e instanceof Unavailable) return;
+      if (e.status !== 409) { status('Niet opgeslagen', true); toast(e.message, true); return; }
+      // Changed, created or deleted since we last saw it: merge it in, let the person check, then save again.
+      let cur = null;
+      try { cur = await fetchDiagram(null); } catch (e2) { /* treated as gone */ }
+      dirty = true;
+      if (cur && cur !== 'same') {
+        takeIn(cur, '');
+        toast('Het diagram was intussen gewijzigd. De wijzigingen worden samengevoegd: controleer en sla opnieuw op.');
+      } else { etag = null; status('Niet opgeslagen: het bestand is intussen verwijderd. Sla opnieuw op om het aan te maken.', true); }
+    }
+  }
+  async function onMsg(ev) {
+    if (ev.source !== frame.contentWindow || ev.origin !== location.origin || typeof ev.data !== 'string') return;
+    let msg; try { msg = JSON.parse(ev.data); } catch (e) { return; }
+    if (msg.event === 'init') post({ action: 'load', xml, title: name, autosave: 1 });
+    else if (msg.event === 'autosave') dirty = true;
+    else if (msg.event === 'merge') {
+      const cur = merging; merging = null;
+      if (!cur) return;
+      etag = cur.etag;  // either way, what is saved next replaces this version
+      if (msg.error) {
+        // draw.io could not merge: the person's version stays; saving it replaces the other one
+        status('Iemand anders heeft het diagram gewijzigd en samenvoegen lukte niet. Opslaan overschrijft hun versie.', true);
+        toast('Het diagram is intussen door iemand anders gewijzigd; samenvoegen lukte niet.', true);
+      } else status('Wijzigingen van iemand anders zijn samengevoegd met de jouwe. Nog niet opgeslagen.', true);
+    } else if (msg.event === 'save') {
+      if (busy || merging) { status('Er wordt een nieuwere versie verwerkt. Sla daarna opnieuw op.', true); return; }
+      busy = true;
+      pendingXml = msg.xml;
+      post({ action: 'export', format: 'xmlpng', xml: msg.xml, spinKey: 'saving' });
+    } else if (msg.event === 'export') {
+      if (pendingXml === null) return;
+      const png = typeof msg.data === 'string' && msg.data.startsWith('data:image/png;base64,') ? msg.data.split(',')[1] : null;
+      try { await save(png); } finally { pendingXml = null; busy = false; }
+    } else if (msg.event === 'exit') {
+      if ((msg.modified || dirty) && !confirm('Er zijn niet-opgeslagen wijzigingen. Toch sluiten?')) return;
+      close();
+    }
+  }
+  window.addEventListener('message', onMsg);
+  window.addEventListener('focus', check);   // back from another tab: look right away
+  timer = setInterval(check, 10000);
+  d.addEventListener('cancel', (ev) => ev.preventDefault()); // Esc belongs to the editor; close with its own button
+  document.body.append(d);
+  d.showModal();
+}
+
+// After a save the chat's copy of the PNG is stale (cached for a minute): load it again.
+function refreshImages(path) {
+  const q = `path=${encodeURIComponent(path)}`;
+  for (const img of document.querySelectorAll('a.chatimg img')) {
+    const src = img.getAttribute('src');
+    if (src.split('&v=')[0].endsWith(q)) img.src = `${src.split('&v=')[0]}&v=${Date.now()}`;
+  }
+}
+
 // ---------------------------------------------------------------- pages
-async function showFiles() {
+// The whole /workspace: it opens in the coding worktree of the current chat (work/chat-<id>/<repo>); the
+// worktree list and the path above lead to the other worktrees and folders. Uploads keep their own section.
+const FILES = { path: null, open: null, hidden: false }; // folder shown; file opened in it; .git and friends
+const fmtSize = (n) => (n < 1024 ? `${n} B` : n < 1048576 ? `${(n / 1024).toFixed(1)} kB` : `${(n / 1048576).toFixed(1)} MB`);
+const fmtDate = (t) => { if (!t) return ''; const d = typeof t === 'number' ? new Date(t * 1000) : new Date(t); return isNaN(d) ? '' : d.toLocaleString('nl-NL', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }); };
+const wtOf = (wts, path) => wts.find((w) => path === w.path || path.startsWith(w.path + '/'));
+const wtLabel = (w) => `${w.chat_name ? '# ' + esc(w.chat_name) : 'chat ' + w.chat_id} · ${esc(w.branch || 'losse commit')}`;
+
+// path undefined: stay where you are (refresh); null: the default (the chat's worktree); else that folder.
+async function showFiles(path) {
+  if (path !== undefined) { FILES.path = path; FILES.open = null; }
   S.view = 'files'; render();
-  const files = await api(`/api/projects/${S.project.id}/files`);
+  const pid = S.project.id;
+  const [wts, uploads] = await Promise.all([
+    api(`/api/projects/${pid}/worktrees${S.chatId ? `?chat_id=${S.chatId}` : ''}`).catch(() => []),
+    api(`/api/projects/${pid}/files`),
+  ]);
+  if (FILES.path == null) { const a = wts.find((w) => w.active); FILES.path = a ? a.path : '.'; }
+  let listing;
+  try {
+    listing = await api(`/api/projects/${pid}/tree?path=${encodeURIComponent(FILES.path)}${FILES.hidden ? '&hidden=1' : ''}`);
+  } catch (e) {
+    if (FILES.path === '.' || (e.status !== 404 && e.status !== 400)) throw e;
+    FILES.path = '.'; FILES.open = null; return showFiles();
+  }
+  if (S.view !== 'files') return;
   const col = $('#col');
-  col.innerHTML = `<div class="page"><h1>Bestanden</h1><p class="muted">In /workspace/uploads op de projectcomputer. Iedereen en elke bot in het project kan ze lezen. Max 25 MB per bestand.</p>
-    <div class="rowbtns"><button class="btn primary" id="up">Uploaden</button><input type="file" id="upf" hidden multiple></div><h2>Bestanden</h2><div id="fl"></div></div>`;
+  col.innerHTML = `<div class="page files"><h1>Bestanden</h1>
+    <p class="muted">De hele /workspace van de projectcomputer, alleen lezen. Je begint in de worktree van deze chat; via het pad ga je omhoog naar de andere worktrees en mappen.</p>
+    <h2>Worktrees</h2><div id="wtl"></div>
+    <h2>Map</h2><div class="crumbs" id="crumbs"></div><div id="wtinfo"></div>
+    <label class="hidtog"><input type="checkbox" id="hid" ${FILES.hidden ? 'checked' : ''}> Verborgen mappen tonen (.git, node_modules, …)</label>
+    <div id="tl"></div>
+    <h2>Uploads</h2><p class="muted">In /workspace/uploads. Iedereen en elke bot in het project kan ze lezen. Max 25 MB per bestand.</p>
+    <div class="rowbtns"><button class="btn primary" id="up">Uploaden</button><button class="btn" id="newdia">Nieuw diagram</button><input type="file" id="upf" hidden multiple></div><div id="fl"></div></div>`;
+
+  // worktrees, the chat's own first
+  const wtl = $('#wtl');
+  if (!wts.length) wtl.append(h(`<div class="none">Nog geen worktrees. Die maakt @code per chat in work/chat-&lt;id&gt;/.</div>`));
+  for (const w of [...wts].sort((a, b) => b.active - a.active)) {
+    const on = wtOf([w], FILES.path);
+    const row = h(`<div class="li wt ${on ? 'on' : ''}"><div class="tx"><a href="#">${esc(w.repo)}</a> <span class="muted">${wtLabel(w)}</span>
+      ${w.active ? '<span class="tag ok">deze chat</span>' : ''}${w.dirty ? ' <span class="tag warn">gewijzigd</span>' : ''}
+      <small class="mono">${esc(w.path)}${w.commit ? ` · ${esc(w.commit.hash)} ${esc(w.commit.subject)} · ${fmtDate(w.commit.date)}` : ''}</small></div></div>`);
+    row.querySelector('a').onclick = (ev) => { ev.preventDefault(); guard(showFiles)(w.path); };
+    wtl.append(row);
+  }
+
+  // breadcrumb: workspace › work › chat-27 › teambots (› file)
+  const crumbs = $('#crumbs');
+  const parts = listing.path === '.' ? [] : listing.path.split('/');
+  const crumb = (label, p) => {
+    const a = h(`<a href="#">${esc(label)}</a>`);
+    a.onclick = (ev) => { ev.preventDefault(); guard(showFiles)(p); };
+    return a;
+  };
+  crumbs.append(crumb('workspace', '.'));
+  parts.forEach((part, i) => { crumbs.append(h('<span class="sep">›</span>'), crumb(part, parts.slice(0, i + 1).join('/'))); });
+  if (FILES.open) crumbs.append(h('<span class="sep">›</span>'), h(`<b>${esc(FILES.open.split('/').pop())}</b>`));
+
+  const wt = wtOf(wts, listing.path);
+  if (wt) $('#wtinfo').append(h(`<div class="wtinfo"><span class="mono">/workspace/${esc(wt.path)}</span> · branch <b>${esc(wt.branch || 'losse commit')}</b>
+    ${wt.commit ? ` · <span class="mono">${esc(wt.commit.hash)}</span> ${esc(wt.commit.subject)} <span class="muted">(${fmtDate(wt.commit.date)})</span>` : ''}</div>`));
+  $('#hid').onchange = (ev) => { FILES.hidden = ev.target.checked; guard(showFiles)(); };
+
+  const tl = $('#tl');
+  if (FILES.open) await showFileIn(tl, FILES.open);
+  else {
+    if (!listing.entries.length) tl.append(h(`<div class="none">Lege map.</div>`));
+    for (const e of listing.entries) {
+      const w = e.is_dir ? wts.find((x) => x.path === e.path) : null;
+      const chatDir = e.is_dir && /^work\/chat-(\d+)$/.exec(e.path);
+      const chat = chatDir && S.project.chats.find((c) => c.id === Number(chatDir[1]));
+      const note = w ? wtLabel(w) : chat ? `# ${esc(chat.name)}` : '';
+      const meta = e.is_dir ? fmtDate(e.mtime) : `${fmtSize(e.size)} · ${fmtDate(e.mtime)}`;
+      const row = h(`<div class="li tr"><span class="ic">${e.is_dir ? '▸' : '·'}</span><div class="tx"><a href="#">${esc(e.name)}${e.is_dir ? '/' : ''}</a>
+        ${note ? `<span class="muted"> ${note}</span>` : ''}${e.outside ? ' <span class="tag warn">buiten /workspace</span>' : ''}</div>
+        <small class="muted">${meta}</small></div>`);
+      row.querySelector('a').onclick = (ev) => {
+        ev.preventDefault();
+        if (e.is_dir) guard(showFiles)(e.path); else { FILES.open = e.path; guard(showFiles)(); }
+      };
+      tl.append(row);
+    }
+    if (listing.truncated) tl.append(h(`<div class="none">Alleen de eerste ${listing.entries.length} items.</div>`));
+  }
+
   const fl = $('#fl');
-  if (!files.length) fl.append(h(`<div class="none">Nog geen bestanden.</div>`));
-  for (const f of files) {
-    const url = `/api/projects/${S.project.id}/files/${encodeURIComponent(f.name)}`;
+  if (!uploads.length) fl.append(h(`<div class="none">Nog geen bestanden.</div>`));
+  for (const f of uploads) {
+    const url = `/api/projects/${pid}/files/${encodeURIComponent(f.name)}`;
     const row = h(`<div class="li"><div class="tx"><a href="${url}" target="_blank" rel="noopener">${esc(f.name)}</a><small>${(f.size / 1024).toFixed(1)} kB</small></div>
-      <div class="li-act"><button class="btn sm danger">Verwijderen</button></div></div>`);
-    row.querySelector('button').onclick = guard(async () => {
+      <div class="li-act">${/\.drawio$/i.test(f.name) ? '<button class="btn sm edit">Bewerken</button>' : ''}<button class="btn sm danger">Verwijderen</button></div></div>`);
+    const edit = row.querySelector('.edit');
+    if (edit) edit.onclick = () => openDiagram(`/workspace/uploads/${f.name}`);
+    row.querySelector('.danger').onclick = guard(async () => {
       if (!confirm(`${f.name} verwijderen?`)) return;
       await api(url, { method: 'DELETE' }); await showFiles();
     });
     fl.append(row);
   }
   $('#up').onclick = () => $('#upf').click();
+  $('#newdia').onclick = () => {
+    const name = (prompt('Naam van het diagram') || '').trim().replace(/\.drawio$/i, '').replace(/[^A-Za-z0-9._ -]/g, '_').replace(/^[. ]+/, '');
+    if (!name) return;
+    if (uploads.some((f) => f.name === `${name}.drawio`)) { toast(`${name}.drawio bestaat al`, true); return; }
+    openDiagram(`/workspace/uploads/${name}.drawio`, { create: true });
+  };
   $('#upf').onchange = guard(async () => {
-    for (const f of $('#upf').files) { const fd = new FormData(); fd.append('file', f); await api(`/api/projects/${S.project.id}/files`, { method: 'POST', body: fd }); }
+    for (const f of $('#upf').files) { const fd = new FormData(); fd.append('file', f); await api(`/api/projects/${pid}/files`, { method: 'POST', body: fd }); }
     await showFiles();
   });
+}
+
+// One file of the workspace: text in a <pre>, an image inline, anything else (or too large) as a download.
+async function showFileIn(el, path) {
+  const base = `/api/projects/${S.project.id}/tree/file?path=${encodeURIComponent(path)}`;
+  const box = h(`<div class="fview"><div class="rowbtns"><button class="btn sm" id="fclose">Terug naar de map</button>
+    <a class="btn sm" href="${base}&download=1">Downloaden</a></div><div class="fbody"><div class="spin"></div></div></div>`);
+  el.append(box);
+  box.querySelector('#fclose').onclick = () => { FILES.open = null; guard(showFiles)(); };
+  const body = box.querySelector('.fbody');
+  const r = await fetch(base, { credentials: 'same-origin' });
+  const ctype = r.headers.get('Content-Type') || '';
+  if (r.ok && ctype.startsWith('image/')) body.replaceChildren(h(`<img alt="${esc(path)}" src="${base}">`));
+  else if (r.ok && ctype.startsWith('text/plain')) { const pre = document.createElement('pre'); pre.textContent = await r.text(); body.replaceChildren(pre); }
+  else if (r.ok) body.replaceChildren(h(`<div class="none">Dit bestand kan hier niet getoond worden; download het om het te openen.</div>`));
+  else if (r.status === 413) body.replaceChildren(h(`<div class="none">Te groot om hier te tonen (meer dan 1 MB); download het.</div>`));
+  else { let d = `HTTP ${r.status}`; try { d = (await r.json()).detail || d; } catch (e) { /* no JSON */ } body.replaceChildren(h(`<div class="none">${esc(d)}</div>`)); }
 }
 
 function renderSettings() {
@@ -919,8 +1323,9 @@ function renderSettings() {
       <label class="field"><span>AGENTS.md</span><textarea name="agents_md" rows="10" class="mono">${esc(p.agents_md)}</textarea>
         <small>Gedeelde instructies voor alle bots in dit project. Elk lid kan dit aanpassen.</small></label>
       <button class="btn primary">Opslaan</button></form>
+    <h2>Automatische @mention <span class="beta">beta</span></h2><div id="automention"></div>
     <h2>Coding-runs</h2><div id="coding"></div>
-    <h2>Azure DevOps</h2><div id="scm"></div>
+    <h2>Repo-koppeling</h2><div id="scm"></div>
     <h2>Leden</h2><div id="members"></div>
     ${owner ? '<h2>Uitnodigingslinks</h2><div id="invites"></div><div class="rowbtns"><button class="btn" id="newInvite">Nieuwe link</button></div>' : ''}
   </div>`;
@@ -930,10 +1335,27 @@ function renderSettings() {
     await api(`/api/projects/${p.id}`, { method: 'PATCH', body: { name: f.name.value, description: f.description.value, agents_md: f.agents_md.value } });
     await loadProjects(); await refreshProject(); toast('Opgeslagen');
   });
+  renderAutoMention(owner);
   renderCoding(owner);
   renderScm(owner);
   guard(renderMembers)(owner);
   if (owner) { guard(renderInvites)(); $('#newInvite').onclick = guard(async () => { await api(`/api/projects/${p.id}/invites`, { method: 'POST' }); await renderInvites(); }); }
+}
+
+// A message without @ gets one when the router model is sure enough; owner only, as each message costs a model call.
+function renderAutoMention(owner) {
+  const p = S.project; const box = $('#automention'); const a = p.auto_mention;
+  if (!box || !a) return;
+  const why = 'Beta, standaard uit. Een bericht zonder @ gaat dan naar de persoon of bot voor wie het volgens het gesprek bedoeld is, als het model zeker genoeg is. Zo\'n mention is gestippeld.';
+  if (!a.available) { box.innerHTML = `<div class="li"><div class="tx">Niet beschikbaar<small>Op deze server is geen routermodel ingesteld (TB_ROUTER_MODEL).</small></div></div>`; return; }
+  box.innerHTML = `<label class="check ${owner ? '' : 'off'}"><input type="checkbox" name="auto_mention" ${a.enabled ? 'checked' : ''} ${owner ? '' : 'disabled'}><span>Ontvanger automatisch kiezen
+    <small>${why}${owner ? '' : ' Alleen een eigenaar kan dit aanpassen.'}</small></span></label>`;
+  if (!owner) return;
+  const cb = box.querySelector('input');
+  cb.onchange = guard(async () => {
+    await api(`/api/projects/${p.id}`, { method: 'PATCH', body: { auto_mention: cb.checked } });
+    await refreshProject(); toast(cb.checked ? 'Automatische mention staat aan' : 'Automatische mention staat uit');
+  });
 }
 
 // How many coding bots may run at the same time; owner only. Empty follows the advice for the computer's size.
@@ -944,7 +1366,7 @@ function renderCoding(owner) {
   const warn = (n) => n > c.advised
     ? `<small class="warnnote">Meer dan het advies: kans op vastlopen door geheugentekort. Vraag een admin om meer geheugen.</small>` : '';
   if (!owner) {
-    box.innerHTML = `<div class="li"><div class="tx">${c.limit} tegelijk${c.max_parallel ? '' : ' (advies)'}<small>${advice}. Alleen de eigenaar kan dit aanpassen.</small></div></div>${warn(c.limit)}`;
+    box.innerHTML = `<div class="li"><div class="tx">${c.limit} tegelijk${c.max_parallel ? '' : ' (advies)'}<small>${advice}. Alleen een eigenaar kan dit aanpassen.</small></div></div>${warn(c.limit)}`;
     return;
   }
   box.innerHTML = `<form id="cform"><label class="field"><span>Coding-runs tegelijk</span>
@@ -964,45 +1386,171 @@ function renderCoding(owner) {
 function renderScm(owner) {
   const p = S.project; const box = $('#scm');
   if (p.scm) {
-    box.innerHTML = `<div class="li"><div class="tx">${esc(p.scm.org)} / ${esc(p.scm.project)}<small>Bots met "DevOps gebruiken" werken hier namens wie ze aanspreekt.</small></div>
+    const what = p.scm.provider === 'github' ? `github.com/${esc(p.scm.org)}: ${esc(p.scm.project.split(',').join(', '))}` : `${esc(p.scm.org)} / ${esc(p.scm.project)}`;
+    box.innerHTML = `<div class="li"><div class="tx">${what}<small>${esc(p.scm.label || p.scm.provider)}. Bots met "Repo's gebruiken" werken hier namens wie ze aanspreekt.</small></div>
       ${owner ? '<div class="li-act"><button class="btn sm danger" id="unlink">Ontkoppelen</button></div>' : ''}</div>`;
     if (owner) $('#unlink').onclick = guard(async () => { await api(`/api/projects/${p.id}/scm`, { method: 'DELETE' }); await loadProjects(); await refreshProject(); });
+    if (p.scm.provider === 'github') renderGithubAccount(box);
+    checkScm(box);
     return;
   }
-  if (!owner) { box.innerHTML = '<div class="none">Niet gekoppeld. Alleen de eigenaar kan dit project koppelen.</div>'; return; }
-  box.innerHTML = `<form id="scmform"><label class="field"><span>Organisatie</span><input name="org" value="ictnv" required></label>
-    <label class="field"><span>Project</span><select name="project"><option value="">Laden ...</option></select></label>
-    <button class="btn primary">Koppelen</button></form>`;
-  const f = $('#scmform');
-  const load = async () => {
-    try {
-      const list = await api(`/api/scm/projects?org=${encodeURIComponent(f.org.value)}`, { allow401: true });
-      f.project.innerHTML = list.map((n) => `<option>${esc(n)}</option>`).join('') || '<option value="">Geen projecten gevonden</option>';
-    } catch (e) {
-      if (e.status === 401) f.project.innerHTML = '<option value="">Log opnieuw in voor DevOps</option>';
-      else f.project.innerHTML = `<option value="">${esc(e.message)}</option>`;
-    }
-  };
-  f.org.onchange = load; load();
-  f.onsubmit = guard(async (ev) => {
-    ev.preventDefault();
-    await api(`/api/projects/${p.id}/scm`, { method: 'PUT', body: { provider: 'azure-devops', org: f.org.value, project: f.project.value } });
-    await loadProjects(); await refreshProject(); toast('Gekoppeld');
+  if (!owner) { box.innerHTML = '<div class="none">Niet gekoppeld. Alleen een eigenaar kan dit project koppelen.</div>'; return; }
+  box.innerHTML = '<div class="none">Laden ...</div>';
+  guard(async () => {
+    const providers = await api('/api/scm/providers');
+    const gh = providers.find((x) => x.name === 'github');
+    box.innerHTML = `<form id="scmform">
+      ${providers.length > 1 ? `<label class="field"><span>Waar staan de repo's?</span><select name="provider">${providers.map((x) => `<option value="${esc(x.name)}">${esc(x.label)}</option>`).join('')}</select></label>` : '<input type="hidden" name="provider" value="azure-devops">'}
+      <div id="scmfields"></div><button class="btn primary">Koppelen</button></form>`;
+    const f = $('#scmform'); const fields = $('#scmfields');
+    const devops = () => {
+      fields.innerHTML = `<label class="field"><span>Organisatie</span><input name="org" value="ictnv" required></label>
+        <label class="field"><span>Project</span><select name="project"><option value="">Laden ...</option></select></label>`;
+      const load = async () => {
+        try {
+          const list = await api(`/api/scm/projects?org=${encodeURIComponent(f.org.value)}`, { allow401: true });
+          f.project.innerHTML = list.map((n) => `<option>${esc(n)}</option>`).join('') || '<option value="">Geen projecten gevonden</option>';
+        } catch (e) {
+          if (e.status === 401) f.project.innerHTML = '<option value="">Log opnieuw in voor DevOps</option>';
+          else f.project.innerHTML = `<option value="">${esc(e.message)}</option>`;
+        }
+      };
+      f.org.onchange = load; load();
+    };
+    const github = () => {
+      const next = `/?project=${p.id}&view=settings`;
+      if (!gh.linked) {
+        fields.innerHTML = `<div class="none">Koppel eerst je GitHub-account. De bots werken op GitHub namens wie ze aanspreekt.</div>
+          <div class="rowbtns"><a class="btn" href="${esc(gh.login)}?next=${encodeURIComponent(next)}">Koppel GitHub</a></div>`;
+        return;
+      }
+      fields.innerHTML = `<div class="none">${gh.account ? `Je bent gekoppeld als <b>@${esc(gh.account)}</b>. ` : ''}Eerst installeert een owner van het GitHub-account of de organisatie de TeamBots GitHub App, voor alle repo's of een selectie. Daarna kies je hier welke van die repo's de bots mogen gebruiken.</div>
+        <label class="field"><span>GitHub-account of organisatie</span><select name="org" required><option value="">Laden ...</option></select></label>
+        <div id="ghaccounts"></div>
+        <div class="field"><span>Repo's</span><div id="ghrepos"><small>Kies eerst het account.</small></div>
+        <small>Alleen repo's waar de TeamBots GitHub App is geïnstalleerd en waar jouw GitHub-account bij kan.${gh.install_url ? ` <a href="${esc(gh.install_url)}" target="_blank" rel="noopener">App installeren of repo's toevoegen</a>, daarna <a href="#" data-refresh>lijst verversen</a>.` : ''}</small></div>`;
+      const list = $('#ghrepos');
+      f.org.onchange = guard(async () => {
+        if (!f.org.value) return;
+        list.innerHTML = '<small>Laden ...</small>';
+        try {
+          const repos = await api(`/api/scm/projects?provider=github&org=${encodeURIComponent(f.org.value.trim())}`, { allow401: true });
+          list.innerHTML = repos.map((n) => `<label class="check"><input type="checkbox" name="repo" value="${esc(n)}"><span>${esc(n)}</span></label>`).join('')
+            || '<small>Geen repo\'s gevonden. Is de GitHub App op dit account geïnstalleerd?</small>';
+        } catch (e) {
+          const org = f.org.value.trim();
+          if (e.status === 401) list.innerHTML = `<small>Je GitHub-koppeling is verlopen. <a href="${esc(gh.login)}?next=${encodeURIComponent(next)}">Koppel GitHub opnieuw</a></small>`;
+          else if (e.status === 409) {
+            list.innerHTML = `<small class="warnnote">De TeamBots GitHub App is niet geïnstalleerd op ${esc(org)}${gh.account ? `, of @${esc(gh.account)} ziet die installatie niet` : ''}. Bij een organisatie doet een owner dat; een gewoon lid kan het alleen aanvragen.</small>
+              ${gh.install_url ? `<div class="rowbtns"><a class="btn sm primary" href="${esc(gh.install_url)}" target="_blank" rel="noopener">Installeer de App op ${esc(org)}</a><button type="button" class="btn sm" data-again>Opnieuw zoeken</button></div>` : ''}`;
+            const again = list.querySelector('[data-again]');
+            if (again) again.onclick = () => f.org.onchange();
+          } else list.innerHTML = `<small>${esc(e.message)}</small>`;
+        }
+      });
+      // The accounts where the app is installed (and this person sees it); one is picked right away.
+      const note = $('#ghaccounts');
+      const loadAccounts = guard(async () => {
+        note.innerHTML = '';
+        let accounts;
+        try { accounts = await api('/api/scm/github/accounts', { allow401: true }); } catch (e) {
+          f.org.innerHTML = '<option value="">Niet gelukt</option>';
+          note.innerHTML = e.status === 401 ? `<small>Je GitHub-koppeling is verlopen. <a href="${esc(gh.login)}?next=${encodeURIComponent(next)}">Koppel GitHub opnieuw</a></small>` : `<small>${esc(e.message)}</small>`;
+          return;
+        }
+        const was = f.org.value;
+        f.org.innerHTML = accounts.length ? accounts.map((a) => `<option>${esc(a)}</option>`).join('') : '<option value="">Nog nergens geïnstalleerd</option>';
+        const mine = accounts.find((a) => a.toLowerCase() === (gh.account || '').toLowerCase());
+        if (accounts.includes(was)) f.org.value = was; else if (mine) f.org.value = mine;  // your own account first
+        if (!accounts.length) {
+          list.innerHTML = '<small>Kies eerst het account.</small>';
+          note.innerHTML = `<small class="warnnote">De TeamBots GitHub App is nog op geen enkel account of organisatie geïnstalleerd die jij kunt zien. Installeer hem eerst, bij een organisatie doet een owner dat.</small>
+            <div class="rowbtns">${gh.install_url ? `<a class="btn sm primary" href="${esc(gh.install_url)}" target="_blank" rel="noopener">App installeren</a>` : ''}<button type="button" class="btn sm" data-reload>Opnieuw zoeken</button></div>`;
+          note.querySelector('[data-reload]').onclick = loadAccounts;
+          return;
+        }
+        f.org.onchange();
+      });
+      loadAccounts();
+      const refresh = fields.querySelector('[data-refresh]');
+      if (refresh) refresh.onclick = (ev) => { ev.preventDefault(); loadAccounts(); };
+    };
+    const show = () => (f.provider.value === 'github' ? github() : devops());
+    if (f.provider.tagName === 'SELECT') f.provider.onchange = show;
+    show();
+    f.onsubmit = guard(async (ev) => {
+      ev.preventDefault();
+      const provider = f.provider.value;
+      let project = f.project ? f.project.value : '';
+      if (provider === 'github') {
+        project = [...f.querySelectorAll('[name=repo]:checked')].map((x) => x.value).join(',');
+        if (!project) throw new Error("Kies minstens één repo");
+      }
+      await api(`/api/projects/${p.id}/scm`, { method: 'PUT', body: { provider, org: f.org.value.trim(), project } });
+      await loadProjects(); await refreshProject(); toast('Gekoppeld');
+    });
+  })();
+}
+
+// Each person links their own GitHub account; the bots act on GitHub as whoever addresses them.
+function renderGithubAccount(box) {
+  guard(async () => {
+    const gh = (await api('/api/scm/providers')).find((x) => x.name === 'github');
+    if (!gh) return;
+    const next = `/?project=${S.project.id}&view=settings`;
+    const linkUrl = `${esc(gh.login)}?next=${encodeURIComponent(next)}`;
+    const as = gh.account ? `Gekoppeld als <b>@${esc(gh.account)}</b>` : 'Gekoppeld';
+    const row = h(`<div class="li"><div class="tx">Jouw GitHub-account<small>${gh.linked ? `${as}: bots werken op GitHub namens dit account als jij ze aanspreekt, met de rechten die het daar heeft. Verkeerd account? Log op github.com eerst in met het goede en koppel opnieuw.` : 'Niet gekoppeld: bots kunnen op GitHub niets voor jou doen.'}</small></div>
+      <div class="li-act">${gh.linked ? `<a class="btn sm" href="${linkUrl}">Opnieuw koppelen</a><button class="btn sm" data-off>Ontkoppel</button>` : `<a class="btn sm primary" href="${linkUrl}">Koppel GitHub</a>`}</div></div>`);
+    const off = row.querySelector('[data-off]');
+    if (off) off.onclick = guard(async () => { await api('/api/scm/github/link', { method: 'DELETE' }); renderScm(S.project.role === 'owner'); });
+    box.append(row);
+  })();
+}
+
+// The app may have been removed from the GitHub account or a repo from its selection; then every bot call fails.
+// Checked with this person's own token, so it also shows when they themselves cannot reach a linked repo.
+function checkScm(box) {
+  const pid = S.project.id;
+  api(`/api/projects/${pid}/scm/check`).then((r) => {
+    if (r.ok !== false || !S.project || S.project.id !== pid || !box.isConnected) return;
+    box.prepend(h(`<div class="li"><div class="tx"><span class="tag warn">De koppeling werkt niet (meer) voor jou</span><small class="warnnote">${esc(r.message || '')}</small></div></div>`));
+  }).catch(() => {});
+}
+
+// Owners: every owner manages the members, other owners included. Only an existing member can become owner and
+// one owner always stays, so the buttons of the last owner are off (the server checks the same).
+function ownerButtons(m, owners, url, after) {
+  const last = m.role === 'owner' && owners === 1;
+  const btn = h(`<button class="btn sm" ${last ? 'disabled title="Een project heeft altijd minstens één eigenaar"' : ''}>${m.role === 'owner' ? 'Maak lid' : 'Maak eigenaar'}</button>`);
+  btn.onclick = guard(async () => {
+    const make = m.role !== 'owner';
+    if (!confirm(make ? `${m.email} eigenaar maken? Alle eigenaars mogen het project beheren.` : `${m.email} terugzetten naar lid?`)) return;
+    await api(url, { method: 'PUT', body: { owner: make } });
+    await after();
   });
+  return btn;
 }
 
 async function renderMembers(owner) {
   const p = S.project; const list = await api(`/api/projects/${p.id}/members`);
   const box = $('#members'); if (!box) return;
   box.replaceChildren();
+  const owners = list.filter((m) => m.role === 'owner').length;
   for (const m of list) {
-    const row = h(`<div class="li"><span class="av">${initials(m.name || m.email)}</span><div class="tx">${esc(m.name || m.email)}<small>${esc(m.email)} · ${m.role === 'owner' ? 'eigenaar' : 'lid'}</small></div><div class="li-act"></div></div>`);
-    if (owner && m.role !== 'owner') {
+    const row = h(`<div class="li"><span class="av">${initials(m.name || m.email)}</span><div class="tx">${esc(m.name || m.email)}${m.role === 'owner' ? ' <span class="tag">eigenaar</span>' : ''}<small>${esc(m.email)} · ${m.role === 'owner' ? 'eigenaar' : 'lid'}</small></div><div class="li-act"></div></div>`);
+    if (owner) {
       const act = row.querySelector('.li-act');
-      const tr = h(`<button class="btn sm">Maak eigenaar</button>`);
-      tr.onclick = guard(async () => { if (!confirm(`${m.email} eigenaar maken? Jij wordt dan lid.`)) return; await api(`/api/projects/${p.id}/transfer`, { method: 'POST', body: { user_id: m.user_id } }); await loadProjects(); await refreshProject(); });
-      const rm = h(`<button class="btn sm danger">Verwijderen</button>`);
-      rm.onclick = guard(async () => { if (!confirm(`${m.email} uit het project verwijderen?`)) return; await api(`/api/projects/${p.id}/members/${m.user_id}`, { method: 'DELETE' }); await renderMembers(owner); });
+      const self = m.user_id === S.me.id;
+      const tr = ownerButtons(m, owners, `/api/projects/${p.id}/members/${m.user_id}/owner`, async () => { await loadProjects(); await refreshProject(); });
+      const last = m.role === 'owner' && owners === 1;
+      const rm = h(`<button class="btn sm danger" ${last ? 'disabled title="Een project heeft altijd minstens één eigenaar"' : ''}>${self ? 'Verlaten' : 'Verwijderen'}</button>`);
+      rm.onclick = guard(async () => {
+        if (!confirm(self ? `Het project ${p.name} verlaten?` : `${m.email} uit het project verwijderen?`)) return;
+        await api(`/api/projects/${p.id}/members/${m.user_id}`, { method: 'DELETE' });
+        if (self) { S.project = null; S.chatId = null; await loadProjects(); render(); return; }
+        await renderMembers(owner);
+      });
       act.append(tr, rm);
     }
     box.append(row);
@@ -1030,20 +1578,37 @@ async function showAdmin() {
   const box = $('#adm');
   if (!rows.length) box.append(h(`<div class="none">Geen projecten.</div>`));
   for (const r of rows) {
-    const row = h(`<div class="li"><div class="tx">${esc(r.name)} ${r.archived ? '<span class="tag warn">gearchiveerd</span>' : ''}<small>${esc(r.owner_email)} · ${r.member_count} ${r.member_count === 1 ? 'lid' : 'leden'}</small></div>
+    const row = h(`<div class="li"><div class="tx">${esc(r.name)} ${r.archived ? '<span class="tag warn">gearchiveerd</span>' : ''}<small>${r.owners.length ? `eigenaar${r.owners.length === 1 ? '' : 's'}: ${r.owners.map(esc).join(', ')}` : 'geen eigenaar'} · ${r.member_count} ${r.member_count === 1 ? 'lid' : 'leden'}</small></div>
       <div class="li-act"><select class="mem" title="Geheugen van de projectcomputer">${[2, 4, 8].map((g) => `<option value="${g}" ${r.memory_gb === g ? 'selected' : ''}>${g} GB</option>`).join('')}</select>
-      <button class="btn sm ${r.archived ? '' : 'danger'}">${r.archived ? 'Terugzetten' : 'Archiveren'}</button></div></div>`);
+      <button class="btn sm" data-m>Leden</button>
+      <button class="btn sm ${r.archived ? '' : 'danger'}" data-a>${r.archived ? 'Terugzetten' : 'Archiveren'}</button></div></div>`);
+    row.querySelector('[data-m]').onclick = guard(() => adminMembers(r));
     row.querySelector('select.mem').onchange = guard(async (ev) => {
       await api(`/api/admin/projects/${r.id}`, { method: 'PATCH', body: { memory_gb: Number(ev.target.value) } });
       toast(`${r.name}: ${ev.target.value} GB geheugen`);
     });
-    row.querySelector('button').onclick = guard(async () => {
+    row.querySelector('[data-a]').onclick = guard(async () => {
       if (!r.archived && !confirm(`${r.name} archiveren? Niemand kan er dan nog bij.`)) return;
       await api(`/api/admin/projects/${r.id}/${r.archived ? 'restore' : 'archive'}`, { method: 'POST' });
       await loadProjects();
       if (S.project && S.project.id === r.id && !r.archived) { S.project = null; S.chatId = null; }
       await showAdmin();
     });
+    box.append(row);
+  }
+}
+
+// Members and owners of any project, also for an admin who is not a member; the same rules as in the project.
+async function adminMembers(r) {
+  const list = await api(`/api/admin/projects/${r.id}/members`);
+  const owners = list.filter((m) => m.role === 'owner').length;
+  const d = dialog(`Leden van ${r.name}`, `<div data-list>${list.length ? '' : '<div class="none">Geen leden.</div>'}</div>`);
+  const box = d.querySelector('[data-list]');
+  for (const m of list) {
+    const row = h(`<div class="li"><span class="av">${initials(m.name || m.email)}</span><div class="tx">${esc(m.name || m.email)}<small>${esc(m.email)} · ${m.role === 'owner' ? 'eigenaar' : 'lid'}</small></div><div class="li-act"></div></div>`);
+    row.querySelector('.li-act').append(ownerButtons(m, owners, `/api/admin/projects/${r.id}/members/${m.user_id}/owner`, async () => {
+      d.close(); await loadProjects(); await showAdmin(); await adminMembers(r);
+    }));
     box.append(row);
   }
 }
@@ -1059,11 +1624,16 @@ async function start() {
   if (invite) {
     try { target = (await api(`/api/invites/${encodeURIComponent(invite)}/accept`, { method: 'POST' })).project_id; toast('Je bent lid van het project'); } catch (e) { toast(e.message, true); }
   }
-  if (invite || target) history.replaceState(null, '', '/');
+  if (invite || target || qs.get('github_error')) history.replaceState(null, '', '/');
   await loadProjects();
   if (!target) { try { target = Number(localStorage.getItem('tb_project')) || null; } catch (e) {} }
-  if (target && S.projects.some((p) => p.id === target)) await openProject(target, chat);
-  else render();
+  if (target && S.projects.some((p) => p.id === target)) {
+    await openProject(target, chat);
+    if (qs.get('view') === 'settings') { S.view = 'settings'; render(); }  // back from linking GitHub
+  } else render();
+  const ghError = qs.get('github_error');
+  if (ghError) toast(`GitHub koppelen mislukt (${ghError})`, true);
+  else if (qs.get('view') === 'settings') toast('GitHub gekoppeld');
 }
 
 start();

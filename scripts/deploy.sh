@@ -158,14 +158,20 @@ TAG="$(git rev-parse --short HEAD)"
   echo "  Let op: niet-gecommitte wijzigingen worden niet uitgerold"
 SRC="$(mktemp -d)"
 git archive HEAD | tar -x -C "$SRC"
-az acr build -r "$ACR" -t "teambots-app:$TAG" --no-logs -o none "$SRC"
+# The base image from our own ACR when it is there: an ACR build pulls Docker Hub anonymously from shared IPs and
+# hits its rate limit (toomanyrequests). Put it there once with docker pull/tag/push to <acr>/base/python:3.12-slim.
+BASE_ARG=()
+if az acr repository show -n "$ACR" --image base/python:3.12-slim -o none 2>/dev/null; then
+  BASE_ARG=(--build-arg "BASE=$ACR.azurecr.io/base/python:3.12-slim")
+fi
+az acr build -r "$ACR" -t "teambots-app:$TAG" ${BASE_ARG[@]+"${BASE_ARG[@]}"} --no-logs -o none "$SRC"
 # The sandbox image is tagged with the last commit that changed sandbox/ and only built when ACR does not have
 # it yet: app-only releases skip that build, and project containers keep their image (no needless recreate).
 SANDBOX_TAG="$(git log -1 --format=%h -- sandbox)"
 if az acr repository show -n "$ACR" --image "teambots-sandbox:$SANDBOX_TAG" -o none 2>/dev/null; then
   echo "  sandbox ongewijzigd, tag $SANDBOX_TAG hergebruikt"
 else
-  az acr build -r "$ACR" -t "teambots-sandbox:$SANDBOX_TAG" --no-logs -o none "$SRC/sandbox"
+  az acr build -r "$ACR" -t "teambots-sandbox:$SANDBOX_TAG" ${BASE_ARG[@]+"${BASE_ARG[@]}"} --no-logs -o none "$SRC/sandbox"
 fi
 rm -rf "$SRC"
 echo "  tag $TAG, sandbox $SANDBOX_TAG"
@@ -183,7 +189,9 @@ TB_CLIENT_ID=$APP_ID
 TB_KEYVAULT_URL=$KV_URL
 TB_FOUNDRY_ENDPOINT=https://tandi-openai.cognitiveservices.azure.com/
 TB_FOUNDRY_RESOURCE_ID=$FOUNDRY_ID
+TB_ROUTER_MODEL=${TB_ROUTER_MODEL-router-decision}
 TB_TIMEZONE=Europe/Amsterdam
+TB_APPROVALS=${TB_APPROVALS-1}
 TB_VERSION=$TAG
 APPLICATIONINSIGHTS_CONNECTION_STRING=$APPINSIGHTS
 EOF
@@ -204,6 +212,9 @@ docker compose pull -q
 docker pull -q $ACR_SERVER/teambots-sandbox:$SANDBOX_TAG
 sh /opt/teambots/sandbox-net.sh
 systemctl enable teambots-net.service >/dev/null 2>&1 || true
+# Caddy keeps running across deploys: load a changed Caddyfile now, before the app restarts, so the browser
+# already gets the "TeamBots wordt bijgewerkt" answers during this deploy (fails harmlessly on a first deploy).
+docker compose exec -T caddy caddy reload --config /etc/caddy/Caddyfile --adapter caddyfile 2>/dev/null || true
 docker compose up -d --remove-orphans
 sleep 20
 docker compose ps --format '{{.Service}} {{.State}} {{.Health}}'

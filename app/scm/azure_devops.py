@@ -10,7 +10,7 @@ from urllib.parse import quote
 import httpx
 
 from .. import auth
-from .base import RESPONSE_LIMIT
+from .base import RESPONSE_LIMIT, ScmProvider, check_path
 
 API_VERSION = "7.1"
 _ORG = re.compile(r"^[A-Za-z0-9][A-Za-z0-9-]{0,49}$")
@@ -27,22 +27,20 @@ def check_org(org: str) -> str:
     return org
 
 
-def check_path(path: str) -> str:
-    """A path relative to the organisation; no scheme, host, leading slash or `..`."""
-    if not path or "://" in path or path.startswith("/") or "\\" in path:
-        raise ValueError(f"pad moet relatief zijn aan de organisatie: {path}")
-    if any(seg == ".." for seg in path.split("?", 1)[0].split("/")):
-        raise ValueError(f"pad mag geen .. bevatten: {path}")
-    return path
-
-
-class AzureDevOpsProvider:
+class AzureDevOpsProvider(ScmProvider):
     name = "azure-devops"
+    label = "Azure DevOps"
 
     async def _token(self, user_id: int) -> str:
         return await asyncio.to_thread(auth.get_devops_token, user_id)
 
     async def api(self, user_id: int, org: str, method: str, path: str, body) -> tuple[int, str]:
+        status, text = await self._request(user_id, org, method, path, body)
+        if len(text) > RESPONSE_LIMIT:  # for the bot's context; TeamBots itself reads the full answer
+            text = text[:RESPONSE_LIMIT] + f"\n... (antwoord ingekort, {len(text)} tekens)"
+        return status, text
+
+    async def _request(self, user_id: int, org: str, method: str, path: str, body) -> tuple[int, str]:
         org, path, method = check_org(org), check_path(path), method.upper()
         if method not in ("GET", "POST", "PUT", "PATCH", "DELETE"):
             raise ValueError(f"ongeldige methode: {method}")
@@ -56,15 +54,12 @@ class AzureDevOpsProvider:
             kwargs["content"] = json.dumps(body)
         async with httpx.AsyncClient(transport=_transport, timeout=60, follow_redirects=False) as client:
             r = await client.request(method, url, params=params, headers=headers, **kwargs)
-        text = r.text
-        if len(text) > RESPONSE_LIMIT:
-            text = text[:RESPONSE_LIMIT] + f"\n... (antwoord ingekort, {len(r.text)} tekens)"
-        return r.status_code, text
+        return r.status_code, r.text
 
     async def list_projects(self, user_id: int, org: str) -> list[str]:
-        status, text = await self.api(user_id, org, "GET", "_apis/projects?$top=500", None)
+        status, text = await self._request(user_id, org, "GET", "_apis/projects?$top=500", None)
         if status != 200:
-            raise RuntimeError(f"DevOps gaf HTTP {status}")
+            raise RuntimeError(f"{self.label} gaf HTTP {status}")
         return [p["name"] for p in json.loads(text).get("value", [])]
 
     async def git_auth_header(self, user_id: int) -> str:
@@ -72,3 +67,11 @@ class AzureDevOpsProvider:
 
     def clone_url(self, org: str, project: str, repo: str) -> str:
         return f"{_base()}{check_org(org)}/{quote(project)}/_git/{quote(repo)}"
+
+    def web_url(self, org: str, project: str) -> str:
+        return f"https://dev.azure.com/{org}/{quote(project)}"
+
+    def api_help(self) -> str:
+        return ("path is relative to the organisation, e.g. '<project>/_apis/git/repositories' or "
+                f"'<project>/_apis/wit/wiql'. api-version {API_VERSION} is added. For work item create/update send "
+                "body as a JSON Patch list.")

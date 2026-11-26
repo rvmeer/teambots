@@ -45,7 +45,7 @@ class RunReq(_Req):
 
 def _url_prefixes() -> list[str]:
     """Git hosts a token may be sent to; https only."""
-    raw = os.environ.get("TB_SCM_URL_PREFIXES", "https://dev.azure.com/")
+    raw = os.environ.get("TB_SCM_URL_PREFIXES", "https://dev.azure.com/,https://github.com/")
     return [p.strip() for p in raw.split(",") if p.strip().startswith("https://")]
 
 

@@ -7,7 +7,7 @@ from pydantic import BaseModel
 from sqlalchemy import func
 from sqlmodel import Session, select
 
-from .. import access, agent, db, events, tools
+from .. import access, agent, db, events, router as mention_router, tools
 from ..auth import current_user
 
 log = logging.getLogger(__name__)
@@ -23,13 +23,17 @@ class MessageIn(BaseModel):
     content: str
 
 
+class MentionPick(BaseModel):
+    handle: str | None = None  # None: none of these, forget the options
+
+
 class DecisionIn(BaseModel):
     decision: str
 
 
-def can_delete(c: db.Chat, p: db.Project, user: db.User) -> bool:
-    """Only whoever added the chat, or the project owner, may delete it."""
-    return user.id in (c.created_by, p.owner_id)
+def can_delete(session: Session, c: db.Chat, user: db.User) -> bool:
+    """Only whoever added the chat, or an owner of the project, may delete it."""
+    return c.created_by == user.id or access.is_owner(session, user, c.project_id)
 
 
 def unread_mentions(session: Session, user: db.User, chat_ids: list[int]) -> dict[int, int]:
@@ -53,9 +57,11 @@ def live_turns(session: Session, chat_ids: list[int]) -> dict[int, list[int]]:
     return out
 
 
-def chat_out(c: db.Chat, p: db.Project, user: db.User, unread: int = 0, live: list[int] | None = None) -> dict:
+def chat_out(session: Session, c: db.Chat, user: db.User, unread: int = 0, live: list[int] | None = None,
+             owner: bool | None = None) -> dict:
+    deletable = (c.created_by == user.id or owner) if owner is not None else can_delete(session, c, user)
     return {"id": c.id, "name": c.name, "created_by": c.created_by, "archived": c.archived_at is not None,
-            "can_delete": can_delete(c, p, user), "unread": unread, "live_turns": live or []}
+            "can_delete": deletable, "unread": unread, "live_turns": live or []}
 
 
 def chats_out(session: Session, p: db.Project, user: db.User) -> list[dict]:
@@ -63,7 +69,8 @@ def chats_out(session: Session, p: db.Project, user: db.User) -> list[dict]:
                                      db.Chat.deleted_at == None).order_by(db.Chat.id)).all()  # noqa: E711
     ids = [c.id for c in rows]
     unread, live = unread_mentions(session, user, ids), live_turns(session, ids)
-    return [chat_out(c, p, user, unread.get(c.id, 0), live.get(c.id)) for c in rows]
+    owner = access.is_owner(session, user, p.id)
+    return [chat_out(session, c, user, unread.get(c.id, 0), live.get(c.id), owner) for c in rows]
 
 
 @router.get("/projects/{project_id}/chats")
@@ -83,7 +90,7 @@ def create_chat(project_id: int, body: ChatIn, user: db.User = Depends(current_u
     session.commit()
     session.refresh(c)
     events.publish(p.id, {"type": "chats"})
-    return chat_out(c, p, user)
+    return chat_out(session, c, user)
 
 
 @router.patch("/chats/{chat_id}")
@@ -96,16 +103,16 @@ def rename_chat(chat_id: int, body: ChatIn, user: db.User = Depends(current_user
     session.add(c)
     session.commit()
     events.publish(p.id, {"type": "chats"})
-    return chat_out(c, p, user)
+    return chat_out(session, c, user)
 
 
 @router.delete("/chats/{chat_id}")
 async def delete_chat(chat_id: int, user: db.User = Depends(current_user), session: Session = Depends(db.get_session)):
     """Soft delete, like bots: the chat disappears for everyone; its messages stay in the database.
-    Only whoever added the chat, or the project owner, may delete it."""
+    Only whoever added the chat, or an owner of the project, may delete it."""
     c, p = access.member_chat(session, user, chat_id)
-    if not can_delete(c, p, user):
-        raise HTTPException(403, "Alleen wie de chat heeft toegevoegd of de eigenaar van het project mag deze chat verwijderen")
+    if not can_delete(session, c, user):
+        raise HTTPException(403, "Alleen wie de chat heeft toegevoegd of een eigenaar van het project mag deze chat verwijderen")
     c.deleted_at = db.now()
     session.add(c)
     session.commit()
@@ -155,7 +162,7 @@ async def archive_chat(chat_id: int, user: db.User = Depends(current_user), sess
         session.commit()
     await agent.stop_chat_turns(c.id)
     events.publish(p.id, {"type": "chats"})
-    return chat_out(c, p, user)
+    return chat_out(session, c, user)
 
 
 @router.delete("/chats/{chat_id}/archive")
@@ -166,7 +173,7 @@ def unarchive_chat(chat_id: int, user: db.User = Depends(current_user), session:
     session.add(c)
     session.commit()
     events.publish(p.id, {"type": "chats"})
-    return chat_out(c, p, user)
+    return chat_out(session, c, user)
 
 
 @router.get("/chats/{chat_id}/messages")
@@ -188,8 +195,52 @@ async def post_message(chat_id: int, body: MessageIn, user: db.User = Depends(cu
         raise HTTPException(409, "Deze chat is gearchiveerd")
     if not body.content.strip():
         raise HTTPException(400, "Leeg bericht")
-    m = agent.add_message(session, p.id, chat_id=c.id, author_user_id=user.id, kind="text", content=body.content)
+    content, meta = body.content, {}
+    if p.auto_mention and not agent.names_anyone(content) and not agent.has_open_question(session, c.id, user.id):
+        hit, options = await mention_router.suggest(session, p, c.id, user, content)
+        if hit is not None:
+            content = f"@{hit.handle} {content}"
+            meta = {"auto_mention": {"handle": hit.handle, "confidence": hit.confidence}}
+        elif options:  # in doubt: the author picks (or dismisses) under their message
+            meta = {"mention_options": [{"handle": o.handle, "confidence": o.confidence, "bot": o.is_bot}
+                                        for o in options]}
+    m = agent.add_message(session, p.id, chat_id=c.id, author_user_id=user.id, kind="text", content=content,
+                          meta=meta)
     agent.on_human_message(session, p, m)
+    return agent.message_out(session, m)
+
+
+@router.post("/messages/{message_id}/mention")
+async def pick_mention(message_id: int, body: MentionPick, user: db.User = Depends(current_user),
+                       session: Session = Depends(db.get_session)):
+    """The author picks who their message was for, from the options the router offered in doubt. The message then
+    goes as if they had typed that @handle: a bot starts a turn, a person gets a mention."""
+    m = session.get(db.Message, message_id)
+    if m is None:
+        raise HTTPException(404, "Bericht niet gevonden")
+    c, p = access.member_chat(session, user, m.chat_id)
+    if m.author_user_id != user.id:
+        raise HTTPException(403, "Alleen wie het bericht schreef kan kiezen voor wie het is")
+    offered = {o["handle"]: o for o in (m.meta or {}).get("mention_options") or []}
+    if not offered:
+        raise HTTPException(409, "Er is al gekozen")
+    if body.handle is not None and body.handle not in offered:
+        raise HTTPException(400, "Kies een van de voorgestelde ontvangers")
+    if body.handle is not None and c.archived_at is not None:
+        raise HTTPException(409, "Deze chat is gearchiveerd")
+    meta = {k: v for k, v in (m.meta or {}).items() if k != "mention_options"}
+    if body.handle is not None:
+        o = offered[body.handle]
+        meta["auto_mention"] = {"handle": o["handle"], "confidence": o["confidence"], "picked": True}
+        m.content = f"@{o['handle']} {m.content}"
+    m.meta = meta
+    session.add(m)
+    session.commit()
+    session.refresh(m)
+    agent.publish_update(session, p.id, m)
+    if body.handle is not None:
+        agent.record_mentions(session, p.id, m)
+        agent.on_human_message(session, p, m)
     return agent.message_out(session, m)
 
 

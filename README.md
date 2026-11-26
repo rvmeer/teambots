@@ -2,25 +2,49 @@
 
 TeamBots lets a small team work together with AI bots in shared projects. Each project has its own computer (a container), shared chats where people talk with each other and address bots with `@name`, and optionally a link to an Azure DevOps project. In DevOps a bot always acts on behalf of the person who addressed it.
 
-The design is in `docs/superpowers/specs/2026-11-20-teambots-azure-design.md`, the build plan in `docs/superpowers/plans/`.
+The design is in `docs/superpowers/specs/2026-11-20-teambots-azure-design.md`, the build plan in `docs/superpowers/plans/`. A comparison with OpenShell (as a possible sandbox layer) is in `docs/vergelijking-teambots-openshell.md`.
 
 ## What it does
 
 - **Sign-in** with Entra ID (ICT tenant). Admins are a comma-separated list in Key Vault (`teambots-admins`).
 - **Projects** that anyone can create. Others join only through an invite link. Admins can archive and restore projects.
 - **Chats** per project that every member sees in full. A bot only responds to `@handle` in a message from a person.
-- **People** in the sidebar with their own `@handle` (first name, or full name when taken; one namespace with the bots). Each person has a role description per project, edited by that person or the owner. Bots get the team with roles in their instructions and adapt to who addresses them. `@person` starts no bot; it highlights the message for that person. A bot that lacks information asks the person whose role fits with `@handle`; that person's next message in the chat (within 72 hours) goes back to the bot without mentioning it, unless it names another bot or a person, and the bot keeps working for whoever gave the task.
-- **Mentions**: a message from a person or a bot that names someone with `@handle` gives that person a red badge with the count on that chat, on the project in the project switcher and in the tab title, until they open the chat. Live for the open project; other projects are checked every minute.
+- **People** in the sidebar with their own `@handle` (first name, or full name when taken; one namespace with the bots). Each person has a role description per project, edited by that person or the owner. Bots get the team with roles in their instructions and adapt to who addresses them. `@person` starts no bot; it highlights the message for that person. A bot that lacks information asks the person whose role fits with `@handle`; that person's next message in the chat (within 72 hours) goes back to the bot without mentioning it, unless it names another bot or a person. The bot keeps working on the task of whoever gave it, but in that turn the person who answered acts: they approve its actions, and DevOps and git run with their token.
+- **Mentions**: a message from a person or a bot that names someone with `@handle`, and an approval card for the person who has to decide, give that person a red badge with the count on that chat, on the project in the project switcher and in the tab title, until they open the chat. Live for the open project; other projects are checked every minute.
 - **Bots** with their own instructions and a model from AI Foundry `tandi-openai`: OpenAI deployments through chat completions, Sol models through the Responses API (they take tools only there), Claude deployments through the Anthropic Messages API. Each bot has its own terminal session in the project computer. Commands and file writes need approval from the person who addressed the bot, unless the bot has "Commando's automatisch goedkeuren" turned on.
 - **Files** upload to `/workspace/uploads` (max 25 MB).
 - **Markdown** in chats: headings, lists, tables, quotes, code blocks, bold, italics, strikethrough and links, for messages from people and bots.
 - **Images** in chats: `![description](/workspace/path.png)` shows a PNG, JPG, GIF or WebP from the project computer, for project members only. Pasting or dropping an image in the message box uploads it and inserts that reference. Bots can look at an image with the `view_image` tool.
+- **Diagrams**: a link `[name](/workspace/path.drawio)` in a chat opens the file in draw.io inside TeamBots (self-hosted, the `drawio` service behind caddy at `/drawio/`). Saving writes the `.drawio` file and a `.png` of the same name; when a bot changed the file in the meantime you are asked before overwriting. The Files page has *Nieuw diagram* and *Bewerken*. Locally (without caddy) the editor is not there.
 - **Shared project instructions** in `AGENTS.md`.
+- **Other chats**: bots read the other chats of their own project with `list_chats` and `read_chat` (text messages only, no deleted chats, no approval needed); coding bots get them through the bridge's MCP server.
+- **Other chats**: a bot sees only the chat it is addressed in, but can list the chats of its project and read one (`list_chats`, `read_chat`; text messages only, no approval needed). Coding bots get the same tools through the bridge. Every member sees every chat, so this shows nothing the person who addressed the bot could not see.
 - **Coding bots** run Claude Code in the project computer instead of TeamBots' own tool loop. Claude Code reaches the AI Foundry and TeamBots only through the app's bridge (`app/bridge.py`), with a token per turn: a proxy for Claude deployments with the app's identity, and an MCP server for approvals (the usual card in the chat) and the DevOps tools. TeamBots admins set the memory of each project computer (2, 4 or 8 GB).
-- **Azure DevOps** (per bot, "DevOps gebruiken"):
+- **Azure DevOps** (per bot, "Repo's gebruiken"; on by default for a new bot in a project with a repo link, and turned on for the existing bots when a project gets its first link):
   - the REST API (repos, pull requests, work items, pipelines);
   - clone, fetch and push, using the delegated token of the person who addressed the bot;
   - any write to DevOps always needs approval.
+  - DevOps is one provider behind `ScmProvider` (`app/scm/base.py`): the REST API, git URL, auth header and the texts the bot sees. Tools, the git worker and approvals are shared, so another provider (GitHub, Bitbucket) is one subclass plus its sign-in.
+- **GitHub** (`app/scm/github.py`, `app/github_auth.py`): a project links to a GitHub account or organisation and the repos it chooses there. Each person links their own GitHub account once (project settings, or the card a bot shows), through the TeamBots GitHub App; bots then act on GitHub as whoever addresses them, with the same tools and approvals as DevOps, and only on the linked repos. Setup, once:
+  1. Register a GitHub App. The account that owns it manages it (settings, client secret, permissions, callback URLs). Today that is the personal account `koenvanwijk`, so only that account can change the app or renew its client secret; GitHub can transfer an app to an organisation later (app settings, Advanced, Transfer ownership), after which every owner of that organisation can manage it. The secrets and installations stay valid after a transfer. The app's name, and so its slug (`github.com/apps/<slug>`) and client id, are unique on all of GitHub; a free-looking name (404 on `github.com/apps/<name>`) may still be taken by a private app, which you only find out when creating it. Callback URL `https://<fqdn>/auth/github/callback`, "Expire user authorization tokens" on, webhook off, repository permissions Contents and Pull requests read and write (Metadata read). Under "Where can this GitHub App be installed?" choose **Any account**, otherwise it can only be installed on the account that owns the app. No private key is needed: TeamBots only uses tokens per person.
+  2. Put `teambots-github-client-id`, `teambots-github-app-slug` (the app's URL name) and `teambots-github-client-secret` in Key Vault. GitHub shows up in the project settings within five minutes; without these secrets it stays hidden.
+  3. Per organisation (or personal account): an **owner** installs the app there, for all repos or a selection (`https://github.com/apps/<slug>/installations/new`; the project settings show this button when the app is missing). The project settings then offer the accounts and organisations where the app is installed (and the person sees that installation) as a list, their own account first. A member can only request the installation.
+
+  One app per TeamBots environment: a test or customer environment gets its own app (e.g. `teambots-ict-test`) with its own three secrets. An app can have up to 10 callback URLs, so environments could share one, but then they share the client secret too.
+
+  What is global and what is per organisation:
+
+  | What | How often | Who |
+  |---|---|---|
+  | Create the GitHub App ("Any account") | once per TeamBots environment | the app's owner (now `koenvanwijk`) |
+  | The three secrets in Key Vault | once per TeamBots environment | a TeamBots admin |
+  | Install the app on an organisation or account | per organisation | an owner of that organisation |
+  | Link your own GitHub account | once per person, for all organisations | everyone |
+  | Choose the organisation and repos | per TeamBots project | the project's owner |
+
+  The secrets belong to the app, not to an organisation: the client secret is the app's own secret, not a key that grants access to an organisation. Which organisations take part is decided on GitHub, by installing the app; a new organisation needs no change in Key Vault, and people who already linked GitHub do not link again. "Any account" lets any organisation that has the link install the app (it is not listed in the Marketplace); that alone gives nothing, because only TeamBots users can link a project, and the three conditions below still apply.
+
+  What a bot may do on GitHub is always the smallest of three things: the repo is in the app's installation, the app's permissions allow the action, and the GitHub account of the person who addresses the bot has those rights on the repo itself (owner, collaborator, organisation base permission, team or role). Someone with read access can clone through a bot but not push. A project link stores only the account and the chosen repos, no installation or token; the project settings warn when a linked repo is no longer reachable with your own account. People see which GitHub account they linked ("Gekoppeld als @login"); a 401 from GitHub shows the "Koppel GitHub" card again, and a 403 or 404 tells the bot which condition is missing. Organisations with **SAML SSO** only count when the token is authorised for them: link GitHub with an active SSO session for that organisation, otherwise its repos behave as if there is no access (404).
 
 ## Running locally
 
@@ -88,8 +112,11 @@ Manage the VM with `az vm run-command invoke -g rg-teambots -n vm-teambots --com
 | `TB_TENANT_ID`, `TB_CLIENT_ID` | Entra app registration |
 | `TB_KEYVAULT_URL` | Key Vault holding `teambots-admins`, `teambots-secret-key`, `teambots-entra-client-secret` |
 | `TB_FOUNDRY_ENDPOINT`, `TB_FOUNDRY_RESOURCE_ID` | AI Foundry for chat and for the list of deployments |
+| `TB_ROUTER_MODEL` | Microsoft-Decision deployment in the same Foundry resource for the automatic @mention (deploy default `router-decision`; empty: off). Per project an owner switches it on |
+| `TB_ROUTER_THRESHOLD_HUMAN`, `TB_ROUTER_THRESHOLD_BOT`, `TB_ROUTER_MARGIN`, `TB_ROUTER_TIMEOUT` | When a guess becomes a mention: 0.75 for a person, 0.85 for a bot, at least 0.2 ahead of number two, within 3 s. Calibrate with `python -m app.eval_router` |
 | `TB_SANDBOX` | `docker` (production, via sandboxd) or `local` (development) |
 | `TB_IDLE_MINUTES` | Stop a project computer after this long without use (default 120) |
+| `TB_APPROVALS` | `1`: bots ask for approval before commands, file writes, DevOps writes and pushes (rules in `app/tools.py`). Default off: every action is allowed |
 | `TB_DEVOPS_ORG` | Default DevOps organisation (`ictnv`) |
 | `TB_DEV_LOGIN` | `1` enables the development login. Never on a server |
 | `TB_BRIDGE`, `TB_BRIDGE_PORT` | `1` starts the bridge for coding agents (default port 8091) |
@@ -107,7 +134,7 @@ Platform
 
 Source control
 - Narrower Azure DevOps scopes (`vso.project`, `vso.code_write`, `vso.work_write`, `vso.build_execute`) instead of `user_impersonation`. Tried once and reverted: the app registration only has admin consent for `user_impersonation`.
-- A Bitbucket provider (Atlassian) next to Azure DevOps; more than one DevOps project per TeamBots project.
+- A Bitbucket provider (Atlassian) next to Azure DevOps and GitHub; more than one DevOps project per TeamBots project.
 
 Bots and chats
 - One kind of bot: drop the chat/coding choice; a bot answers itself and hands real code or repo work to Claude Code in the same chat (proposal, awaiting a decision).

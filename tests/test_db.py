@@ -28,3 +28,26 @@ def test_secret_env_fallback(monkeypatch):
     assert get_secret("teambots-admins") == "a@x.nl"
     assert decrypt(encrypt("geheim")) == "geheim"
     assert encrypt("geheim") != "geheim"
+
+
+def test_init_db_gives_projects_without_owner_membership_their_creator_as_owner():
+    """Ownership moved from Project.owner_id to Membership.role; old data without an owner membership is fixed."""
+    with db.Session(db.get_engine()) as s:
+        a = db.User(oid="o1", tid="t", email="a@ict.nl"); b = db.User(oid="o2", tid="t", email="b@ict.nl")
+        s.add(a); s.add(b); s.commit(); s.refresh(a); s.refresh(b)
+        old = db.Project(name="oud", owner_id=a.id); ok = db.Project(name="goed", owner_id=a.id)
+        s.add(old); s.add(ok); s.commit(); s.refresh(old); s.refresh(ok)
+        s.add(db.Membership(project_id=old.id, user_id=a.id, role="member"))
+        s.add(db.Membership(project_id=old.id, user_id=b.id, role="member"))
+        s.add(db.Membership(project_id=ok.id, user_id=a.id, role="member"))  # creator, demoted later
+        s.add(db.Membership(project_id=ok.id, user_id=b.id, role="owner"))
+        s.commit()
+        ids = (old.id, ok.id, a.id)
+    db.init_db()
+    db.init_db()  # runs at every start
+    with db.Session(db.get_engine()) as s:
+        roles = {(m.project_id, m.user_id): m.role for m in s.exec(select(db.Membership)).all()}
+    old_id, ok_id, a_id = ids
+    assert roles[(old_id, a_id)] == "owner"
+    assert [r for (pid, _), r in roles.items() if pid == old_id].count("owner") == 1
+    assert roles[(ok_id, a_id)] == "member"

@@ -13,6 +13,7 @@ import re
 import time
 from collections import defaultdict
 from datetime import datetime, timedelta
+from typing import Optional
 from zoneinfo import ZoneInfo
 
 from sqlmodel import Session, select
@@ -62,13 +63,20 @@ How you work:
 - Prefer acting over asking: use your tools to look things up and do the work, then report what you did.
 - Your terminal and files are on the project's shared computer (folder /workspace); other bots of this project use \
 the same computer. Uploaded files are in /workspace/uploads.
+- You see only this chat. To look at another chat of this project, use list_chats and read_chat.
 - To show an image in the chat, put ![short description](/workspace/path/to/image.png) in your reply (PNG, JPG, GIF \
 or WebP). Use view_image to look at an image yourself, for example to check one you made or one someone uploaded.
+- Make diagrams as draw.io files (.drawio, uncompressed XML) with a PNG of the same name next to them, and show both: \
+![short description](/workspace/path/name.png) and [name.drawio](/workspace/path/name.drawio). People open that \
+link in the draw.io editor in TeamBots; saving there writes the .drawio file and its PNG again. So read a \
+.drawio file again right before you change it (someone may have edited it), change only what was asked, and make \
+the PNG again after every change; if you cannot, say that the PNG is outdated until someone saves the diagram in the \
+editor.
 - The team section below lists the people in this project with their role. Adapt your reply to the role of the \
 person who addressed you.
 - When you lack information or need a decision, ask the person whose role fits with their @handle and end your \
-reply there. Their next message in this chat comes back to you, also without mentioning you.
-- Some actions wait for approval by {requester}; if they deny it, accept that and continue or explain."""
+reply there. Their next message in this chat comes back to you, also without mentioning you."""
+APPROVAL_RULE = "\n- Some actions wait for approval by {requester}; if they deny it, accept that and continue or explain."
 
 
 def parse_mentions(text: str, bots: list) -> list:
@@ -92,8 +100,12 @@ def message_out(session: Session, m: db.Message) -> dict:
             "turn_id": m.turn_id, "author": author, "created_at": m.created_at.isoformat()}
 
 
+def task_owner(session: Session, turn: db.Turn) -> Optional[db.User]:
+    return session.get(db.User, turn.task_by) if turn.task_by else None
+
+
 def turn_out(t: db.Turn) -> dict:
-    out = {"id": t.id, "bot_id": t.bot_id, "chat_id": t.chat_id, "requested_by": t.requested_by,
+    out = {"id": t.id, "bot_id": t.bot_id, "chat_id": t.chat_id, "requested_by": t.requested_by, "task_by": t.task_by,
            "status": t.status, "progress": t.progress or {},
            "waiting_for": t.waiting_for if t.status == "queued" else ""}
     if out["waiting_for"] == "slot" and t.id in _slot_info:
@@ -128,6 +140,14 @@ def add_message(session: Session, project_id: int, **fields) -> db.Message:
     return m
 
 
+def publish_update(session: Session, project_id: int, m: db.Message) -> None:
+    _publish_message(session, project_id, m, "message_update")
+
+
+def record_mentions(session: Session, project_id: int, message: db.Message) -> None:
+    _record_mentions(session, project_id, message)
+
+
 def _record_mentions(session: Session, project_id: int, message: db.Message) -> None:
     """Every person a message names with @handle (except its author) gets an unread mention in that chat."""
     handles = {h.lower() for h in _MENTION.findall(message.content or "")}
@@ -135,16 +155,24 @@ def _record_mentions(session: Session, project_id: int, message: db.Message) -> 
         return
     named = [u.id for u, m in people.team(session, project_id)
              if m.handle in handles and u.id != message.author_user_id]
-    for user_id in named:
+    _notify(session, project_id, message, named)
+
+
+def _notify(session: Session, project_id: int, message: db.Message, user_ids: list[int]) -> None:
+    """A red badge for these people on the chat of this message, until they open it."""
+    for user_id in user_ids:
         session.add(db.Mention(user_id=user_id, chat_id=message.chat_id, message_id=message.id))
     session.commit()
-    for user_id in named:
+    for user_id in user_ids:
         events.publish(project_id, {"type": "mention", "chat_id": message.chat_id, "user_id": user_id})
 
 
 def _start_turn(session: Session, project: db.Project, bot: db.Bot, message: db.Message,
-                requester_id: int) -> db.Turn:
-    turn = db.Turn(bot_id=bot.id, chat_id=message.chat_id, requested_by=requester_id, trigger_message_id=message.id)
+                task_by: Optional[int] = None) -> db.Turn:
+    """The author of the message acts in the turn (approvals, DevOps); task_by is who gave the task when that is
+    someone else."""
+    turn = db.Turn(bot_id=bot.id, chat_id=message.chat_id, requested_by=message.author_user_id,
+                   task_by=task_by if task_by != message.author_user_id else None, trigger_message_id=message.id)
     session.add(turn)
     session.commit()
     session.refresh(turn)
@@ -156,21 +184,41 @@ def _start_turn(session: Session, project: db.Project, bot: db.Bot, message: db.
     return turn
 
 
+def has_open_question(session: Session, chat_id: int, user_id: int) -> bool:
+    """A bot asked this person something here that is still open: their next message goes back to that bot."""
+    since = db.now() - timedelta(hours=QUESTION_HOURS)
+    return session.exec(select(db.Question.id).where(
+        db.Question.chat_id == chat_id, db.Question.user_id == user_id, db.Question.answered_at == None,  # noqa: E711
+        db.Question.created_at >= since).limit(1)).first() is not None
+
+
+def names_anyone(text: str) -> bool:
+    return bool(_MENTION.search(text or ""))
+
+
 def on_human_message(session: Session, project: db.Project, message: db.Message) -> list[db.Turn]:
     """Start a queued turn for every bot named in a person's message, or, when it names no bot and no person, for
     the bot that most recently asked this person something here. Must run on the event loop."""
     bots = session.exec(select(db.Bot).where(db.Bot.project_id == project.id)).all()
     named = parse_mentions(message.content, bots)
+    open_qs = session.exec(select(db.Question).where(
+        db.Question.chat_id == message.chat_id, db.Question.user_id == message.author_user_id,
+        db.Question.answered_at == None)  # noqa: E711
+        .order_by(db.Question.id)).all()
     if named:
-        return [_start_turn(session, project, bot, message, message.author_user_id) for bot in named]
+        # Naming a bot starts a new task for this person, so their open questions from that bot are done: a later
+        # message without @ must not bring back the old task (and whoever gave it).
+        for q in open_qs:
+            if q.bot_id in {b.id for b in named}:
+                q.answered_at = db.now()
+                session.add(q)
+        session.commit()
+        return [_start_turn(session, project, bot, message) for bot in named]
     handles = {h.lower() for h in _MENTION.findall(message.content or "")}
     if any(m.handle in handles for _, m in people.team(session, project.id)):
         return []  # addressed to a person, so not an answer; the bot's question stays open
     since = db.now() - timedelta(hours=QUESTION_HOURS)
-    open_qs = session.exec(select(db.Question).where(
-        db.Question.chat_id == message.chat_id, db.Question.user_id == message.author_user_id,
-        db.Question.answered_at == None, db.Question.created_at >= since)  # noqa: E711
-        .order_by(db.Question.id)).all()
+    open_qs = [q for q in open_qs if q.created_at >= since]
     turns = []
     for q in open_qs:
         q.answered_at = db.now()  # one answer closes every open question here
@@ -179,7 +227,7 @@ def on_human_message(session: Session, project: db.Project, message: db.Message)
     if bot is not None and bot.deleted_at is None:  # only the bot that asked last continues
         turns.append((bot, open_qs[-1].requester_id))
     session.commit()
-    return [_start_turn(session, project, bot, message, requester_id) for bot, requester_id in turns]
+    return [_start_turn(session, project, bot, message, task_by) for bot, task_by in turns]
 
 
 def _record_questions(session: Session, ctx: "tools.TurnContext", message: db.Message) -> None:
@@ -190,7 +238,7 @@ def _record_questions(session: Session, ctx: "tools.TurnContext", message: db.Me
     for user, m in people.team(session, ctx.project.id):
         if m.handle in handles:
             session.add(db.Question(chat_id=ctx.chat.id, bot_id=ctx.bot.id, user_id=user.id,
-                                    requester_id=ctx.requester.id, message_id=message.id))
+                                    requester_id=(ctx.task_owner or ctx.requester).id, message_id=message.id))
     session.commit()
 
 
@@ -201,16 +249,16 @@ def _team_section(members: list[tuple[db.User, db.Membership]]) -> str:
 
 
 def _system_prompt(session: Session, bot: db.Bot, project: db.Project, requester: db.User,
-                   answered_by: db.User | None = None) -> str:
+                   task_owner: db.User | None = None) -> str:
     members = people.team(session, project.id)
-    handle = next((m.handle for u, m in members if u.id == requester.id), "")
-    who = (requester.name or requester.email) + (f" (@{handle})" if handle else "")
-    parts = [WORKING_RULES.format(name=bot.name, project=project.name, requester=who, handle=bot.handle),
+    owner = task_owner or requester
+    handle = next((m.handle for u, m in members if u.id == owner.id), "")
+    who = (owner.name or owner.email) + (f" (@{handle})" if handle else "")
+    rules = WORKING_RULES + (APPROVAL_RULE if config.APPROVALS else "")
+    parts = [rules.format(name=bot.name, project=project.name, requester=who, handle=bot.handle),
              _team_section(members)]
-    if answered_by is not None:
-        ah = next((m.handle for u, m in members if u.id == answered_by.id), "")
-        parts.append(f"This turn continues because {answered_by.name or answered_by.email} (@{ah}) answered your "
-                     f"question; the answer is the last message. You still work for {who}.")
+    if task_owner is not None:
+        parts.append(people.continuation_note(members, requester, task_owner))
     if bot.instructions.strip():
         parts.append("## Your instructions\n" + bot.instructions.strip())
     if project.agents_md.strip():
@@ -272,6 +320,7 @@ async def _ask_approval(session: Session, ctx: tools.TurnContext, name: str, arg
     approval.message_id = msg.id
     session.add(approval)
     session.commit()
+    _notify(session, ctx.project.id, msg, [ctx.requester.id])  # only they can approve, so they need to know
     async with telemetry.approval_span(name, approval.id) as record:
         await _wait_for_decision(approval.id, cancel)
         _decisions.pop(approval.id, None)
@@ -463,7 +512,8 @@ async def _run_started(session: Session, turn: db.Turn, bot: db.Bot, chat: db.Ch
     try:
         from . import coding
         runner = coding.run if bot.kind == "coding" else _loop
-        status = await runner(session, tools.TurnContext(turn, bot, chat, project, requester, get_sandbox()),
+        status = await runner(session, tools.TurnContext(turn, bot, chat, project, requester, get_sandbox(),
+                                                        task_owner(session, turn)),
                               cancel)
     except Exception as e:
         log.exception("turn %s failed", turn_id)
@@ -476,10 +526,7 @@ async def _run_started(session: Session, turn: db.Turn, bot: db.Bot, chat: db.Ch
 
 async def _loop(session: Session, ctx: tools.TurnContext, cancel: asyncio.Event) -> str:
     params = llm.model_params(ctx.bot.model)
-    trigger = session.get(db.Message, ctx.turn.trigger_message_id) if ctx.turn.trigger_message_id else None
-    answered_by = (session.get(db.User, trigger.author_user_id)
-                   if trigger and trigger.author_user_id and trigger.author_user_id != ctx.requester.id else None)
-    system = _system_prompt(session, ctx.bot, ctx.project, ctx.requester, answered_by)
+    system = _system_prompt(session, ctx.bot, ctx.project, ctx.requester, ctx.task_owner)
     budget = params.context_tokens - REPLY_RESERVE_TOKENS - len(system) // 4
     messages = [{"role": "system", "content": system}] + _history(
         session, ctx.bot, ctx.chat.id, ctx.turn.trigger_message_id, budget)
