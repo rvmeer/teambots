@@ -21,6 +21,8 @@
 * { box-sizing:border-box; }
 [hidden] { display:none !important; }
 html, body, #root { height:100%; }
+/* Installed on a phone (viewport-fit=cover): keep the UI clear of the notch and the home indicator. */
+#root { padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left); }
 body { margin:0; font:15px/1.55 var(--sans); background:var(--bg); color:var(--ink); -webkit-font-smoothing:antialiased; overflow:hidden; }
 button, input, select, textarea { font:inherit; color:inherit; }
 button { cursor:pointer; background:none; border:0; padding:0; }
