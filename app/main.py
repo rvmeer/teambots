@@ -9,10 +9,11 @@ from fastapi import FastAPI
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
-from . import agent, auth, config, db, github_auth
+from . import agent, auth, config, db, github_auth, telemetry
 from .api import admin, bots, chats, events, files, models, projects, scm, tree
 
 STATIC = Path(__file__).parent / "static"
+log = logging.getLogger(__name__)
 
 
 class RevalidatedStatic(StaticFiles):
@@ -33,7 +34,7 @@ async def _idle_loop():
         try:
             await stop_idle_projects(get_sandbox())
         except Exception:
-            logging.exception("idle check failed")
+            log.exception("idle check failed")
 
 
 async def _send_memory_settings() -> None:
@@ -46,7 +47,7 @@ async def _send_memory_settings() -> None:
         try:
             await get_sandbox().set_memory(p.id, p.memory_gb)
         except Exception:
-            logging.exception("could not set memory for project %s", p.id)
+            log.exception("could not set memory for project %s", p.id)
 
 
 @asynccontextmanager
@@ -69,7 +70,9 @@ async def _lifespan(app: FastAPI):
 
 
 def create_app() -> FastAPI:
+    from . import bridge
     app = FastAPI(title="TeamBots", docs_url=None, redoc_url=None, openapi_url=None, lifespan=_lifespan)
+    telemetry.setup(app, bridge.app)
     app.state.auth_limiter = auth.RateLimiter(auth.AUTH_RATE_LIMIT)
     db.init_db()
     agent.abandon_unfinished_turns()
@@ -88,7 +91,7 @@ def create_app() -> FastAPI:
                     await agent.stop_project_turns(project_id)
                     await get_sandbox().stop(project_id)
                 except Exception:
-                    logging.exception("could not stop archived project %s", project_id)
+                    log.exception("could not stop archived project %s", project_id)
             asyncio.run_coroutine_threadsafe(stop_all(), loop)
 
     admin.on_archive[:] = [stop_archived]  # one app per process; tests create many

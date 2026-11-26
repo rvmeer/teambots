@@ -10,6 +10,8 @@ from sqlmodel import Session, select
 from .. import access, agent, db, events, router as mention_router, tools
 from ..auth import current_user
 
+log = logging.getLogger(__name__)
+
 router = APIRouter(prefix="/api")
 
 
@@ -131,7 +133,7 @@ async def _remove_worktrees(project_id: int, chat_id: int) -> None:
     try:
         await remove_worktrees(get_sandbox(), project_id, chat_id)
     except Exception:
-        logging.exception("could not remove the worktrees of chat %s", chat_id)
+        log.exception("could not remove the worktrees of chat %s", chat_id)
 
 
 @router.post("/chats/{chat_id}/read")

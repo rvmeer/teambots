@@ -10,6 +10,7 @@ import base64
 import json
 import logging
 import re
+import time
 from collections import defaultdict
 from datetime import datetime, timedelta
 from typing import Optional
@@ -17,8 +18,10 @@ from zoneinfo import ZoneInfo
 
 from sqlmodel import Session, select
 
-from . import config, db, events, llm, people, tools
+from . import config, db, events, llm, people, telemetry, tools
 from .sandbox import get_sandbox
+
+log = logging.getLogger(__name__)
 
 AGENTS_MD_LIMIT = 12_000
 QUESTION_HOURS = 72  # a bot's question to a person stays open this long
@@ -340,15 +343,17 @@ async def _ask_approval(session: Session, ctx: tools.TurnContext, name: str, arg
     session.add(approval)
     session.commit()
     _notify(session, ctx.project.id, msg, [ctx.requester.id])  # only they can approve, so they need to know
-    await _wait_for_decision(approval.id, cancel)
-    _decisions.pop(approval.id, None)
-    session.refresh(approval)
-    if approval.status == "pending":  # stopped while waiting
-        approval.status = "deny"
-        session.add(approval)
-        session.commit()
-        return "cancelled"
-    return approval.status
+    async with telemetry.approval_span(name, approval.id) as record:
+        await _wait_for_decision(approval.id, cancel)
+        _decisions.pop(approval.id, None)
+        session.refresh(approval)
+        if approval.status == "pending":  # stopped while waiting
+            approval.status = "deny"
+            session.add(approval)
+            session.commit()
+            return "cancelled"
+        record["decision"] = approval.status
+        return approval.status
 
 
 def decide(session: Session, approval: db.Approval, decision: str, user: db.User) -> None:
@@ -384,7 +389,7 @@ async def stop(session: Session, turn: db.Turn) -> None:
         try:
             await get_sandbox().interrupt(bot.project_id, bot.id, turn.chat_id)
         except Exception:
-            logging.exception("interrupt failed")
+            log.exception("interrupt failed")
     if turn.status == "queued":
         _finish(session, turn, "stopped")
 
@@ -471,7 +476,6 @@ def _expire_approvals(session: Session, turn_id: int | None = None, project_id: 
 
 
 async def _run_turn(turn_id: int) -> None:
-    from . import coding
     with Session(db.get_engine()) as session:
         turn = session.get(db.Turn, turn_id)
         lock = _bot_locks[(turn.bot_id, turn.chat_id)]
@@ -482,20 +486,38 @@ async def _run_turn(turn_id: int) -> None:
             cancel = _cancelled.setdefault(turn.id, _event())
             bot, chat = session.get(db.Bot, turn.bot_id), session.get(db.Chat, turn.chat_id)
             project, requester = session.get(db.Project, chat.project_id), session.get(db.User, turn.requested_by)
-            if project.archived_at is not None:
-                _finish(session, turn, "stopped")
+            with telemetry.turn_span(telemetry.turn_attributes(turn, bot, chat, project)) as record:
+                try:
+                    await _run_locked(session, turn, bot, chat, project, requester, cancel, record)
+                finally:
+                    try:
+                        session.refresh(turn)
+                        record.status = turn.status
+                    except Exception:
+                        pass
+
+
+async def _run_locked(session: Session, turn: db.Turn, bot: db.Bot, chat: db.Chat, project: db.Project,
+                      requester: db.User, cancel: asyncio.Event, record: telemetry.TurnRecord) -> None:
+    from . import coding
+    if project.archived_at is not None:
+        _finish(session, turn, "stopped")
+        return
+    slot = bot.kind == "coding"
+    try:
+        if slot:
+            waiting = time.monotonic()
+            got_slot = await _wait_for_slot(session, turn, project, cancel)
+            record.slot_waited(time.monotonic() - waiting)
+            if not got_slot:
+                session.refresh(turn)
+                if turn.status == "queued":
+                    _finish(session, turn, "stopped")
                 return
-            slot = bot.kind == "coding"
-            try:
-                if slot and not await _wait_for_slot(session, turn, project, cancel):
-                    session.refresh(turn)
-                    if turn.status == "queued":
-                        _finish(session, turn, "stopped")
-                    return
-                await _run_started(session, turn, bot, chat, project, requester, cancel)
-            finally:
-                if slot:
-                    coding.release_slot(project.id, turn.id)
+        await _run_started(session, turn, bot, chat, project, requester, cancel)
+    finally:
+        if slot:
+            coding.release_slot(project.id, turn.id)
 
 
 async def _run_started(session: Session, turn: db.Turn, bot: db.Bot, chat: db.Chat, project: db.Project,
@@ -516,7 +538,8 @@ async def _run_started(session: Session, turn: db.Turn, bot: db.Bot, chat: db.Ch
                                                         task_owner(session, turn)),
                               cancel)
     except Exception as e:
-        logging.exception("turn %s failed", turn_id)
+        log.exception("turn %s failed", turn_id)
+        telemetry.trace.get_current_span().record_exception(e)
         add_message(session, project.id, chat_id=chat.id, author_bot_id=bot.id, turn_id=turn.id,
                     kind="error", content=f"Er ging iets mis: {e}")
         status = "error"

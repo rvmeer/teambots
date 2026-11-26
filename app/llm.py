@@ -20,7 +20,7 @@ from functools import lru_cache
 
 import httpx
 
-from . import config
+from . import config, telemetry
 
 API_VERSION = "2024-10-21"
 ANTHROPIC_VERSION = "2023-06-01"
@@ -115,12 +115,20 @@ def _uses_responses(info: ModelInfo) -> bool:
 
 
 async def chat(model: str, messages: list[dict], tools: list[dict]) -> dict:
-    base = (os.environ.get("TB_LLM_BASE_URL") or config.FOUNDRY_ENDPOINT).rstrip("/")
-    info = await _info(model)
-    if info.format == "Anthropic":
-        return await _chat_anthropic(base, model, messages, tools)
-    if _uses_responses(info):
-        return await _chat_responses(base, model, messages, tools)
+    """One model call, in a `chat <model>` span with its token usage (never the messages themselves)."""
+    with telemetry.llm_span(model) as span:
+        base = (os.environ.get("TB_LLM_BASE_URL") or config.FOUNDRY_ENDPOINT).rstrip("/")
+        info = await _info(model)
+        span.set_attributes({"gen_ai.system": "anthropic" if info.format == "Anthropic" else "openai",
+                             "gen_ai.response.model": info.model})
+        if info.format == "Anthropic":
+            return await _chat_anthropic(base, model, messages, tools)
+        if _uses_responses(info):
+            return await _chat_responses(base, model, messages, tools)
+        return await _chat_completions(base, model, messages, tools)
+
+
+async def _chat_completions(base: str, model: str, messages: list[dict], tools: list[dict]) -> dict:
     headers = await _auth_headers("api-key")
     body: dict = {"messages": messages}
     if tools:
@@ -129,7 +137,9 @@ async def chat(model: str, messages: list[dict], tools: list[dict]) -> dict:
     body[key] = MAX_COMPLETION_TOKENS
     url = f"{base}/openai/deployments/{quote(model, safe='')}/chat/completions?api-version={API_VERSION}"
     r = await _post(model, url, body, headers)
-    return r.json()["choices"][0]["message"]
+    data = r.json()
+    telemetry.record_usage(model, data.get("usage"))
+    return data["choices"][0]["message"]
 
 
 def _anthropic_part(part: dict) -> dict:
@@ -185,7 +195,9 @@ async def _chat_anthropic(base: str, model: str, messages: list[dict], tools: li
                           "input_schema": t["function"].get("parameters") or {"type": "object"}} for t in tools]
     headers = await _auth_headers("x-api-key") | {"anthropic-version": ANTHROPIC_VERSION}
     r = await _post(model, f"{base}/anthropic/v1/messages", body, headers)
-    blocks = r.json()["content"]
+    data = r.json()
+    telemetry.record_usage(model, data.get("usage"))
+    blocks = data["content"]
     text = "\n\n".join(b["text"] for b in blocks if b["type"] == "text")
     calls = [{"id": b["id"], "type": "function", "function": {"name": b["name"], "arguments": json.dumps(b["input"])}}
              for b in blocks if b["type"] == "tool_use"]
@@ -224,7 +236,9 @@ async def _chat_responses(base: str, model: str, messages: list[dict], tools: li
                           "description": t["function"].get("description", ""),
                           "parameters": t["function"].get("parameters") or {"type": "object"}} for t in tools]
     r = await _post(model, f"{base}/openai/v1/responses", body, await _auth_headers("api-key"))
-    output = r.json().get("output") or []
+    data = r.json()
+    telemetry.record_usage(model, data.get("usage"))
+    output = data.get("output") or []
     text = "\n\n".join(c.get("text", "") for o in output if o.get("type") == "message"
                         for c in o.get("content") or [] if c.get("type") == "output_text")
     calls = [{"id": o["call_id"], "type": "function", "function": {"name": o["name"], "arguments": o["arguments"]}}
