@@ -15,8 +15,8 @@ async def stop_idle_projects(sandbox) -> None:
     with Session(db.get_engine()) as session:
         rows = session.exec(select(db.Project).where(db.Project.last_used_at != None)).all()  # noqa: E711
     for p in rows:
-        last = p.last_used_at.replace(tzinfo=None)
-        if last >= cutoff.replace(tzinfo=None) or _stopped.get(p.id) == last:
+        last = db.naive_utc(p.last_used_at)
+        if last >= db.naive_utc(cutoff) or _stopped.get(p.id) == last:
             continue
         try:
             await sandbox.stop(p.id)

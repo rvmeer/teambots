@@ -12,6 +12,19 @@ def now() -> datetime:
     return datetime.now(timezone.utc)
 
 
+def naive_utc(t: datetime) -> datetime:
+    """SQLite gives back naive datetimes (which are UTC); compare everything that way."""
+    return t.replace(tzinfo=None) if t.tzinfo is None else t.astimezone(timezone.utc).replace(tzinfo=None)
+
+
+def iso_z(t: Optional[datetime]) -> Optional[str]:
+    """ISO 8601 in UTC with a Z and whole seconds, for the read-only API (api/v1.py)."""
+    return None if t is None else naive_utc(t).replace(microsecond=0).isoformat() + "Z"
+
+
+LIVE_TURN = ("queued", "running")  # a turn in one of these states is not finished
+
+
 class User(SQLModel, table=True):
     id: Optional[int] = Field(default=None, primary_key=True)
     oid: str = Field(index=True)

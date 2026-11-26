@@ -74,6 +74,14 @@ def member_chat(session: Session, user: db.User, chat_id: int) -> tuple[db.Chat,
     return chat, member_project(session, user, chat.project_id)
 
 
+def project_chat(session: Session, project: db.Project, chat_id: int | None, what: str = "Chat") -> db.Chat:
+    """A chat of this project (the caller already checked the project) that is not deleted; else 404 for `what`."""
+    chat = session.get(db.Chat, chat_id) if chat_id is not None else None
+    if chat is None or chat.deleted_at is not None or chat.project_id != project.id:
+        raise HTTPException(404, f"{what} niet gevonden")
+    return chat
+
+
 def member_bot(session: Session, user: db.User, bot_id: int) -> tuple[db.Bot, db.Project]:
     bot = session.get(db.Bot, bot_id)
     if bot is None or bot.deleted_at is not None:

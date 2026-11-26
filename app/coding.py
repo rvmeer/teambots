@@ -154,11 +154,6 @@ def _prompt(session: Session, ctx: tools.TurnContext, fresh: bool = False) -> st
     return "Chat:\n" + "\n\n".join(lines)
 
 
-def _summary(args: dict) -> str:
-    text = args.get("command") or args.get("file_path") or args.get("path") or args.get("pattern") or json.dumps(args)
-    return str(text)[:200]
-
-
 # Removes the chat's worktrees (tb-worktree) when the chat is deleted. `git worktree remove` without --force
 # keeps a worktree with uncommitted changes; the branches stay. argv: workspace, chat id.
 REMOVE_WORKTREES = r"""d="$1/work/chat-$2"
@@ -227,7 +222,7 @@ class Progress:
         self.set(note=text.strip()[:NOTE_LIMIT])
 
     def tool_use(self, block_id: str, name: str, args: dict) -> None:
-        self.set(activity=f"{name}: {_summary(args)}", tool=name, since=_when(), steps=self.data["steps"] + 1)
+        self.set(activity=f"{name}: {tools.summary(args, 200)}", tool=name, since=_when(), steps=self.data["steps"] + 1)
         if name == "TodoWrite" and isinstance(args.get("todos"), list):
             self.tasks = {str(i): {"text": str(t.get("content", "")), "status": t.get("status", "pending")}
                           for i, t in enumerate(args["todos"]) if isinstance(t, dict)}
@@ -353,7 +348,7 @@ async def run(session: Session, ctx: tools.TurnContext, cancel: asyncio.Event) -
                         progress.tool_use(block.get("id", ""), str(block.get("name")), args)
                         steps[block.get("id", "")] = add_message(
                             session, pid, chat_id=ctx.chat.id, author_bot_id=bot.id, turn_id=ctx.turn.id, kind="step",
-                            content=f"{block.get('name')}: {_summary(args)}",
+                            content=f"{block.get('name')}: {tools.summary(args, 200)}",
                             meta={"tool": block.get("name"), "args": args, "output": ""})
                     elif kind == "user" and block.get("type") == "tool_result":
                         out = block.get("content")
