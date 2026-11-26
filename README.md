@@ -83,6 +83,15 @@ Agents find the API on their own (`app/api/discovery.py`, all public, the API it
 - **Audit**: every request that reaches the key check is a row in `mcpaudit` (time, key, person, IP, method, tool, arguments without secrets, outcome, detail, duration), also the refused ones.
 - **Off** without the Key Vault secret `teambots-mcp-key-pepper` (at least 32 characters; env `TB_SECRET_TEAMBOTS_MCP_KEY_PEPPER`): `/mcp` answers 503 and no keys can be made. Changing the pepper invalidates every key.
 
+**OAuth** (`app/mcp/oauth.py`), for clients that connect as a person without a pasted key, such as Grok's custom connectors. TeamBots is the authorization server for `/mcp` only; who you are comes from the normal Microsoft login.
+
+- Discovery: `/mcp` without a valid token answers 401 with `WWW-Authenticate: Bearer resource_metadata="…/.well-known/oauth-protected-resource/mcp"` (RFC 9728); `/.well-known/oauth-authorization-server` (RFC 8414) lists the endpoints.
+- `POST /oauth/register` (RFC 7591): public clients only (`token_endpoint_auth_method` `none`). Redirect URIs must be https on a host in `TB_OAUTH_REDIRECT_ALLOWLIST` (default `grok.com,x.ai,localhost`; subdomains count) or http(s) on localhost/127.0.0.1 when `localhost` is in that list. Never approved: gone after 24 hours. 10 per IP per minute.
+- `GET /oauth/authorize`: authorization code with PKCE S256 only, exact redirect URI, `resource` (when given) must be this `/mcp`. Signed out, through `/auth/login` first. A consent page rendered by the server (not in `app/static`) shows the client, the host it sends you back to and the scope; Toestaan/Weigeren posts back with a signed, 10-minute form.
+- `POST /oauth/token`: code → access token `tbo_…` (1 hour) + refresh token `tbr_…` (30 days). A refresh rotates both; an old refresh token or a code used again revokes the whole grant. 30 per IP per minute.
+- `POST /oauth/revoke` (RFC 7009). `GET`/`DELETE /api/me/oauth-grants[/{id}]` (normal login only): the apps that have access, and revoking them.
+- Only scope `read` for now. Tokens are stored as HMAC with the same pepper as the keys. An OAuth token passes the same checks in `/mcp` as an API key (scope per tool, membership, rate limit, audit with `oauth_grant_id`, redaction).
+
 Try it with MCP Inspector: `npx @modelcontextprotocol/inspector --cli https://<host>/mcp --transport http --header "Authorization: Bearer tbk_..." --method tools/list`.
 
 ## Running locally
@@ -148,7 +157,7 @@ Manage the VM with `az vm run-command invoke -g rg-teambots -n vm-teambots --com
 | `TB_PUBLIC_URL` | Public address; the redirect URI is `{TB_PUBLIC_URL}/auth/callback` |
 | `TB_TENANT_ID`, `TB_CLIENT_ID` | Entra app registration |
 | `TB_KEYVAULT_URL` | Key Vault holding `teambots-admins`, `teambots-secret-key`, `teambots-entra-client-secret`, `teambots-mcp-key-pepper` (MCP server; without it `/mcp` is off) |
-| `TB_MCP_ALLOWED_ORIGINS`, `TB_MCP_RATE_PER_MINUTE`, `TB_MCP_AUTH_FAILURES_PER_MINUTE` | MCP server: browser origins besides the app's own, calls per key per minute (60), calls without a valid key per IP per minute (10) |
+| `TB_MCP_ALLOWED_ORIGINS`, `TB_MCP_RATE_PER_MINUTE`, `TB_MCP_AUTH_FAILURES_PER_MINUTE`, `TB_OAUTH_REDIRECT_ALLOWLIST` | MCP server: browser origins besides the app's own, calls per key per minute (60), calls without a valid key per IP per minute (10), hosts OAuth clients may redirect to (`grok.com,x.ai,localhost`) |
 | `TB_FOUNDRY_ENDPOINT`, `TB_FOUNDRY_RESOURCE_ID` | AI Foundry for chat and for the list of deployments |
 | `TB_ROUTER_MODEL` | Microsoft-Decision deployment in the same Foundry resource for the automatic @mention (deploy default `router-decision`; empty: off). Per project an owner switches it on |
 | `TB_ROUTER_THRESHOLD_HUMAN`, `TB_ROUTER_THRESHOLD_BOT`, `TB_ROUTER_MARGIN`, `TB_ROUTER_TIMEOUT` | When a guess becomes a mention: 0.75 for a person, 0.85 for a bot, at least 0.2 ahead of number two, within 3 s. Calibrate with `python -m app.eval_router` |

@@ -9,7 +9,9 @@ Security, in the order a request meets it:
    origin), so a web page can not drive the server through someone's browser (DNS rebinding). Requests without
    Origin (servers, apps) pass this step.
 2. Rate limit per client IP for requests without a valid key, so keys can not be guessed.
-3. API key (`Authorization: Bearer tbk_...`, or `X-API-Key`): known, not revoked, not expired (keys.py).
+3. Credential: an API key (`Authorization: Bearer tbk_...`, or `X-API-Key`; keys.py) or an OAuth access token
+   (`Bearer tbo_...`; oauth.py): known, not revoked, not expired. Without one: 401 with a WWW-Authenticate header
+   that points to the OAuth metadata (RFC 9728), so a client like Grok can start the OAuth flow.
 4. Rate limit per key (TB_MCP_RATE_PER_MINUTE, default 60).
 5. Per tool: the key's scope must allow the tool's scope, and the person must be a member of the project.
 6. Every string of a result goes through redact.py, so a token pasted in a chat does not leave the server.
@@ -32,7 +34,7 @@ from pydantic import ValidationError
 from sqlmodel import Session
 
 from .. import config, db
-from . import keys
+from . import keys, oauth
 from .redact import redact, redact_all
 from .tools import TOOLS
 
@@ -84,15 +86,18 @@ def _ip(request: Request) -> str:
 
 
 def _audit(request: Request, *, outcome: str, method: str = "", tool: str = "", arguments=None, detail: str = "",
-           key: db.ApiKey | None = None, started: float | None = None) -> None:
+           key: "db.ApiKey | db.OAuthGrant | None" = None, started: float | None = None) -> None:
     args = ""
     if arguments:
         args = redact(json.dumps(arguments, ensure_ascii=False, default=str))
         args = args if len(args) <= ARGS_LOG_LIMIT else args[:ARGS_LOG_LIMIT] + "…"
-    row = db.McpAudit(api_key_id=key.id if key else None, user_id=key.user_id if key else None, ip=_ip(request),
+    is_grant = isinstance(key, db.OAuthGrant)
+    row = db.McpAudit(api_key_id=key.id if key and not is_grant else None,
+                      oauth_grant_id=key.id if is_grant else None, user_id=key.user_id if key else None, ip=_ip(request),
                       method=method[:60], tool=tool[:60], arguments=args, outcome=outcome, detail=redact(detail)[:500],
                       duration_ms=int((time.monotonic() - started) * 1000) if started else 0)
-    log.info("mcp %s %s %s key=%s user=%s ip=%s", outcome, method, tool, row.api_key_id, row.user_id, row.ip)
+    log.info("mcp %s %s %s key=%s grant=%s user=%s ip=%s", outcome, method, tool, row.api_key_id, row.oauth_grant_id,
+             row.user_id, row.ip)
     try:
         with Session(db.get_engine(), expire_on_commit=False) as s:
             s.add(row)
@@ -121,7 +126,15 @@ def _bearer(request: Request) -> str:
     return request.headers.get("x-api-key", "").strip()
 
 
-UNAUTHORIZED = {"WWW-Authenticate": 'Bearer realm="teambots-mcp", error="invalid_token"'}
+def _unauthorized_headers() -> dict:
+    return {"WWW-Authenticate": oauth.challenge_header()}
+
+
+def _credential(session: Session, token: str):
+    """An active API key or OAuth grant for this token, or None."""
+    if token.startswith("tbo_"):
+        return oauth.lookup_access(session, token)
+    return keys.lookup(session, token)
 
 
 @router.get("/mcp", include_in_schema=False)
@@ -145,17 +158,19 @@ async def mcp(request: Request):
 
     token = _bearer(request)
     with Session(db.get_engine()) as session:
-        key = keys.lookup(session, token) if token else None
+        key = _credential(session, token) if token else None
         if key is None:
             if not limiter.allow("ip:" + _ip(request), _int_env("TB_MCP_AUTH_FAILURES_PER_MINUTE", 10)):
                 return _error(None, -32000, "Te veel verzoeken", 429, {"Retry-After": "60"})
             _audit(request, outcome="unauthorized", detail="geen key" if not token else "onbekende, ingetrokken of "
                                                                                        "verlopen key")
-            return _error(None, -32001, "Geldige API-key nodig (Authorization: Bearer tbk_...)", 401, UNAUTHORIZED)
+            return _error(None, -32001, "Log in via OAuth of gebruik een API-key (Authorization: Bearer ...)", 401,
+                          _unauthorized_headers())
         user = session.get(db.User, key.user_id)
         if user is None:
-            return _error(None, -32001, "Geldige API-key nodig", 401, UNAUTHORIZED)
-        if not limiter.allow(f"key:{key.id}", _int_env("TB_MCP_RATE_PER_MINUTE", 60)):
+            return _error(None, -32001, "Geldige API-key nodig", 401, _unauthorized_headers())
+        kind = "grant" if isinstance(key, db.OAuthGrant) else "key"
+        if not limiter.allow(f"{kind}:{key.id}", _int_env("TB_MCP_RATE_PER_MINUTE", 60)):
             _audit(request, outcome="rate_limited", key=key)
             return _error(None, -32000, "Te veel verzoeken voor deze key, probeer het over een minuut opnieuw", 429,
                           {"Retry-After": "60"})
@@ -203,7 +218,7 @@ async def mcp(request: Request):
         return _error(id_, -32601, f"Onbekende methode: {method}")
 
 
-async def _call(request: Request, session: Session, key: db.ApiKey, user: db.User, id_, params: dict,
+async def _call(request: Request, session: Session, key, user: db.User, id_, params: dict,
                 started: float) -> JSONResponse:
     name, arguments = params.get("name"), params.get("arguments") or {}
     tool = TOOLS.get(name) if isinstance(name, str) else None
