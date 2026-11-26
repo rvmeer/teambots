@@ -2,8 +2,9 @@
 # tb-worktree <repo> [branch]: a git worktree of /workspace/repos/<repo> for the current chat, so coding runs in
 # different chats never share a working tree. Prints the worktree's path; use it as cd "$(tb-worktree repo)".
 #
-# The worktree is <workspace>/work/chat-<TB_CHAT_ID>/<repo> on <branch>, by default bot/<TB_BOT_HANDLE>/chat-<id>
-# (new from origin's default branch). An existing local branch is checked out, a branch only on origin gets a
+# The worktree is <workspace>/work/chat-<TB_CHAT_ID>/<repo> on <branch>; bots are told to pass a descriptive name
+# (bot/<handle>/<what-it-does>), the fallback without one is bot/<TB_BOT_HANDLE>/chat-<id>. A new branch starts
+# from origin's default branch. An existing local branch is checked out, a branch only on origin gets a
 # local branch that tracks it. Git refuses a branch that is checked out in another worktree: then this fails with
 # a message and nothing changes. Calling it again for the same chat and repo prints the existing worktree.
 # The worktree shares objects and refs with repos/<repo>, so scm_push and scm_fetch on that repo keep working.
