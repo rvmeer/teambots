@@ -731,7 +731,27 @@ function renderMessage(m) {
     <div class="body"></div></div>`);
   el.querySelector('.body').innerHTML = md(m.content);
   markAutoMention(el, m);
+  if (mine && m.meta && m.meta.mention_options) el.append(mentionPicker(m));
   return el;
+}
+
+// In doubt the router names nobody, but offers the author the likely recipients: one click sends it on.
+function mentionPicker(m) {
+  const opts = m.meta.mention_options;
+  const name = (o) => {
+    const b = S.bots.find((x) => x.handle === o.handle); const p = (S.members || []).find((x) => x.handle === o.handle);
+    return b ? b.name : p ? (p.name || p.email) : o.handle;
+  };
+  const box = h(`<div class="askbox pick"><span class="t">Je noemde niemand, dus niemand reageert. Bedoelde je:</span>
+    ${opts.map((o) => `<button class="btn sm ${o === opts[0] ? 'primary' : ''}" data-h="${esc(o.handle)}" title="${Math.round(o.confidence * 100)}% volgens het model">@${esc(o.handle)} <small>${esc(name(o))}${o.bot ? ' (bot)' : ''}</small></button>`).join('')}
+    <button class="btn sm" data-h="">Niemand</button></div>`);
+  for (const b of box.querySelectorAll('button')) {
+    b.onclick = guard(async () => {
+      box.querySelectorAll('button').forEach((x) => { x.disabled = true; });
+      await api(`/api/messages/${m.id}/mention`, { method: 'POST', body: { handle: b.dataset.h || null } });
+    });
+  }
+  return box;
 }
 
 // A mention TeamBots added itself (router.py) looks different, with how sure the model was.
