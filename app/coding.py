@@ -95,9 +95,11 @@ shared computer (folder {workspace}). People and bots talk in shared project cha
 see. You were addressed by {requester} with @{handle}; your final answer is posted in the chat.
 - Reply in the language of the person who addressed you. Keep the final answer short: what you did and where.
 - Other bots of this project use the same computer and files, and you may run in several chats at once.
-- Work in a git worktree of this chat: `cd "$(tb-worktree <repo> [branch])"`, never directly in \
-{workspace}/repos/<repo>. It makes the branch bot/{handle}/chat-<id> (or checks out the given branch) in \
-{workspace}/work/chat-<id>/<repo>; commits there are in repos/<repo> too, so scm_push works as usual.
+- Work in a git worktree of this chat: `cd "$(tb-worktree <repo> <branch>)"`, never directly in \
+{workspace}/repos/<repo>. For new work, name the branch after what it does, e.g. bot/{handle}/fix-login-timeout \
+(short, lowercase, hyphens); without a branch it falls back to the meaningless bot/{handle}/chat-<id>. An existing \
+branch is checked out. The worktree is {workspace}/work/chat-<id>/<repo>; commits there are in repos/<repo> too, \
+so scm_push works as usual.
 - When you lack information or need a decision, ask the person whose role fits with their @handle in your final \
 answer and stop there; their next message in the chat comes back to you.
 - Azure DevOps works through the teambots MCP tools (scm_*), never with git credentials of your own.
@@ -280,7 +282,8 @@ async def run(session: Session, ctx: tools.TurnContext, cancel: asyncio.Event) -
            "ANTHROPIC_DEFAULT_OPUS_MODEL": bot.model, "ANTHROPIC_DEFAULT_SONNET_MODEL": bot.model,
            "ANTHROPIC_DEFAULT_HAIKU_MODEL": bot.model, "DISABLE_AUTOUPDATER": "1",
            # MCP calls wait for a person's approval: Claude Code's default would give up after about a minute
-           "MCP_TOOL_TIMEOUT": str(MAX_MINUTES * 60 * 1000), "DISABLE_TELEMETRY": "1",
+           "MCP_TOOL_TIMEOUT": str(MAX_MINUTES * 60 * 1000),
+           "CLAUDE_CODE_MCP_TOOL_IDLE_TIMEOUT": str(MAX_MINUTES * 60 * 1000), "DISABLE_TELEMETRY": "1",
            "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1", "CLAUDE_CODE_ENABLE_TODO_TOOLS": "1",
            "TB_WORKSPACE": workspace, "TB_CHAT_ID": str(ctx.chat.id), "TB_BOT_HANDLE": bot.handle}
     script = (f"cd {shlex.quote(workspace)}\n" + "".join(f"export {k}={shlex.quote(v)}\n" for k, v in env.items())
