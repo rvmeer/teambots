@@ -76,7 +76,7 @@ def test_discovery(client):
     assert client.get("/.well-known/oauth-protected-resource").json() == prm
     asm = client.get("/.well-known/oauth-authorization-server").json()
     assert asm["issuer"] == "http://testserver" and asm["code_challenge_methods_supported"] == ["S256"]
-    assert asm["registration_endpoint"].endswith("/oauth/register") and asm["scopes_supported"] == ["read"]
+    assert asm["registration_endpoint"].endswith("/oauth/register") and asm["scopes_supported"] == ["read", "write"]
 
 
 def test_full_flow_gives_a_working_read_token(flow):
@@ -170,7 +170,7 @@ def test_authorize_checks(login, client):
     # Bad PKCE, resource or scope: back to the (verified) client with an error.
     for extra, error in (({"code_challenge_method": "plain"}, "invalid_request"),
                          ({"resource": "https://evil.example/mcp"}, "invalid_target"),
-                         ({"scope": "write"}, "invalid_scope")):
+                         ({"scope": "admin"}, "invalid_scope")):
         r = a.get("/oauth/authorize?" + urlencode(authorize_params(reg["client_id"], challenge, **extra)),
                   follow_redirects=False)
         assert r.status_code == 302 and query(r.headers["location"])["error"] == error
@@ -233,3 +233,31 @@ def test_api_key_still_works(login, client):
     (a,), _, _ = setup_project(login, "a@ict.nl")
     key = a.post("/api/me/api-keys", json={"name": "k"}).json()["key"]
     assert rpc(client, key).status_code == 200
+
+
+def test_write_scope_posts_as_the_person_with_the_client_label(login, client):
+    (a,), pid, chat = setup_project(login, "a@ict.nl")
+    reg = register(client).json()
+    verifier, challenge = pkce()
+    page = a.get("/oauth/authorize?" + urlencode(authorize_params(reg["client_id"], challenge, scope="read write")))
+    assert "Berichten plaatsen" in page.text
+    code = query(consent(a, authorize_params(reg["client_id"], challenge, scope="read write")))["code"]
+    tok = client.post("/oauth/token", data={"grant_type": "authorization_code", "code": code, "redirect_uri": REDIRECT,
+                                            "client_id": reg["client_id"], "code_verifier": verifier}).json()
+    assert tok["scope"] == "write"
+    names = [t["name"] for t in rpc(client, tok["access_token"]).json()["result"]["tools"]]
+    assert "chat_post" in names and "projects_list" in names
+    res = rpc(client, tok["access_token"], "tools/call", {"name": "chat_post", "arguments": {
+        "project_id": pid, "chat_id": chat, "content": "Hallo vanuit de auto"}}).json()["result"]
+    assert not res["isError"], res
+    msgs = a.get(f"/api/chats/{chat}/messages").json()
+    assert msgs[-1]["content"] == "Hallo vanuit de auto" and msgs[-1]["author"]["id"] == a.get("/api/me").json()["id"]
+    assert msgs[-1]["meta"]["via"]["client"] == "Grok" and msgs[-1]["meta"]["via"]["credential"] == "oauth"
+
+
+def test_read_grant_can_not_post(flow):
+    c, t = flow["client"], flow["tokens"]
+    assert "chat_post" not in [x["name"] for x in rpc(c, t["access_token"]).json()["result"]["tools"]]
+    res = rpc(c, t["access_token"], "tools/call", {"name": "chat_post", "arguments": {
+        "project_id": flow["pid"], "chat_id": 1, "content": "x"}}).json()["result"]
+    assert res["isError"] and "scope read" in res["content"][0]["text"]

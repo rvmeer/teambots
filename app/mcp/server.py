@@ -44,7 +44,8 @@ router = APIRouter()
 PROTOCOL_VERSIONS = ("2025-06-18", "2025-03-26")  # newest first
 SERVER_INFO = {"name": "teambots", "title": "TeamBots", "version": "1"}
 INSTRUCTIONS = ("TeamBots: chats of people and bots per project. Start with projects_list for the project ids. "
-                "my_open_items tells what waits for the person whose key this is. Everything is read-only.")
+                "my_open_items tells what waits for the person whose key this is. With write access, chat_post posts a "
+                "message as that person (@handle gives a bot a task).")
 MAX_BODY = 64 * 1024
 ARGS_LOG_LIMIT = 1000
 
@@ -218,6 +219,17 @@ async def mcp(request: Request):
         return _error(id_, -32601, f"Onbekende methode: {method}")
 
 
+def _via(session: Session, key) -> dict:
+    """How a message posted through MCP is labelled (Message.meta.via): set here from the credential, never taken
+    from the client."""
+    if isinstance(key, db.OAuthGrant):
+        from sqlmodel import select
+        client = session.exec(select(db.OAuthClient).where(db.OAuthClient.client_id == key.client_id)).first()
+        return {"source": "mcp", "credential": "oauth", "client": client.name if client else "OAuth-app",
+                "grant_id": key.id}
+    return {"source": "mcp", "credential": "api_key", "client": key.name or "API-key", "key_id": key.id}
+
+
 async def _call(request: Request, session: Session, key, user: db.User, id_, params: dict,
                 started: float) -> JSONResponse:
     name, arguments = params.get("name"), params.get("arguments") or {}
@@ -243,8 +255,12 @@ async def _call(request: Request, session: Session, key, user: db.User, id_, par
                              for err in e.errors())
         audit("invalid", problems)
         return _result(id_, _tool_error(f"Ongeldige argumenten: {problems}"))
+    if tool.scope == "write" and not limiter.allow(f"write:{type(key).__name__}:{key.id}",
+                                                   _int_env("TB_MCP_WRITES_PER_MINUTE", 10)):
+        audit("rate_limited", "te veel schrijfacties")
+        return _result(id_, _tool_error("Te veel berichten achter elkaar; probeer het over een minuut opnieuw."))
     try:
-        out = tool.run(session, user, args)
+        out = tool.run(session, user, args, _via(session, key))
         if inspect.isawaitable(out):
             out = await asyncio.wait_for(out, timeout=30)
     except HTTPException as e:

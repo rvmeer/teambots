@@ -16,8 +16,8 @@ What the MCP specification (2025-06-18) asks for, and nothing more:
   code used twice revokes the grant (it was stolen or replayed).
 - /oauth/revoke (RFC 7009).
 
-Tokens (`tbo_` access, `tbr_` refresh) are stored only as HMAC with the same Key Vault pepper as the API keys. Only
-scope `read` is granted for now. A grant then passes the same checks in server.py as an API key: scope per tool,
+Tokens (`tbo_` access, `tbr_` refresh) are stored only as HMAC with the same Key Vault pepper as the API keys. The scope asked for is granted
+(`read`, or `write` which includes read and lets the client post messages as the person). A grant then passes the same checks in server.py as an API key: scope per tool,
 project membership, rate limit, audit, redaction. People see and revoke their grants at /api/me/oauth-grants.
 """
 import base64
@@ -46,7 +46,7 @@ REFRESH_DAYS = 30
 CODE_SECONDS = 600
 CONSENT_SECONDS = 600
 UNAPPROVED_HOURS = 24
-SCOPES = ("read",)  # what OAuth grants for now; write comes later
+SCOPES = ("read", "write")  # write: post messages (chat_post); includes read
 MAX_REDIRECTS = 5
 NO_STORE = {"Cache-Control": "no-store", "Pragma": "no-cache"}
 PAGE_HEADERS = {**NO_STORE, "X-Frame-Options": "DENY", "Content-Security-Policy":
@@ -260,10 +260,18 @@ def _check_request(session: Session, p: dict):
         return None, _redirect_error(redirect_uri, state, "invalid_request", "PKCE met S256 is verplicht")
     if p.get("resource") and p["resource"].rstrip("/") != resource_url():
         return None, _redirect_error(redirect_uri, state, "invalid_target", "resource moet " + resource_url() + " zijn")
-    requested = set((p.get("scope") or "read").split())
-    if not requested & set(SCOPES):
-        return None, _redirect_error(redirect_uri, state, "invalid_scope", "alleen scope read")
+    if not granted_scope(p.get("scope")):
+        return None, _redirect_error(redirect_uri, state, "invalid_scope", "scope moet read en/of write zijn")
     return client, None
+
+
+def granted_scope(requested: str | None) -> str:
+    """write when asked for (it includes read), else read; empty when nothing known was asked for. No scope at all
+    means read."""
+    asked = set((requested or "read").split())
+    if not asked & set(SCOPES):
+        return ""
+    return "write" if "write" in asked else "read"
 
 
 @router.get("/oauth/authorize", include_in_schema=False)
@@ -287,9 +295,14 @@ def authorize(request: Request, session: Session = Depends(db.get_session)):
     hidden += f'<input type="hidden" name="ts" value="{ts}"><input type="hidden" name="mac" ' \
               f'value="{_consent_mac(user.id, fields, ts)}">'
     host = urlsplit(fields["redirect_uri"]).hostname or ""
+    write = granted_scope(fields["scope"]) == "write"
+    can = ("<li><b>Lezen</b>: je projecten, chats, wat er voor je openstaat, bot-taken en pull requests.</li>"
+           + ("<li><b>Berichten plaatsen</b> in je chats, op jouw naam (gemarkeerd als via "
+              f"{html.escape(client.name)}). Daarmee kan het ook bots een opdracht geven.</li>"
+              "<li>Niet goedkeuren, verwijderen of instellingen wijzigen.</li>" if write else
+              "<li>Niets plaatsen, goedkeuren of wijzigen.</li>"))
     body = (f"<p><b>{html.escape(client.name)}</b> wil namens jou (<b>{html.escape(user.name or user.email)}</b>) "
-            "TeamBots gebruiken.</p><ul><li>Alleen <b>lezen</b>: je projecten, chats, wat er voor je openstaat, "
-            "bot-taken en pull requests.</li><li>Niets plaatsen, goedkeuren of wijzigen.</li>"
+            f"TeamBots gebruiken.</p><ul>{can}"
             f"<li>Na toestaan ga je terug naar <code>{html.escape(host)}</code>.</li></ul>"
             "<p>Je kunt de toegang altijd weer intrekken.</p>"
             f'<form method="post" action="/oauth/authorize">{hidden}<div class="row">'
@@ -316,7 +329,8 @@ async def authorize_decision(request: Request, session: Session = Depends(db.get
         return _redirect_error(p["redirect_uri"], p["state"], "access_denied", "geweigerd")
     code = _new("tba_")
     session.add(db.OAuthCode(code_hash=keys.key_hash(code), client_id=client.client_id, user_id=user.id,
-                             redirect_uri=p["redirect_uri"], code_challenge=p["code_challenge"], scope="read",
+                             redirect_uri=p["redirect_uri"], code_challenge=p["code_challenge"],
+                             scope=granted_scope(p["scope"]),
                              resource=resource_url(), expires_at=db.now() + timedelta(seconds=CODE_SECONDS)))
     if client.approved_at is None:
         client.approved_at = db.now()
