@@ -131,6 +131,14 @@ def _etag(data: bytes) -> str:
     return '"' + hashlib.sha256(data).hexdigest()[:32] + '"'
 
 
+def _same_version(tag: str | None, data: bytes) -> bool:
+    """Whether an ETag from the browser names this content. Caddy's `encode gzip` rewrites the ETag of a compressed
+    response ("abc" -> "abc-gzip"), so the browser sends that back: ignore W/ and the encoding suffix."""
+    tag = (tag or "").strip().removeprefix("W/")
+    tag = re.sub(r'-(gzip|zstd|br|deflate)"$', '"', tag)
+    return tag == _etag(data)
+
+
 async def _read_or_none(project_id: int, path: str) -> bytes | None:
     try:
         return await get_sandbox().read_file(project_id, path)
@@ -150,7 +158,7 @@ async def read_diagram(project_id: int, path: str, user: db.User = Depends(curre
     data = await _read_or_none(project_id, path)
     if data is None:
         raise HTTPException(404, "Bestand niet gevonden")
-    if if_none_match == _etag(data):
+    if _same_version(if_none_match, data):
         return Response(status_code=304, headers={"ETag": if_none_match, "Cache-Control": "no-store"})
     return Response(data, media_type="text/plain; charset=utf-8",
                     headers={"ETag": _etag(data), "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"})
@@ -185,7 +193,7 @@ async def save_diagram(project_id: int, path: str, body: DiagramSave, user: db.U
         if not png.startswith(PNG_MAGIC):
             raise HTTPException(400, "Ongeldige PNG")
     current = await _read_or_none(project_id, path)
-    if (current is None and if_match) or (current is not None and if_match not in (_etag(current), "*")):
+    if (current is None and if_match) or (current is not None and if_match != "*" and not _same_version(if_match, current)):
         raise HTTPException(409, "Het diagram is intussen gewijzigd. Laad het opnieuw om de nieuwe versie te zien.")
     await get_sandbox().write_file(project_id, path, xml)
     png_path = None
