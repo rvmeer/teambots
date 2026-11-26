@@ -3,6 +3,7 @@ def test_index_served_and_assets(client):
     assert r.status_code == 200 and "<title>TeamBots</title>" in r.text
     assert client.get("/static/app.js").status_code == 200
     assert client.get("/static/app.css").status_code == 200
+    assert client.get("/static/docs.js").status_code == 200 and "docs.js" in r.text
     assert client.get("/static/icon.svg").status_code == 200
 
 

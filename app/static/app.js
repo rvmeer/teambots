@@ -237,7 +237,7 @@ function wsImage(_, alt, path) {
 function inline(s) {
   const codes = [];
   return esc(s)
-    .replace(/`([^`]+)`/g, (_, c) => { codes.push(`<code>${c}</code>`); return `\u0000${codes.length - 1}\u0000`; })
+    .replace(/`([^`]+)`/g, (_, c) => { codes.push(docLink(c, `<code>${c}</code>`)); return `\u0000${codes.length - 1}\u0000`; })
     .replace(/!\[([^\]]*)\]\((\/workspace\/[^)\s]+)\)/g, wsImage)
     .replace(/\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)/g, '<a href="$2" target="_blank" rel="noopener">$1</a>')
     .replace(/(^|[^\w"=\/>])(https?:\/\/[^\s<)]+[^\s<).,;:!?'"])/g, '$1<a href="$2" target="_blank" rel="noopener">$2</a>')
@@ -246,8 +246,16 @@ function inline(s) {
     .replace(/(^|[^\w*])\*(?=[^\s*])([^*\n]*?[^\s*])\*(?![\w*])/g, '$1<em>$2</em>')
     .replace(/(^|[^\w])_(?=\S)([^_\n]*?\S)_(?!\w)/g, '$1<em>$2</em>')
     .replace(/~~(?=\S)([^~\n]*?\S)~~/g, '<del>$1</del>')
+    .replace(/(^|[\s(])((?:\/workspace\/)?[\w.-]+(?:\/[\w.-]+)*\.md)(?::(\d+))?(?![\w/])/g, (all, pre, p, n) => pre + docLink(p + (n ? `:${n}` : ''), p + (n ? `:${n}` : '')))
     .replace(/(^|[\s(])(@[a-z0-9][a-z0-9-]*)/gi, (_, pre, m) => `${pre}<span class="mention${m.slice(1).toLowerCase() === myHandle() ? ' mention-me' : ''}">${m}</span>`)
     .replace(/\u0000(\d+)\u0000/g, (_, n) => codes[+n]);
+}
+// `docs/plan.md` or docs/plan.md:12 in a message opens that document in the app (docs.js).
+const DOC_REF = /^((?:\/workspace\/)?[\w.-]+(?:\/[\w.-]+)*\.md)(?::(\d+))?$/;
+function docLink(ref, html) {
+  const m = ref.match(DOC_REF);
+  if (!m || m[1].split('/').includes('..')) return html;
+  return `<a href="#" class="doclink" data-doc="${m[1]}"${m[2] ? ` data-line="${m[2]}"` : ''} title="Openen in Documenten">${html}</a>`;
 }
 function myHandle() {
   const me = S.me && (S.members || []).find((m) => m.user_id === S.me.id);
@@ -375,6 +383,8 @@ function onEvent(e) {
     guard(refreshProject)();
   } else if (e.type === 'files' && S.view === 'files') {
     guard(showFiles)();
+  } else if (e.type === 'doc') {
+    docEvent(e);
   }
 }
 
@@ -541,9 +551,11 @@ function renderSide() {
     sc.append(h(`<div class="sec">Project</div>`));
     const files = h(`<div class="item ${S.view === 'files' ? 'on' : ''}"><span class="lead">▤</span><span class="grow">Bestanden</span></div>`);
     files.onclick = guard(() => { closeSide(); return showFiles(); });
+    const docs = h(`<div class="item ${S.view === 'docs' ? 'on' : ''}"><span class="lead">¶</span><span class="grow">Documenten</span></div>`);
+    docs.onclick = guard(() => { closeSide(); return showDocs(); });
     const settings = h(`<div class="item ${S.view === 'settings' ? 'on' : ''}"><span class="lead">⚙</span><span class="grow">Instellingen</span></div>`);
     settings.onclick = () => { closeSide(); S.view = 'settings'; render(); };
-    sc.append(files, settings);
+    sc.append(docs, files, settings);
   }
   if (S.me.is_admin) {
     const adm = h(`<div class="item ${S.view === 'admin' ? 'on' : ''}" style="margin-top:14px"><span class="lead">★</span><span class="grow">Beheer</span></div>`);
@@ -569,7 +581,7 @@ function closeSide() { const a = $('#app'); if (a) a.classList.remove('sideopen'
 function renderTop() {
   const top = $('#top');
   const chat = S.project && S.project.chats.find((c) => c.id === S.chatId);
-  const titles = { chat: chat ? `# ${chat.name}${chat.archived ? ' (gearchiveerd)' : ''}` : '', files: 'Bestanden', settings: 'Instellingen', admin: 'Beheer', empty: '' };
+  const titles = { chat: chat ? `# ${chat.name}${chat.archived ? ' (gearchiveerd)' : ''}` : '', files: 'Bestanden', docs: 'Documenten', settings: 'Instellingen', admin: 'Beheer', empty: '' };
   top.innerHTML = `<button class="ib" id="menuBtn" title="Menu">☰</button>
     <span class="title">${esc(titles[S.view] || '')}</span>
     <span class="sub grow">${S.project && S.view !== 'admin' ? esc(S.project.name) : ''}</span>
@@ -616,6 +628,8 @@ function renameChatDialog(chat) {
 function renderView() {
   const col = $('#col'); const dock = $('#dock');
   dock.replaceChildren();
+  col.classList.toggle('wide', S.view === 'docs');
+  if (S.view === 'docs') return; // filled by showDocs (docs.js)
   if (S.view === 'chat') { renderMessages(); renderComposer(); return; }
   if (S.view === 'files') return; // filled by showFiles
   if (S.view === 'admin') return; // filled by showAdmin
