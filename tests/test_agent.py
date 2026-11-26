@@ -48,9 +48,11 @@ def test_mentions_unknown_deleted_and_multiple(login, agent_env):
     gone = make_bot(a, pid, "Oud")
     a.delete(f"/api/bots/{gone['id']}")
     _post(a, chat, "@dev en @ops en @oud en @niemand, mail@dev.nl")
-    wait_for(lambda: len(bot_texts(a, chat)) == 2)
-    authors = sorted(m["author"]["name"] for m in messages(a, chat) if m["author"]["type"] == "bot")
-    assert authors == ["Dev", "Ops"]
+    wait_for(lambda: len(bot_texts(a, chat)) >= 2)
+    # The echoing mock bots name each other, so they start each other until the chain limit; never @oud.
+    wait_for(lambda: all(t["status"] in ("done", "error", "stopped") for t in a.get(f"/api/chats/{chat}/turns").json()))
+    authors = {m["author"]["name"] for m in messages(a, chat) if m["author"]["type"] == "bot"}
+    assert authors == {"Dev", "Ops"}
 
 
 def test_parse_mentions_ignores_emails():
@@ -124,6 +126,20 @@ def test_auto_approve_skips_card(login, agent_env):
     reply = wait_for(lambda: bot_texts(a, chat))
     assert "auto" in reply[0]
     assert not [m for m in messages(a, chat) if m["kind"] == "approval"]
+
+
+@needs_tmux
+def test_without_approvals_every_action_runs_without_a_card(login, agent_env, monkeypatch):
+    from app import config, db, tools
+    monkeypatch.setattr(config, "APPROVALS", False)
+    (a,), pid, chat = setup_project(login, "a@ict.nl")
+    make_bot(a, pid)
+    _post(a, chat, "@dev " + tool("run_command", command="echo vrij"))
+    assert "vrij" in wait_for(lambda: bot_texts(a, chat))[0]
+    assert not [m for m in messages(a, chat) if m["kind"] == "approval"]
+    bot = db.Bot(id=1, project_id=pid, name="x", handle="x")
+    for name, args in [("scm_push", {"repo": "r", "branch": "main"}), ("scm_api", {"method": "DELETE", "path": "x"})]:
+        assert not tools.needs_approval(None, bot, chat, name, args, 1)
 
 
 def test_read_file_needs_no_approval(login, agent_env):

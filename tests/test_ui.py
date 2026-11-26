@@ -19,3 +19,20 @@ def test_static_files_revalidate_so_a_release_shows_up(client):
     r = client.get("/static/app.js")
     assert r.headers["cache-control"] == "no-cache" and r.headers["etag"]
     assert client.get("/static/app.js", headers={"If-None-Match": r.headers["etag"]}).status_code == 304
+
+
+def test_installable_as_app(client):
+    """Android and iOS can add TeamBots to the home screen: manifest, icons and a root-scoped service worker."""
+    page = client.get("/").text
+    assert 'rel="manifest" href="/manifest.webmanifest"' in page and 'rel="apple-touch-icon"' in page
+    r = client.get("/manifest.webmanifest")
+    assert r.status_code == 200 and r.headers["content-type"].startswith("application/manifest+json")
+    manifest = r.json()
+    assert manifest["display"] == "standalone" and manifest["start_url"] == "/"
+    for icon in manifest["icons"]:
+        assert client.get(icon["src"]).status_code == 200
+    assert {"192x192", "512x512"} <= {i["sizes"] for i in manifest["icons"]}
+    assert any(i["purpose"] == "maskable" for i in manifest["icons"])
+    assert client.get("/static/apple-touch-icon.png").status_code == 200
+    sw = client.get("/sw.js")
+    assert sw.status_code == 200 and "javascript" in sw.headers["content-type"]

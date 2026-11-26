@@ -22,7 +22,7 @@ from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 from sqlmodel import Session
 
-from . import config, db, llm, tools
+from . import config, db, llm, telemetry, tools
 
 PORT = int(os.environ.get("TB_BRIDGE_PORT", "8091"))
 TOKEN_HOURS = 6  # a turn never runs this long; the token is revoked when the turn ends anyway
@@ -68,8 +68,9 @@ def _context(session: Session, t: _Turn) -> tools.TurnContext:
     turn = session.get(db.Turn, t.turn_id)
     bot = session.get(db.Bot, turn.bot_id)
     chat = session.get(db.Chat, turn.chat_id)
-    return tools.TurnContext(turn, bot, chat, session.get(db.Project, bot.project_id),
-                             session.get(db.User, turn.requested_by), get_sandbox(),
+    project = session.get(db.Project, bot.project_id)
+    telemetry.bind_turn(telemetry.turn_attributes(turn, bot, chat, project))
+    return tools.TurnContext(turn, bot, chat, project, session.get(db.User, turn.requested_by), get_sandbox(),
                              session.get(db.User, turn.task_by) if turn.task_by else None)
 
 
@@ -78,7 +79,7 @@ app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
 
 @app.post("/anthropic/v1/messages")
 async def messages(request: Request):
-    _turn(request)
+    telemetry.trace.get_current_span().set_attribute("teambots.turn.id", _turn(request).turn_id)
     raw = await request.body()
     try:
         model = json.loads(raw).get("model", "")
@@ -126,6 +127,13 @@ async def _approval(session: Session, ctx: tools.TurnContext, t: _Turn, name: st
     return "allow" if decision.startswith("allow") else decision
 
 
+def _definitions(ctx: tools.TurnContext) -> list[dict]:
+    """The app's own tools a coding agent gets besides approve: reading other chats, and DevOps when enabled."""
+    from .chat_tools import CHAT_DEFINITIONS
+    from .scm.tools import scm_definitions
+    return CHAT_DEFINITIONS + scm_definitions(ctx.bot, ctx.project)
+
+
 async def _call(session: Session, t: _Turn, name: str, args: dict) -> dict:
     ctx = _context(session, t)
     who = ctx.requester.name or ctx.requester.email
@@ -138,8 +146,7 @@ async def _call(session: Session, t: _Turn, name: str, args: dict) -> dict:
             return _text(json.dumps({"behavior": "allow", "updatedInput": tool_input}))
         return _text(json.dumps({"behavior": "deny", "message": f"Geweigerd door {who}; voer dit niet uit."
                                  if decision == "deny" else "De beurt is gestopt."}))
-    from .scm.tools import scm_definitions
-    if name not in {d["function"]["name"] for d in scm_definitions(ctx.bot, ctx.project)}:
+    if name not in {d["function"]["name"] for d in _definitions(ctx)}:
         return _text(f"onbekende tool: {name}", True)
     decision = await _approval(session, ctx, t, name, args)
     if decision != "allow":
@@ -162,11 +169,10 @@ async def mcp(request: Request):
         elif method == "ping":
             result = {}
         elif method == "tools/list":
-            from .scm.tools import scm_definitions
             ctx = _context(session, t)
             result = {"tools": [APPROVE_TOOL] + [
                 {"name": d["function"]["name"], "description": d["function"]["description"],
-                 "inputSchema": d["function"]["parameters"]} for d in scm_definitions(ctx.bot, ctx.project)]}
+                 "inputSchema": d["function"]["parameters"]} for d in _definitions(ctx)]}
         elif method == "tools/call":
             result = await _call(session, t, params.get("name", ""), params.get("arguments") or {})
         else:

@@ -14,6 +14,7 @@ from urllib.parse import quote
 
 import httpx
 
+from .. import config
 from .base import RESPONSE_LIMIT, ScmProvider, check_path
 
 _OWNER = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$")
@@ -179,5 +180,5 @@ class GitHubProvider(ScmProvider):
                 f"{repos}. You act there as the person who addressed you, with their rights. Use scm_api for "
                 "branches, pull requests, issues and Actions; scm_clone, scm_fetch and scm_push for git, only for "
                 "these repos. Clones live in /workspace/repos/<repo>. Commits you make carry the name of the person "
-                "who addressed you. Writes to GitHub wait for their approval. When a result ends with \"Let op:\", "
+                "who addressed you." + (" Writes to GitHub wait for their approval." if config.APPROVALS else "") + " When a result ends with \"Let op:\", "
                 "tell the person what is missing in their words.")

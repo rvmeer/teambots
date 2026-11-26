@@ -1,0 +1,13 @@
+# Specificaties
+
+Wat TeamBots doet, per feature: gedrag, regels en waar het in de code zit. Ontwerpkeuzes staan in [../decisions/](../decisions/README.md). Het oorspronkelijke ontwerp (20-11) staat in [../superpowers/specs/2026-11-20-teambots-azure-design.md](../superpowers/specs/2026-11-20-teambots-azure-design.md); deze specs beschrijven de stand van `main` op 26-11-2026.
+
+| Spec | Onderwerp |
+|---|---|
+| [projecten-en-leden.md](projecten-en-leden.md) | Inloggen, admins, projecten, uitnodigingen, eigenaars, rollen |
+| [chats-en-mentions.md](chats-en-mentions.md) | Chats, markdown, afbeeldingen, @mentions, badges, vragen, auto-mention |
+| [bots.md](bots.md) | Chat- en coding-bots, modellen, tools, goedkeuringen, andere chats |
+| [coding-bots.md](coding-bots.md) | Claude Code, bridge, parallelle runs, worktrees |
+| [repos.md](repos.md) | Azure DevOps en GitHub, `ScmProvider`, git-worker |
+| [bestanden-en-diagrammen.md](bestanden-en-diagrammen.md) | Uploads, bestanden-pagina, draw.io-editor |
+| [api-v1.md](api-v1.md) | Read-only API voor assistenten |

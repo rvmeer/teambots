@@ -75,6 +75,7 @@ fi
 out() { echo "$OUT" | jq -r ".$1.value"; }
 FQDN="$(out fqdn)"; ACR="$(out acrName)"; ACR_SERVER="$(out acrLoginServer)"
 KV="$(out keyVaultName)"; KV_URL="$(out keyVaultUrl)"; VM="$(out vmName)"; FOUNDRY_ID="$(out foundryResourceId)"
+APPINSIGHTS="$(out appInsightsConnectionString)"; [ "$APPINSIGHTS" != null ] || APPINSIGHTS=""
 echo "  $FQDN, $ACR, $KV, $VM"
 
 if [ "$APP_ONLY" = 1 ]; then
@@ -157,14 +158,20 @@ TAG="$(git rev-parse --short HEAD)"
   echo "  Let op: niet-gecommitte wijzigingen worden niet uitgerold"
 SRC="$(mktemp -d)"
 git archive HEAD | tar -x -C "$SRC"
-az acr build -r "$ACR" -t "teambots-app:$TAG" --no-logs -o none "$SRC"
+# The base image from our own ACR when it is there: an ACR build pulls Docker Hub anonymously from shared IPs and
+# hits its rate limit (toomanyrequests). Put it there once with docker pull/tag/push to <acr>/base/python:3.12-slim.
+BASE_ARG=()
+if az acr repository show -n "$ACR" --image base/python:3.12-slim -o none 2>/dev/null; then
+  BASE_ARG=(--build-arg "BASE=$ACR.azurecr.io/base/python:3.12-slim")
+fi
+az acr build -r "$ACR" -t "teambots-app:$TAG" ${BASE_ARG[@]+"${BASE_ARG[@]}"} --no-logs -o none "$SRC"
 # The sandbox image is tagged with the last commit that changed sandbox/ and only built when ACR does not have
 # it yet: app-only releases skip that build, and project containers keep their image (no needless recreate).
 SANDBOX_TAG="$(git log -1 --format=%h -- sandbox)"
 if az acr repository show -n "$ACR" --image "teambots-sandbox:$SANDBOX_TAG" -o none 2>/dev/null; then
   echo "  sandbox ongewijzigd, tag $SANDBOX_TAG hergebruikt"
 else
-  az acr build -r "$ACR" -t "teambots-sandbox:$SANDBOX_TAG" --no-logs -o none "$SRC/sandbox"
+  az acr build -r "$ACR" -t "teambots-sandbox:$SANDBOX_TAG" ${BASE_ARG[@]+"${BASE_ARG[@]}"} --no-logs -o none "$SRC/sandbox"
 fi
 rm -rf "$SRC"
 echo "  tag $TAG, sandbox $SANDBOX_TAG"
@@ -184,6 +191,9 @@ TB_FOUNDRY_ENDPOINT=https://tandi-openai.cognitiveservices.azure.com/
 TB_FOUNDRY_RESOURCE_ID=$FOUNDRY_ID
 TB_ROUTER_MODEL=${TB_ROUTER_MODEL-router-decision}
 TB_TIMEZONE=Europe/Amsterdam
+TB_APPROVALS=${TB_APPROVALS-1}
+TB_VERSION=$TAG
+APPLICATIONINSIGHTS_CONNECTION_STRING=$APPINSIGHTS
 EOF
 printf 'ACR=%s\nTAG=%s\nSANDBOX_TAG=%s\nTB_DOMAIN=%s\n' "$ACR_SERVER" "$TAG" "$SANDBOX_TAG" "$FQDN" > "$STATE/compose.env"
 cat > "$STATE/remote.sh" <<EOF

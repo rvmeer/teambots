@@ -14,6 +14,7 @@ os.environ.update({
     "TB_CLIENT_ID": "client-test",
     "TB_PUBLIC_URL": "http://testserver",
     "TB_MODELS": "gpt-4o",
+    "TB_APPROVALS": "1",  # the approval tests need the cards; the default (off) is tested with monkeypatch
 })
 
 import pytest  # noqa: E402
