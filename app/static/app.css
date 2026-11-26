@@ -21,6 +21,8 @@
 * { box-sizing:border-box; }
 [hidden] { display:none !important; }
 html, body, #root { height:100%; }
+/* Installed on a phone (viewport-fit=cover): keep the UI clear of the notch and the home indicator. */
+#root { padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left); }
 body { margin:0; font:15px/1.55 var(--sans); background:var(--bg); color:var(--ink); -webkit-font-smoothing:antialiased; overflow:hidden; }
 button, input, select, textarea { font:inherit; color:inherit; }
 button { cursor:pointer; background:none; border:0; padding:0; }
@@ -67,7 +69,10 @@ input[type=checkbox] { width:16px; height:16px; accent-color:var(--btn); flex:no
 
 /* shell */
 #app { height:100%; display:flex; }
-#side { width:264px; flex:none; background:var(--side); border-right:1px solid var(--line); display:flex; flex-direction:column; padding:10px 8px 8px; min-height:0; }
+#side { width:var(--sidew, 264px); flex:none; background:var(--side); border-right:1px solid var(--line); display:flex; flex-direction:column; padding:10px 8px 8px; min-height:0; }
+#sideGrip { flex:none; width:6px; margin:0 -3px; position:relative; z-index:5; cursor:col-resize; }
+#sideGrip:hover, body.resizing #sideGrip { background:var(--s3); }
+body.resizing { cursor:col-resize; user-select:none; }
 .brand { display:flex; align-items:center; gap:10px; padding:2px 4px 10px 6px; }
 .brand strong { flex:1; font-size:15.5px; letter-spacing:-.01em; }
 .nav, .item, .project, .me { display:flex; align-items:center; gap:10px; width:100%; text-align:left; border-radius:10px; padding:7px 9px; color:var(--ink2); font-size:14px; min-height:36px; }
@@ -113,6 +118,10 @@ input[type=checkbox] { width:16px; height:16px; accent-color:var(--btn); flex:no
 .send { width:36px; height:36px; border-radius:50%; background:var(--btn); color:var(--btn-ink); display:grid; place-items:center; flex:none; font-size:18px; }
 .send:disabled { background:var(--s3); color:var(--muted); opacity:1; }
 .composer.drop { border-color:var(--tok); }
+.catt { display:flex; flex-wrap:wrap; gap:8px; padding:6px 8px 4px; }
+.catt .th { position:relative; }
+.catt a.chatimg img { display:block; height:72px; max-width:140px; object-fit:cover; border-radius:10px; border:1px solid var(--line); }
+.catt .x { position:absolute; top:-6px; right:-6px; width:20px; height:20px; border-radius:50%; background:var(--btn); color:var(--btn-ink); font-size:13px; line-height:1; display:grid; place-items:center; }
 .mmenu { position:absolute; left:0; bottom:calc(100% + 8px); width:min(420px, 100%); max-height:300px; overflow-y:auto; background:var(--s1); border:1px solid var(--line); border-radius:14px; box-shadow:var(--shadow); z-index:30; padding:6px; }
 .mrow { display:flex; align-items:center; gap:10px; width:100%; text-align:left; padding:7px 10px; border-radius:10px; font-size:14px; }
 .mrow.sel, .mrow:hover { background:var(--s2); }
@@ -204,6 +213,8 @@ dialog.dlg h2 { font-size:18px; margin:0 0 14px; letter-spacing:-.01em; }
 @media (max-width: 860px) {
   #side { position:fixed; inset:0 auto 0 0; z-index:50; transform:translateX(-100%); transition:transform .18s; box-shadow:var(--shadow); }
   #app.sideopen #side { transform:none; }
+  #sideGrip { display:none; }
+  #side { max-width:85vw; }
   #menuBtn { display:inline-grid; }
   #col, #dock { padding-left:16px; padding-right:16px; }
 }

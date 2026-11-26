@@ -136,6 +136,14 @@ def add_message(session: Session, project_id: int, **fields) -> db.Message:
     return m
 
 
+def publish_update(session: Session, project_id: int, m: db.Message) -> None:
+    _publish_message(session, project_id, m, "message_update")
+
+
+def record_mentions(session: Session, project_id: int, message: db.Message) -> None:
+    _record_mentions(session, project_id, message)
+
+
 def _record_mentions(session: Session, project_id: int, message: db.Message) -> None:
     """Every person a message names with @handle (except its author) gets an unread mention in that chat."""
     handles = {h.lower() for h in _MENTION.findall(message.content or "")}

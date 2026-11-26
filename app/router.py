@@ -16,6 +16,7 @@ from . import config, db, decision, people
 HISTORY_MESSAGES = 12
 TEXT_LIMIT = 600          # characters per message in the state
 DESCRIPTION_LIMIT = 300   # characters of a bot's instructions or a person's role
+SUGGEST_MIN = 0.25        # in doubt, the author is offered every participant at least this likely (at most 3)
 GENERAL = "_algemeen"     # the fallback option; a handle never starts with "_"
 QUESTION = "ontvanger"
 INSTRUCTIONS = ("Bepaal aan wie 'nieuw_bericht' primair is gericht, op basis van de gespreksgeschiedenis en de "
@@ -104,6 +105,16 @@ def decide(answer: decision.Choice, kinds: dict[str, bool]) -> Suggestion | None
     return Suggestion(answer.choice, round(top, 3), is_bot)
 
 
+def options(answer: decision.Choice, kinds: dict[str, bool]) -> list[Suggestion]:
+    """In doubt: the likely recipients to offer the author, most likely first. None when the model mostly thinks
+    the message is for everyone."""
+    probs = answer.probabilities or {answer.choice: answer.confidence}
+    if probs.get(GENERAL, 0.0) >= 0.5:
+        return []
+    found = sorted(((p, h) for h, p in probs.items() if h in kinds and p >= SUGGEST_MIN), reverse=True)[:3]
+    return [Suggestion(h, round(p, 3), kinds[h]) for p, h in found]
+
+
 async def ask(state: dict, criteria: dict[str, str]) -> decision.Choice:
     return await asyncio.wait_for(
         decision.choose(config.ROUTER_MODEL, state, QUESTION, INSTRUCTIONS, criteria, config.ROUTER_TIMEOUT),
@@ -111,16 +122,18 @@ async def ask(state: dict, criteria: dict[str, str]) -> decision.Choice:
 
 
 async def suggest(session: Session, project: db.Project, chat_id: int, author: db.User,
-                  text: str) -> Suggestion | None:
-    """Who this message (without @) is meant for, or None. Never raises."""
+                  text: str) -> tuple[Suggestion | None, list[Suggestion]]:
+    """(who this message without @ is meant for, or None; in doubt, the options to offer the author). Never raises."""
     if not available() or not project.auto_mention:
-        return None
+        return None, []
     try:
         request = build_request(session, project, chat_id, author, text)
         if request is None:
-            return None
+            return None, []
         state, criteria, kinds = request
-        return decide(await ask(state, criteria), kinds)
+        answer = await ask(state, criteria)
+        hit = decide(answer, kinds)
+        return hit, ([] if hit else options(answer, kinds))
     except Exception as e:  # noqa: BLE001 — routing is a nicety; the message always goes
         log.warning("auto-mention overgeslagen in chat %s: %s", chat_id, e or type(e).__name__)
-        return None
+        return None, []
