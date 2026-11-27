@@ -1,4 +1,4 @@
-# Besluit 014: beurten overleven een herstart van de app
+# Besluit 021: beurten overleven een herstart van de app
 
 - **Status:** genomen (Koen, #1 algemeen, 27-11): stap 1 en 2 van het voorstel van opus; stap 3 (web en worker scheiden) volgt apart
 - **Code:** `app/agent.py` (`resume_unfinished_turns`, `begin_shutdown`), `app/coding.py`, `app/bridge.py` (`adopt`), `app/main.py`, `docker-compose.yml`, `Dockerfile`, `scripts/deploy.sh`

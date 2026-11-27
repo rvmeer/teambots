@@ -11,3 +11,5 @@ Wat TeamBots doet, per feature: gedrag, regels en waar het in de code zit. Ontwe
 | [repos.md](repos.md) | Azure DevOps en GitHub, `ScmProvider`, git-worker |
 | [bestanden-en-diagrammen.md](bestanden-en-diagrammen.md) | Uploads, bestanden-pagina, draw.io-editor |
 | [api-v1.md](api-v1.md) | Read-only API voor assistenten |
+| [app-en-ui.md](app-en-ui.md) | PWA, bezig-bolletje, deploy-overlay, workspace-links, Bestanden-pagina |
+| [voorstellen.md](voorstellen.md) | Ontwerpen en ideeën die nog niet gebouwd zijn |

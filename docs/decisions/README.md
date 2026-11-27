@@ -17,4 +17,11 @@ Elk besluit is een los bestand: context, besluit, gevolgen, en waar het in de co
 | [011](011-bots-lezen-en-posten-in-andere-chats.md) | Bots lezen/posten in andere chats en sturen elkaar aan | 26-11 | #1 algemeen |
 | [012](012-read-only-api-v1.md) | Read-only API voor assistenten | 25-11 | #30 api-voorstel |
 | [013](013-infra-wijziging-stopt-pipeline.md) | Infra-wijziging stopt de automatische uitrol | — | README |
-| [014](014-beurten-overleven-een-herstart.md) | Beurten overleven een herstart van de app | 27-11 | #1 algemeen |
+| [014](014-beschrijvende-branchnamen.md) | Coding-bots kiezen een beschrijvende branchnaam | 26-11 | #39 branch names |
+| [015](015-observability-otel-app-insights.md) | Observability: OTel naar Application Insights, zonder chatinhoud | 24-11 | #17 logging |
+| [016](016-archiveren-en-verwijderen.md) | Iedereen archiveert, alleen toevoeger/eigenaar verwijdert | 23-11 | #5 |
+| [017](017-pwa-zonder-offline-cache.md) | Installeerbaar als PWA, zonder offline-cache en push | 26-11 | #41 PWA |
+| [018](018-deploy-overlay.md) | Overlay tijdens een deploy i.p.v. fouten | 24-11 | #9 notificaties |
+| [019](019-compute-loskoppelen.md) | *Voorstel:* website en projectcomputers loskoppelen | 26-11 | #37 Vps |
+| [020](020-automatische-modelselector.md) | *Geparkeerd:* automatische modelselector | 26-11 | #40 Model router |
+| [021](021-beurten-overleven-een-herstart.md) | Beurten overleven een herstart van de app | 27-11 | #1 algemeen |
