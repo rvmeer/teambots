@@ -272,7 +272,10 @@ def test_agents_find_the_api_without_being_told(client):
     assert set(paths) == {"/api/v1/projects", "/api/v1/projects/{project_id}/status", "/api/v1/me/notifications",
                           "/api/v1/me/approvals", "/api/v1/projects/{project_id}/actions/{action_id}",
                           "/api/v1/projects/{project_id}/approvals/{approval_id}",
-                          "/api/v1/projects/{project_id}/notifications/{notification_id}"}
+                          "/api/v1/projects/{project_id}/notifications/{notification_id}",
+                          "/api/v1/projects/{project_id}/chats", "/api/v1/projects/{project_id}/chats/{chat_id}/messages",
+                          "/api/v1/projects/{project_id}/search", "/api/v1/me/open-items",
+                          "/api/v1/projects/{project_id}/tasks", "/api/v1/projects/{project_id}/pull-requests"}
     assert all(set(ops) == {"get"} for ops in paths.values())  # read-only
     assert tuple(doc["components"]["schemas"]["Item"]["properties"]) == ITEM_FIELDS
     assert paths["/api/v1/me/approvals"]["get"]["responses"]["401"]

@@ -147,6 +147,7 @@ elif ! kv_has teambots-entra-client-secret; then
   unset SECRET
 fi
 kv_has teambots-secret-key || retry kv_set teambots-secret-key "$(openssl rand -hex 32)"
+kv_has teambots-mcp-key-pepper || retry kv_set teambots-mcp-key-pepper "$(openssl rand -hex 32)"
 kv_has teambots-admins || retry kv_set teambots-admins "$FIRST_ADMINS"
 fi
 

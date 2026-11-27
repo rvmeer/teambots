@@ -76,6 +76,14 @@ on the same path without `/api/v1` that opens the chat the item comes from.
 - [Your approvals](/api/v1/me/approvals): approvals that wait for you over all projects
 - [One item](/api/v1/projects/{{projectId}}/actions/{{id}}): also `approvals/{{id}}` and `notifications/{{id}}`; \
 still there after it closed
+- [Chats](/api/v1/projects/{{projectId}}/chats), [messages of a chat](/api/v1/projects/{{projectId}}/chats/{{chatId}}/messages), \
+[search](/api/v1/projects/{{projectId}}/search?q=), [what waits for you](/api/v1/me/open-items), \
+[bot tasks](/api/v1/projects/{{projectId}}/tasks), [pull requests](/api/v1/projects/{{projectId}}/pull-requests)
+
+## MCP
+
+- [MCP server](/mcp): streamable HTTP with the same data as read-only tools, for assistants such as Grok; \
+`Authorization: Bearer <personal API key>` (made in the app)
 
 ## Optional
 
