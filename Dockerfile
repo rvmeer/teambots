@@ -9,6 +9,11 @@ RUN apt-get update && apt-get install -y --no-install-recommends docker-cli ca-c
 WORKDIR /srv
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
+# noVNC (only core/ and vendor/, ES modules) for watching a project's screen in the app (app/api/screen.py).
+ARG NOVNC_VERSION=1.6.0
+ARG NOVNC_SHA256=5066103959ef4e9b10f37e5a148627360dd8414e4cf8a7db92bdbd022e728aaa
+COPY scripts/fetch-novnc.py /tmp/fetch-novnc.py
+RUN python /tmp/fetch-novnc.py /opt/novnc && rm /tmp/fetch-novnc.py
 COPY app ./app
 ENV TB_DATA_DIR=/data TB_SANDBOX=docker PYTHONUNBUFFERED=1
 EXPOSE 8080

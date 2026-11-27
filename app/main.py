@@ -10,9 +10,10 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
 from . import agent, auth, config, db, github_auth, telemetry
-from .api import admin, bots, chats, events, files, models, projects, scm, tree
+from .api import admin, bots, chats, events, files, models, projects, scm, screen, tree
 
 STATIC = Path(__file__).parent / "static"
+NOVNC = os.environ.get("TB_NOVNC_DIR", "/opt/novnc")
 log = logging.getLogger(__name__)
 
 
@@ -78,7 +79,7 @@ def create_app() -> FastAPI:
     agent.abandon_unfinished_turns()
     app.include_router(auth.router)
     app.include_router(github_auth.router)
-    for module in (projects, admin, events, models, bots, chats, files, scm, tree):
+    for module in (projects, admin, events, models, bots, chats, files, scm, tree, screen):
         app.include_router(module.router)
 
     def stop_archived(project_id: int) -> None:
@@ -119,6 +120,9 @@ def create_app() -> FastAPI:
                             headers={"Cache-Control": "no-cache"})
 
     app.mount("/static", RevalidatedStatic(directory=STATIC), name="static")
+    # The VNC viewer for the project screen (app/api/screen.py), downloaded into the image (Dockerfile).
+    if os.path.isdir(NOVNC):
+        app.mount("/novnc", RevalidatedStatic(directory=NOVNC), name="novnc")
 
     return app
 

@@ -7,6 +7,7 @@ data
 docs
 infra
 scripts
+!scripts/fetch-novnc.py
 tests
 sandbox
 deploy

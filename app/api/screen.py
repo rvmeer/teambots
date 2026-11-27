@@ -1,0 +1,105 @@
+"""The project computer's screen, for people: turn it on or off and watch or use it in the app.
+
+The screen itself lives in the project computer (sandbox/tb-browser, app/browser.py): off by default, a person or a
+bot turns it on when someone has to log in or watch along. The viewer in the browser (noVNC, /novnc/) talks VNC over
+the websocket below; the app checks that the user is a member and passes the bytes on to sandboxd, which reaches the
+VNC server inside the container (only listening there) with `docker exec`.
+"""
+import asyncio
+import logging
+from urllib.parse import urlsplit
+
+from fastapi import APIRouter, Depends, HTTPException, WebSocket
+from pydantic import BaseModel
+from sqlmodel import Session
+
+from .. import access, browser, config, db
+from ..auth import current_user
+from ..sandbox import get_sandbox
+
+router = APIRouter(prefix="/api")
+log = logging.getLogger(__name__)
+
+
+class ScreenSet(BaseModel):
+    on: bool
+
+
+def _answer(answer: dict) -> dict:
+    if not answer.get("ok"):
+        raise HTTPException(502, f"De projectcomputer reageerde niet: {answer.get('error')}")
+    return {"on": bool(answer.get("screen"))}
+
+
+@router.get("/projects/{project_id}/screen")
+async def screen_status(project_id: int, user: db.User = Depends(current_user),
+                        session: Session = Depends(db.get_session)):
+    access.member_project(session, user, project_id)
+    return _answer(await browser.screen_status(get_sandbox(), project_id))
+
+
+@router.post("/projects/{project_id}/screen")
+async def set_screen(project_id: int, body: ScreenSet, user: db.User = Depends(current_user),
+                     session: Session = Depends(db.get_session)):
+    access.member_project(session, user, project_id)
+    return _answer(await browser.set_screen(get_sandbox(), project_id, body.on))
+
+
+def _same_origin(ws: WebSocket) -> bool:
+    """Browsers send cookies with cross-site websockets too; only our own pages may open one."""
+    origin = ws.headers.get("origin")
+    if not origin:
+        return False
+    host = urlsplit(origin).netloc
+    return host in (urlsplit(config.PUBLIC_URL).netloc, ws.headers.get("host"))
+
+
+@router.websocket("/projects/{project_id}/screen/ws")
+async def screen_ws(ws: WebSocket, project_id: int):
+    if not _same_origin(ws):
+        await ws.close(1008)
+        return
+    with Session(db.get_engine()) as session:
+        try:
+            user = current_user(ws, session)
+            access.member_project(session, user, project_id)
+        except HTTPException:
+            await ws.close(1008)
+            return
+    sandbox = get_sandbox()
+    if not hasattr(sandbox, "screen"):
+        await ws.close(1011, "geen scherm op deze computer")
+        return
+    await ws.accept()
+    try:
+        async with sandbox.screen(project_id) as upstream:
+            await _relay(ws, upstream)
+    except Exception:
+        log.warning("screen of project %s: viewer stopped", project_id, exc_info=True)
+    finally:
+        try:
+            await ws.close()
+        except RuntimeError:
+            pass
+
+
+async def _relay(ws: WebSocket, upstream) -> None:
+    async def down():
+        async for data in upstream:
+            await ws.send_bytes(data if isinstance(data, bytes) else data.encode())
+
+    async def up():
+        while True:
+            msg = await ws.receive()
+            if msg["type"] == "websocket.disconnect":
+                return
+            data = msg.get("bytes") or (msg.get("text") or "").encode()
+            if data:
+                await upstream.send(data)
+
+    tasks = [asyncio.create_task(down()), asyncio.create_task(up())]
+    try:
+        await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+    finally:
+        for t in tasks:
+            t.cancel()

@@ -3,15 +3,16 @@ shared with the app alone, offering a narrow API on project containers `tb-p<id>
 
     uvicorn app.sandboxd:app --uds /run/teambots/sandboxd.sock
 """
+import asyncio
 import base64
 import os
 from dataclasses import asdict
 from typing import Literal
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
-from .sandbox.docker import DockerDirectSandbox
+from .sandbox.docker import DockerDirectSandbox, _name
 
 
 class _Req(BaseModel):
@@ -150,7 +151,52 @@ def create_app() -> FastAPI:
         await files(sb.delete_file(req.project_id, req.path))
         return {"ok": True}
 
+    @app.websocket("/vnc/{project_id}")
+    async def vnc(ws: WebSocket, project_id: int):
+        """The project screen's VNC stream (sandbox/tb-browser vnc-pipe), for the app's viewer. Binary
+        messages both ways; the app checks who may watch."""
+        try:
+            name = _name(project_id)
+        except ValueError:
+            await ws.close(1008)
+            return
+        await ws.accept()
+        await relay_vnc(ws, name)
+
     return app
+
+
+async def relay_vnc(ws: WebSocket, container: str) -> None:
+    proc = await asyncio.create_subprocess_exec(
+        "docker", "exec", "-i", container, "tb-browser", "vnc-pipe", stdin=asyncio.subprocess.PIPE,
+        stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL)
+
+    async def down():
+        while chunk := await proc.stdout.read(65536):
+            await ws.send_bytes(chunk)
+
+    async def up():
+        try:
+            while True:
+                data = await ws.receive_bytes()
+                proc.stdin.write(data)
+                await proc.stdin.drain()
+        except (WebSocketDisconnect, KeyError, RuntimeError):
+            pass
+
+    tasks = [asyncio.create_task(down()), asyncio.create_task(up())]
+    try:
+        await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+    finally:
+        for t in tasks:
+            t.cancel()
+        if proc.returncode is None:
+            proc.kill()
+        await proc.wait()
+        try:
+            await ws.close()
+        except RuntimeError:
+            pass
 
 
 app = create_app()

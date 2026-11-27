@@ -10,6 +10,7 @@ valid for one turn:
   usual approval card in the chat, and the bot's `scm_*` tools, which run with the DevOps token of whoever acts in the turn
   inside the app, the same way as for the other bots.
 """
+import base64
 import hashlib
 import json
 import os
@@ -128,10 +129,12 @@ async def _approval(session: Session, ctx: tools.TurnContext, t: _Turn, name: st
 
 
 def _definitions(ctx: tools.TurnContext) -> list[dict]:
-    """The app's own tools a coding agent gets besides approve: reading other chats, and DevOps when enabled."""
+    """The app's own tools a coding agent gets besides approve: the project's browser and screen, reading other
+    chats, and DevOps when enabled."""
+    from .browser import BROWSER_DEFINITIONS
     from .chat_tools import CHAT_DEFINITIONS
     from .scm.tools import scm_definitions
-    return CHAT_DEFINITIONS + scm_definitions(ctx.bot, ctx.project)
+    return BROWSER_DEFINITIONS + CHAT_DEFINITIONS + scm_definitions(ctx.bot, ctx.project)
 
 
 async def _call(session: Session, t: _Turn, name: str, args: dict) -> dict:
@@ -152,7 +155,12 @@ async def _call(session: Session, t: _Turn, name: str, args: dict) -> dict:
     if decision != "allow":
         return _text(f"Geweigerd door {who}; voer dit niet uit." if decision == "deny" else "De beurt is gestopt.",
                      True)
-    return _text(str(await tools.execute(ctx, name, args)))
+    result = await tools.execute(ctx, name, args)
+    if isinstance(result, tools.ToolImage):  # screenshots and rendered diagrams: the agent sees the image
+        return {"content": [{"type": "text", "text": str(result)},
+                            {"type": "image", "data": base64.b64encode(result.data).decode(),
+                             "mimeType": result.media_type}], "isError": False}
+    return _text(str(result))
 
 
 @app.post("/mcp")

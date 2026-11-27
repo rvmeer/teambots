@@ -330,6 +330,7 @@ async function openChat(chatId) {
 
 function connectEvents(projectId) {
   if (S.es) S.es.close();
+  S.screenOn = false;
   const es = new EventSource(`/api/projects/${projectId}/events`);
   S.es = es;
   let opened = false;
@@ -402,6 +403,9 @@ function onEvent(e) {
     if (c && c.unread) { c.unread = 0; renderSide(); syncUnread(); }
   } else if (['bots', 'chats', 'project', 'members'].includes(e.type)) {
     guard(refreshProject)();
+  } else if (e.type === 'screen') {
+    if (S.screenOn !== !!e.on) { S.screenOn = !!e.on; renderSide(); }
+    if (S.screenView) S.screenView(!!e.on);
   } else if (e.type === 'files' && S.view === 'files') {
     guard(showFiles)();
   }
@@ -596,7 +600,9 @@ function renderSide() {
     files.onclick = guard(() => { closeSide(); return showFiles(null); });
     const settings = h(`<div class="item ${S.view === 'settings' ? 'on' : ''}"><span class="lead">⚙</span><span class="grow">Instellingen</span></div>`);
     settings.onclick = () => { closeSide(); S.view = 'settings'; render(); };
-    sc.append(files, settings);
+    const screen = h(`<div class="item"><span class="lead">▣</span><span class="grow">Scherm</span>${S.screenOn ? '<span class="screendot" title="Het scherm staat aan"></span>' : ''}</div>`);
+    screen.onclick = () => { closeSide(); openScreen(); };
+    sc.append(files, screen, settings);
   }
   if (S.me.is_admin) {
     const adm = h(`<div class="item ${S.view === 'admin' ? 'on' : ''}" style="margin-top:14px"><span class="lead">★</span><span class="grow">Beheer</span></div>`);
@@ -1046,6 +1052,61 @@ async function botDialog(bot) {
 }
 
 // ---------------------------------------------------------------- draw.io
+// The project computer's screen (app/api/screen.py): a browser on a virtual display, off by default. A person
+// turns it on here or a bot does (tool screen), for example so someone can log in on a site for the bots. The
+// viewer is noVNC (/novnc/), over a websocket the app only opens for project members. Its logins are shared with
+// the whole project, hence the banner.
+async function openScreen() {
+  if (!S.project) return;
+  const pid = S.project.id;
+  const d = h(`<dialog class="dlg screen" aria-label="Scherm van de projectcomputer">
+    <div class="screenbar"><span class="title">Scherm</span><span class="sub grow">${esc(S.project.name)}</span>
+      <button class="btn sm" data-act="toggle" disabled>…</button><button class="ib" data-act="close" title="Sluiten">✕</button></div>
+    <div class="screenwarn" role="note">⚠ Dit is de browser van de projectcomputer. Waar je hier inlogt, deel je met het hele project:
+      alle projectleden en bots kunnen die login gebruiken. Log alleen in met accounts die daarvoor bedoeld zijn.</div>
+    <div class="screenview"><div class="screenmsg muted">Even kijken of het scherm aanstaat…</div></div></dialog>`);
+  document.body.append(d);
+  const view = d.querySelector('.screenview'), toggle = d.querySelector('[data-act=toggle]');
+  let rfb = null, on = false, closed = false;
+  const msg = (text) => { view.innerHTML = `<div class="screenmsg muted">${esc(text)}</div>`; };
+  const disconnect = () => { if (rfb) { const r = rfb; rfb = null; try { r.disconnect(); } catch (e) { /* already gone */ } } };
+  async function connect() {
+    if (rfb || closed) return;
+    let RFB;
+    try { ({ default: RFB } = await import('/novnc/core/rfb.js')); } catch (e) { msg('De schermviewer ontbreekt in deze installatie.'); return; }
+    if (rfb || closed || !on) return;
+    view.innerHTML = '';
+    const url = `${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/api/projects/${pid}/screen/ws`;
+    const r = new RFB(view, url, { shared: true });
+    r.scaleViewport = true; r.resizeSession = false; r.focusOnClick = true;
+    r.addEventListener('disconnect', () => {
+      if (rfb !== r) return;
+      rfb = null;
+      if (!closed && on) { msg('Verbinding met het scherm verbroken, opnieuw verbinden…'); setTimeout(() => { if (on) connect(); }, 2000); }
+    });
+    rfb = r;
+  }
+  function show(state) {
+    on = state; S.screenOn = state;
+    toggle.disabled = false;
+    toggle.textContent = on ? 'Scherm uitzetten' : 'Scherm aanzetten';
+    toggle.classList.toggle('danger', on);
+    if (on) connect(); else { disconnect(); msg('Het scherm staat uit. Zet het aan om de browser van de projectcomputer te zien en te gebruiken, bijvoorbeeld om in te loggen voor de bots. Het kost geheugen: zet het weer uit als niemand het nodig heeft.'); }
+  }
+  S.screenView = show;
+  toggle.onclick = guard(async () => {
+    toggle.disabled = true;
+    try { show((await api(`/api/projects/${pid}/screen`, { method: 'POST', body: { on: !on } })).on); }
+    finally { toggle.disabled = false; }
+    renderSide();
+  });
+  const close = () => { closed = true; disconnect(); if (S.screenView === show) S.screenView = null; d.close(); d.remove(); };
+  d.querySelector('[data-act=close]').onclick = close;
+  d.addEventListener('cancel', (ev) => { ev.preventDefault(); close(); });
+  d.showModal();
+  try { show((await api(`/api/projects/${pid}/screen`)).on); } catch (e) { msg(e.message || 'De projectcomputer reageerde niet.'); }
+}
+
 // The self-hosted draw.io editor (/drawio/, docker-compose.yml) in embed mode, in an iframe over the page.
 // It only talks to us with postMessage; reading and saving go through /api/projects/{id}/diagram, which
 // refuses a save when the file changed in the meantime. While the editor is open it looks every 10 s (and when the

@@ -15,6 +15,23 @@ RUN npm install -g @anthropic-ai/claude-code && claude --version
 # No COPY --chmod: ACR builds with the classic builder, which needs BuildKit for that
 COPY tb-worktree /usr/local/bin/tb-worktree
 RUN chmod 755 /usr/local/bin/tb-worktree
+# The project's browser and screen (see the script and app/browser.py): Chromium through Playwright in its own
+# venv, so bots' own pip installs cannot break it, and Xvfb + x11vnc for the screen people can watch, started
+# only on request. The draw.io viewer renders .drawio files offline; same version as the editor
+# (docker-compose.yml, drawio).
+ARG DRAWIO_VERSION=v32.7.7
+ARG DRAWIO_VIEWER_SHA256=96a2186cdecaf94c51d414871029ec0a6a39e8e189c400f06bd99e49eb52bbc9
+ENV PLAYWRIGHT_BROWSERS_PATH=/opt/ms-playwright
+RUN apt-get update && apt-get install -y --no-install-recommends xvfb x11vnc fonts-dejavu fonts-liberation \
+        fonts-noto-color-emoji \
+    && python3 -m venv /opt/tb-browser && /opt/tb-browser/bin/pip install --no-cache-dir playwright==1.65.2 \
+    && /opt/tb-browser/bin/playwright install --with-deps chromium \
+    && curl -fsSL -o /opt/tb-browser/viewer-static.min.js \
+        "https://raw.githubusercontent.com/jgraph/drawio/${DRAWIO_VERSION}/src/main/webapp/js/viewer-static.min.js" \
+    && echo "${DRAWIO_VIEWER_SHA256}  /opt/tb-browser/viewer-static.min.js" | sha256sum -c - \
+    && rm -rf /var/lib/apt/lists/* && command -v Xvfb && command -v x11vnc
+COPY tb-browser /usr/local/bin/tb-browser
+RUN chmod 755 /usr/local/bin/tb-browser && tb-browser --help >/dev/null
 RUN useradd -m -u 1000 bot && mkdir /workspace && chown bot:bot /workspace
 USER bot
 WORKDIR /workspace

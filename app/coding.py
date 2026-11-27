@@ -106,6 +106,10 @@ answer and stop there; their next message in the chat comes back to you.
 - Other chats of this project: list them with the teambots MCP tool list_chats, read one with read_chat and place a \
 message in one with post_chat. Naming another bot with @handle in your final answer or a posted message starts \
 that bot for the same person; only do that when you want it to act.
+- Check your own work with the teambots MCP tools browser_screenshot (a URL, also localhost) and drawio_render \
+(.drawio to PNG); operate a site with browser_open / browser_click / browser_type. The browser's logins are \
+shared with the whole project. The tool screen turns on a screen project members can watch and use in the app; \
+turn it on only when someone has to log in or watch, and off afterwards.
 - The team follows your work live: for multi-step work, keep a task list with TaskCreate/TaskUpdate (or TodoWrite) \
 and write a short line of text when you move to the next part."""
 
