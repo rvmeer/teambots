@@ -27,7 +27,7 @@ function docsSaveTabs() {
 }
 
 async function showDocs() {
-  S.view = 'docs'; render();
+  navStart(); S.view = 'docs'; render();
   docsLoadTabs();
   if (D.cur && !D.files[D.cur]) await docFetch(D.cur).catch(() => docClose(D.cur, true));
   renderDocs();
@@ -38,6 +38,7 @@ async function showDocs() {
 async function openDoc(path, line = null) {
   path = String(path).replace(/^\/workspace\//, '').replace(/^\.\//, '');
   if (!S.project) return;
+  navStart();
   docsLoadTabs();
   if (!D.files[path]) await docFetch(path);
   guard(docLoadComments)(path);
@@ -69,6 +70,7 @@ function docClose(path, quiet = false) {
 // ---------------------------------------------------------------- render
 function renderDocs() {
   if (S.view !== 'docs') return;
+  syncUrl();
   const col = $('#col');
   col.classList.add('wide');
   const f = D.cur && D.files[D.cur];

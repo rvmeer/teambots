@@ -88,12 +88,7 @@ async function waitUntilUp() {
   setTimeout(waitUntilUp, 2000);
 }
 
-function reloadHere() {
-  const qs = new URLSearchParams();
-  if (S.project) qs.set('project', S.project.id);
-  if (S.project && S.view === 'chat' && S.chatId) qs.set('chat', S.chatId);
-  location.replace('/' + (qs.toString() ? `?${qs}` : ''));
-}
+function reloadHere() { location.replace(S.me ? urlOf() : here()); }
 
 // The event stream breaks first when the app stops; check whether the app is gone or this was a blip.
 async function checkUp() {
@@ -308,13 +303,15 @@ function mentionsMe(text) {
 // ---------------------------------------------------------------- data
 async function loadProjects() { S.projects = await api('/api/projects'); }
 
-async function openProject(id, chatId = null) {
+async function openProject(id, chatId = null, { chat = true } = {}) {
+  navStart();
   S.project = await api(`/api/projects/${id}`);
   S.bots = await api(`/api/projects/${id}/bots`);
   S.members = await api(`/api/projects/${id}/members`);
   try { localStorage.setItem('tb_project', id); } catch (e) {}
   connectEvents(id);
-  if (chatId || S.view === 'chat' || S.view === 'empty' || !S.chatId) {
+  if (!chat) { S.chatId = null; return; }
+  if (chatId || S.view === 'chat' || S.view === 'empty' || S.view === 'admin' || !S.chatId) {
     await openChat(chatId || firstChatId());
   } else render();
 }
@@ -338,6 +335,7 @@ function firstChatId() {
 }
 
 async function openChat(chatId) {
+  navStart();
   if (!chatId) { S.view = 'empty'; render(); return; }
   S.chatId = chatId; S.view = 'chat';
   [S.messages, S.turns] = await Promise.all([api(`/api/chats/${chatId}/messages?limit=200`), api(`/api/chats/${chatId}/turns`)]);
@@ -488,7 +486,131 @@ function render() {
       <main id="main"><div id="top"></div><div id="view"><div id="col"></div></div><div id="dock"></div></main>
     </div>`));
   }
-  renderSide(); renderTop(); renderView(); syncUnread();
+  renderSide(); renderTop(); renderView(); syncUnread(); syncUrl();
+}
+
+// ---------------------------------------------------------------- URL and browser back
+// The URL always says what is on screen (/?project=&chat=, view=files|docs|settings|admin), so back/forward,
+// reload and sharing a link work. A navigation by the person (navStart()) adds one history entry; refinements and
+// corrections after it replace that entry. Overlays (the sidebar on a phone, the screen, the diagram editor)
+// get their own entry on the same URL, so back closes them first. Spec: docs/specs/app-en-ui.md, "URL en terug-knop".
+const NAV = {
+  push: false,      // the next URL change is a navigation: pushState instead of replaceState
+  restoring: false, // applyUrl is showing a URL from history: don't touch history meanwhile
+  skip: 0,          // popstate events caused by our own history.back(), to ignore
+  stale: false,     // the current entry belongs to an overlay that a navigation just closed: replace it
+  overlays: [],     // open overlays, innermost last: { close() -> false when it refuses (unsaved work) }
+  side: null,       // the sidebar's overlay while it is open on a phone
+};
+const navStart = () => { if (!NAV.restoring) NAV.push = true; };
+const here = () => location.pathname + location.search;
+
+function urlOf() {
+  const q = new URLSearchParams();
+  if (S.view === 'admin') q.set('view', 'admin');
+  else if (S.project) {
+    q.set('project', S.project.id);
+    if (S.view === 'chat' && S.chatId) q.set('chat', S.chatId);
+    else if (S.view === 'files') {
+      q.set('view', 'files');
+      if (FILES.path && FILES.path !== '.') q.set('path', FILES.path);
+      if (FILES.open) q.set('open', FILES.open);
+    } else if (S.view === 'docs') { q.set('view', 'docs'); if (D.cur) q.set('doc', D.cur); }
+    else if (S.view === 'settings') q.set('view', 'settings');
+  }
+  const s = q.toString();
+  return '/' + (s ? `?${s}` : '');
+}
+
+function pageTitle() {
+  const chat = S.view === 'chat' && S.project && chatById(S.chatId);
+  const what = chat ? `# ${chat.name}` : { files: 'Bestanden', docs: D.cur ? D.cur.split('/').pop() : 'Documenten', settings: 'Instellingen', admin: 'Beheer' }[S.view];
+  return [what, S.view !== 'admin' && S.project && S.project.name, 'TeamBots'].filter(Boolean).join(' · ');
+}
+
+function syncUrl() {
+  if (NAV.restoring || !S.me) return;
+  document.title = pageTitle();
+  const url = urlOf();
+  if (NAV.stale) {
+    NAV.stale = false;
+    if (url === here()) { NAV.skip++; history.back(); return; } // nothing changed: drop the overlay's entry
+    NAV.push = false; history.replaceState(null, '', url); return;
+  }
+  if (url === here()) return;
+  if (NAV.push) { NAV.push = false; history.pushState(null, '', url); } else history.replaceState(history.state, '', url);
+}
+
+// An overlay opened: give it a history entry, so back closes it. Returns its handle for overlayClosed.
+function overlayOpened(close) {
+  const o = { close };
+  NAV.overlays.push(o);
+  if (NAV.stale) { NAV.stale = false; history.replaceState({ overlay: true }, '', here()); }
+  else history.pushState({ overlay: true }, '', here());
+  return o;
+}
+// The overlay was closed in the page (✕, Esc, a click). navigating: a navigation follows and takes over its entry.
+function overlayClosed(o, navigating = false) {
+  const i = NAV.overlays.indexOf(o);
+  if (i < 0) return; // closed by back: its entry is already gone
+  NAV.overlays.splice(i, 1);
+  if (navigating) NAV.stale = true;
+  else if (history.state && history.state.overlay) { NAV.skip++; history.back(); }
+}
+
+window.addEventListener('popstate', () => {
+  if (NAV.skip) { NAV.skip--; return; }
+  const o = NAV.overlays.pop();
+  if (o) {
+    if (o.close() === false) { NAV.overlays.push(o); history.pushState({ overlay: true }, '', here()); }
+    return;
+  }
+  if (S.me) guard(applyUrl)(new URLSearchParams(location.search));
+});
+
+// Show what a URL describes (start, back/forward). Unknown projects or chats fall back; the URL is then corrected.
+async function applyUrl(qs) {
+  NAV.restoring = true;
+  try {
+    const view = qs.get('view');
+    if (view === 'admin' && S.me.is_admin) { await showAdmin(); return; }
+    const known = (id) => id && S.projects.some((p) => p.id === id);
+    let pid = Number(qs.get('project')) || null;
+    if (pid && !known(pid)) { toast('Dit project bestaat niet (meer) of je bent er geen lid van', true); pid = null; }
+    if (!pid) pid = S.project ? S.project.id : null;
+    if (!pid) { try { pid = Number(localStorage.getItem('tb_project')) || null; } catch (e) {} }
+    if (!known(pid)) { if (S.project) { S.project = null; S.view = 'empty'; if (S.es) { S.es.close(); S.es = null; } } render(); return; }
+    const chat = Number(qs.get('chat')) || null;
+    const toChat = !['files', 'docs', 'settings'].includes(view);
+    if (!S.project || S.project.id !== pid) await openProject(pid, toChat ? chat : null, { chat: toChat });
+    if (view === 'files') {
+      const open = qs.get('open');
+      FILES.path = qs.get('path') || (open && open.includes('/') ? open.slice(0, open.lastIndexOf('/')) : '.');
+      FILES.open = open || null;
+      await showFiles();
+    } else if (view === 'docs') {
+      const doc = qs.get('doc');
+      try { if (doc) await openDoc(doc); else await showDocs(); } catch (e) { toast(`${doc}: ${e.message}`, true); await showDocs(); }
+    } else if (view === 'settings') { S.view = 'settings'; render(); }
+    else {
+      const target = chat && chatById(chat) ? chat : (S.view === 'chat' && S.chatId) || firstChatId();
+      if (S.view !== 'chat' || S.chatId !== target) await openChat(target);
+      const mid = Number(qs.get('message'));
+      if (mid && target === chat) showMessage(mid);
+    }
+  } finally {
+    NAV.restoring = false;
+    if (S.me) { document.title = pageTitle(); history.replaceState(history.state, '', urlOf()); }
+  }
+}
+
+// A link to one message (/?project=&chat=&message=): scroll to it and light it up briefly.
+function showMessage(id) {
+  const el = document.querySelector(`#col [data-mid="${id}"]`);
+  if (!el) { toast('Dat bericht staat niet (meer) in de laatste 200 berichten van deze chat'); return; }
+  el.scrollIntoView({ block: 'center' });
+  el.classList.add('flash');
+  setTimeout(() => el.classList.remove('flash'), 2500);
 }
 
 // The sidebar width can be dragged with the grip on its right edge and is remembered per browser.
@@ -519,7 +641,8 @@ function renderAuth() {
   const qs = new URLSearchParams(location.search);
   const invite = qs.get('invite');
   const loginError = qs.get('login_error');
-  const next = invite ? `/?invite=${encodeURIComponent(invite)}` : '/';
+  const keep = new URLSearchParams(location.search); keep.delete('login_error');
+  const next = '/' + (keep.toString() ? `?${keep}` : ''); // back where the link pointed after logging in
   const el = h(`<div id="auth"><div class="authbox">
     <img class="logo" src="/static/icon.svg" alt="">
     <h1>TeamBots</h1>
@@ -563,7 +686,7 @@ function renderSide() {
     for (const pr of S.projects) {
       const on = !!cur && pr.id === cur.id;
       const o = h(`<button class="popt ${on ? 'on' : ''}" role="option" aria-selected="${on}"><span class="pname"><b>${esc(pr.name)}</b><small>${sub(pr)}</small></span>${on ? '<span class="check">✓</span>' : badge(pr.unread)}</button>`);
-      o.onclick = guard(() => { close(); if (on) return; closeSide(); return openProject(pr.id); });
+      o.onclick = guard(() => { close(); if (on) return; closeSide(true); return openProject(pr.id); });
       list.append(o);
     }
     const add = h(`<button class="popt add"><span class="plus">+</span><span>Nieuw project</span></button>`);
@@ -587,7 +710,7 @@ function renderSide() {
     const chatItem = (c) => {
       const it = h(`<div class="item ${c.archived ? 'archived' : ''} ${S.view === 'chat' && S.chatId === c.id ? 'on' : ''}"><span class="lead">#</span><span class="grow" title="${esc(c.name)}">${esc(c.name)}</span>
         ${busyDot(c)}${badge(c.unread)}<button class="ib more" title="Chat-opties">⋯</button></div>`);
-      it.onclick = guard(() => { closeSide(); return openChat(c.id); });
+      it.onclick = guard(() => { closeSide(true); return openChat(c.id); });
       it.querySelector('.more').onclick = (ev) => { ev.stopPropagation(); chatMenu(ev.currentTarget, c); };
       return it;
     };
@@ -618,18 +741,18 @@ function renderSide() {
     }
     sc.append(h(`<div class="sec">Project</div>`));
     const files = h(`<div class="item ${S.view === 'files' ? 'on' : ''}"><span class="lead">▤</span><span class="grow">Bestanden</span></div>`);
-    files.onclick = guard(() => { closeSide(); return showFiles(null); });
+    files.onclick = guard(() => { closeSide(true); return showFiles(null); });
     const docs = h(`<div class="item ${S.view === 'docs' ? 'on' : ''}"><span class="lead">¶</span><span class="grow">Documenten</span></div>`);
-    docs.onclick = guard(() => { closeSide(); return showDocs(); });
+    docs.onclick = guard(() => { closeSide(true); return showDocs(); });
     const settings = h(`<div class="item ${S.view === 'settings' ? 'on' : ''}"><span class="lead">⚙</span><span class="grow">Instellingen</span></div>`);
-    settings.onclick = () => { closeSide(); S.view = 'settings'; render(); };
+    settings.onclick = () => { closeSide(true); navStart(); S.view = 'settings'; render(); };
     const screen = h(`<div class="item"><span class="lead">▣</span><span class="grow">Scherm</span>${S.screenOn ? '<span class="screendot" title="Het scherm staat aan"></span>' : ''}</div>`);
-    screen.onclick = () => { closeSide(); openScreen(); };
+    screen.onclick = () => { closeSide(true); openScreen(); };
     sc.append(docs, files, screen, settings);
   }
   if (S.me.is_admin) {
     const adm = h(`<div class="item ${S.view === 'admin' ? 'on' : ''}" style="margin-top:14px"><span class="lead">★</span><span class="grow">Beheer</span></div>`);
-    adm.onclick = guard(() => { closeSide(); return showAdmin(); });
+    adm.onclick = guard(() => { closeSide(true); return showAdmin(); });
     sc.append(adm);
   }
   $('#newProject').onclick = newProjectDialog;
@@ -646,7 +769,16 @@ function renderSide() {
   };
 }
 
-function closeSide() { const a = $('#app'); if (a) a.classList.remove('sideopen'); }
+// On a phone the sidebar slides over the page; back closes it. navigating: a navigation follows right away.
+function openSide() {
+  $('#app').classList.add('sideopen');
+  if (!NAV.side) NAV.side = overlayOpened(() => { NAV.side = null; const a = $('#app'); if (a) a.classList.remove('sideopen'); });
+}
+function closeSide(navigating = false) {
+  const a = $('#app'); if (a) a.classList.remove('sideopen');
+  const o = NAV.side; NAV.side = null;
+  if (o) overlayClosed(o, navigating);
+}
 
 function renderTop() {
   const top = $('#top');
@@ -656,7 +788,7 @@ function renderTop() {
     <span class="title">${esc(titles[S.view] || '')}</span>
     <span class="sub grow">${S.project && S.view !== 'admin' ? esc(S.project.name) : ''}</span>
     ${S.view === 'chat' && chat ? '<button class="ib" id="chatMenu" title="Chat-opties">⋯</button>' : ''}`;
-  $('#menuBtn').onclick = () => $('#app').classList.toggle('sideopen');
+  $('#menuBtn').onclick = () => ($('#app').classList.contains('sideopen') ? closeSide() : openSide());
   const cm = $('#chatMenu');
   if (cm) cm.onclick = (ev) => { ev.stopPropagation(); chatMenu(cm, chat); };
 }
@@ -810,7 +942,7 @@ function renderApproval(m) {
 
 function renderRelogin(m) {
   const mine = m.meta && m.meta.user_id === S.me.id;
-  const next = `/?project=${S.project.id}&chat=${S.chatId}`;
+  const next = urlOf();
   const login = (m.meta && m.meta.login) || '/auth/login';
   const label = login === '/auth/login' ? 'Opnieuw inloggen' : `Koppel ${(m.meta && m.meta.label) || 'account'}`;
   return h(`<div class="askbox"><span class="t">${esc(m.content)}</span>${mine ? `<a class="btn sm primary" href="${esc(login)}?next=${encodeURIComponent(next)}">${esc(label)}</a>` : ''}</div>`);
@@ -819,7 +951,7 @@ function renderRelogin(m) {
 function renderMessage(m) {
   const isBot = m.author.type === 'bot';
   const mine = !isBot && m.author.id === S.me.id;
-  const el = h(`<div class="msg ${isBot ? 'bot' : 'user'} ${mine ? 'mine' : ''} ${m.kind === 'error' ? 'error' : ''} ${!mine && mentionsMe(m.content) ? 'tome' : ''}">
+  const el = h(`<div data-mid="${m.id}" class="msg ${isBot ? 'bot' : 'user'} ${mine ? 'mine' : ''} ${m.kind === 'error' ? 'error' : ''} ${!mine && mentionsMe(m.content) ? 'tome' : ''}">
     <div class="who"><span class="av ${isBot ? 'bot' : ''}">${initials(m.author.name)}</span>${esc(m.author.name)}<time>${timeOf(m.created_at)}</time></div>
     <div class="body"></div></div>`);
   el.querySelector('.body').innerHTML = md(m.content);
@@ -1146,10 +1278,12 @@ async function openScreen() {
     finally { toggle.disabled = false; }
     renderSide();
   });
-  const close = () => { closed = true; disconnect(); if (S.screenView === show) S.screenView = null; d.close(); d.remove(); };
+  let overlay = null;
+  const close = () => { closed = true; disconnect(); if (S.screenView === show) S.screenView = null; d.close(); d.remove(); overlayClosed(overlay); };
   d.querySelector('[data-act=close]').onclick = close;
   d.addEventListener('cancel', (ev) => { ev.preventDefault(); close(); });
   d.showModal();
+  overlay = overlayOpened(close); // browser back closes the screen
   try { show((await api(`/api/projects/${pid}/screen`)).on); } catch (e) { msg(e.message || 'De projectcomputer reageerde niet.'); }
 }
 
@@ -1231,8 +1365,10 @@ async function openDiagram(path, { create = false } = {}) {
       else if (cur !== 'same') takeIn(cur, 'Iemand anders heeft het diagram gewijzigd. ');
     } catch (e) { /* try again on the next tick */ } finally { busy = false; }
   }
+  let overlay = null;
   const close = () => {
     clearInterval(timer); window.removeEventListener('message', onMsg); window.removeEventListener('focus', check); d.remove();
+    overlayClosed(overlay);
   };
   async function save(png) {
     const headers = etag ? { 'If-Match': etag } : { 'If-None-Match': '*' };
@@ -1289,6 +1425,8 @@ async function openDiagram(path, { create = false } = {}) {
   d.addEventListener('cancel', (ev) => ev.preventDefault()); // Esc belongs to the editor; close with its own button
   document.body.append(d);
   d.showModal();
+  // Browser back closes the editor too, but not over unsaved changes without asking.
+  overlay = overlayOpened(() => { if (dirty && !confirm('Er zijn niet-opgeslagen wijzigingen. Toch sluiten?')) return false; close(); });
 }
 
 // After a save the chat's copy of the PNG is stale (cached for a minute): load it again.
@@ -1310,7 +1448,8 @@ const wtOf = (wts, path) => wts.find((w) => path === w.path || path.startsWith(w
 const wtLabel = (w) => `${w.chat_name ? '# ' + esc(w.chat_name) : 'chat ' + w.chat_id} · ${esc(w.branch || 'losse commit')}`;
 
 // path undefined: stay where you are (refresh); null: the default (the chat's worktree); else that folder.
-async function showFiles(path) {
+async function showFiles(path, fallback = false) {
+  if (!fallback) navStart();
   if (path !== undefined) { FILES.path = path; FILES.open = null; }
   S.view = 'files'; render();
   const pid = S.project.id;
@@ -1324,9 +1463,10 @@ async function showFiles(path) {
     listing = await api(`/api/projects/${pid}/tree?path=${encodeURIComponent(FILES.path)}${FILES.hidden ? '&hidden=1' : ''}`);
   } catch (e) {
     if (FILES.path === '.' || (e.status !== 404 && e.status !== 400)) throw e;
-    FILES.path = '.'; FILES.open = null; return showFiles();
+    FILES.path = '.'; FILES.open = null; return showFiles(undefined, true);
   }
   if (S.view !== 'files') return;
+  syncUrl();
   const col = $('#col');
   col.innerHTML = `<div class="page files"><h1>Bestanden</h1>
     <p class="muted">De hele /workspace van de projectcomputer, alleen lezen. Je begint in de worktree van deze chat; via het pad ga je omhoog naar de andere worktrees en mappen.</p>
@@ -1539,7 +1679,7 @@ function renderScm(owner) {
       f.org.onchange = load; load();
     };
     const github = () => {
-      const next = `/?project=${p.id}&view=settings`;
+      const next = `/?project=${p.id}&view=settings&github=1`;
       if (!gh.linked) {
         fields.innerHTML = `<div class="none">Koppel eerst je GitHub-account. De bots werken op GitHub namens wie ze aanspreekt.</div>
           <div class="rowbtns"><a class="btn" href="${esc(gh.login)}?next=${encodeURIComponent(next)}">Koppel GitHub</a></div>`;
@@ -1618,7 +1758,7 @@ function renderGithubAccount(box) {
   guard(async () => {
     const gh = (await api('/api/scm/providers')).find((x) => x.name === 'github');
     if (!gh) return;
-    const next = `/?project=${S.project.id}&view=settings`;
+    const next = `/?project=${S.project.id}&view=settings&github=1`;
     const linkUrl = `${esc(gh.login)}?next=${encodeURIComponent(next)}`;
     const as = gh.account ? `Gekoppeld als <b>@${esc(gh.account)}</b>` : 'Gekoppeld';
     const row = h(`<div class="li"><div class="tx">Jouw GitHub-account<small>${gh.linked ? `${as}: bots werken op GitHub namens dit account als jij ze aanspreekt, met de rechten die het daar heeft. Verkeerd account? Log op github.com eerst in met het goede en koppel opnieuw.` : 'Niet gekoppeld: bots kunnen op GitHub niets voor jou doen.'}</small></div>
@@ -1692,7 +1832,7 @@ async function renderInvites() {
 }
 
 async function showAdmin() {
-  S.view = 'admin'; render();
+  navStart(); S.view = 'admin'; render();
   const rows = await api('/api/admin/projects');
   const col = $('#col');
   col.innerHTML = `<div class="page"><h1>Beheer</h1><p class="muted">Alle projecten. Je ziet geen inhoud van projecten waar je geen lid van bent. Een gearchiveerd project is voor niemand toegankelijk; de gegevens blijven bewaard. Het geheugen per projectcomputer delen alle projecten samen (16 GB op de VM).</p><h2>Projecten</h2><div id="adm"></div></div>`;
@@ -1741,20 +1881,17 @@ async function start() {
   if (!S.me) { render(); return; }
   const qs = new URLSearchParams(location.search);
   const invite = qs.get('invite');
-  let target = Number(qs.get('project')) || null; const chat = Number(qs.get('chat')) || null;
   if (invite) {
-    try { target = (await api(`/api/invites/${encodeURIComponent(invite)}/accept`, { method: 'POST' })).project_id; toast('Je bent lid van het project'); } catch (e) { toast(e.message, true); }
+    try {
+      qs.set('project', (await api(`/api/invites/${encodeURIComponent(invite)}/accept`, { method: 'POST' })).project_id);
+      qs.delete('chat'); toast('Je bent lid van het project');
+    } catch (e) { toast(e.message, true); }
   }
-  if (invite || target || qs.get('github_error')) history.replaceState(null, '', '/');
   await loadProjects();
-  if (!target) { try { target = Number(localStorage.getItem('tb_project')) || null; } catch (e) {} }
-  if (target && S.projects.some((p) => p.id === target)) {
-    await openProject(target, chat);
-    if (qs.get('view') === 'settings') { S.view = 'settings'; render(); }  // back from linking GitHub
-  } else render();
+  await guard(applyUrl)(qs); // also replaces the URL by the clean one: invite, github and message are used once
   const ghError = qs.get('github_error');
   if (ghError) toast(`GitHub koppelen mislukt (${ghError})`, true);
-  else if (qs.get('view') === 'settings') toast('GitHub gekoppeld');
+  else if (qs.get('github')) toast('GitHub gekoppeld');
 }
 
 start();
