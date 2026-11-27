@@ -106,6 +106,13 @@ class DockerDirectSandbox(SandboxBase):
         _running.pop(project_id, None)
         await docker(["stop", "-t", "5", _name(project_id)], None, 60)
 
+    async def outdated(self, project_id: int) -> bool:
+        """Whether the project computer runs on an older image than the current one. A stopped one gets the new
+        image on its next start (ensure); a running one only after a stop."""
+        state = await docker(["inspect", "-f", "{{.State.Running}} {{.Config.Image}}", _name(project_id)], None, 30)
+        running, image = (state.output.split() + ["", ""])[:2]
+        return state.exit_code == 0 and running == "true" and image != _image()
+
     async def _git_worker(self, project_id, args, stdin) -> ExecResult:
         """A one-off container with the project's volume: the bots' processes cannot see the token."""
         name = _name(project_id)
@@ -145,6 +152,9 @@ class DockerSandbox:
 
     async def ensure(self, project_id):
         await self._post("/ensure", {"project_id": project_id})
+
+    async def outdated(self, project_id) -> bool:
+        return bool((await self._post("/outdated", {"project_id": project_id}))["outdated"])
 
     async def stop(self, project_id):
         await self._post("/stop", {"project_id": project_id})

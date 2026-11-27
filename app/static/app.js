@@ -1586,6 +1586,7 @@ function renderSettings() {
       <button class="btn primary">Opslaan</button></form>
     <h2>Automatische @mention <span class="beta">beta</span></h2><div id="automention"></div>
     <h2>Coding-runs</h2><div id="coding"></div>
+    <h2>Projectcomputer</h2><div id="computer"></div>
     <h2>Repo-koppeling</h2><div id="scm"></div>
     <h2>Leden</h2><div id="members"></div>
     ${owner ? '<h2>Uitnodigingslinks</h2><div id="invites"></div><div class="rowbtns"><button class="btn" id="newInvite">Nieuwe link</button></div>' : ''}
@@ -1598,6 +1599,7 @@ function renderSettings() {
   });
   renderAutoMention(owner);
   renderCoding(owner);
+  guard(renderComputer)();
   renderScm(owner);
   guard(renderMembers)(owner);
   if (owner) { guard(renderInvites)(); $('#newInvite').onclick = guard(async () => { await api(`/api/projects/${p.id}/invites`, { method: 'POST' }); await renderInvites(); }); }
@@ -1642,6 +1644,26 @@ function renderCoding(owner) {
   };
   f.onsubmit = guard(async (ev) => { ev.preventDefault(); await save(f.max.value === '' ? null : Number(f.max.value)); });
   $('#cadvice').onclick = guard(() => save(null));
+}
+
+// Restart the project computer (app/api/screen.py): it then runs on the newest image. Files stay; running bots stop.
+// Without a restart an outdated computer moves over by itself once no bot works in the project (app/idle.py).
+async function renderComputer() {
+  const p = S.project; const box = $('#computer');
+  if (!box) return;
+  const c = await api(`/api/projects/${p.id}/computer`);
+  if (S.project !== p) return;
+  const note = c.outdated
+    ? `Er staat een nieuwere versie klaar. De computer gaat vanzelf over zodra er geen bot bezig is${c.busy ? ' (nu is er een bot bezig)' : ''}, of herstart hem nu.`
+    : 'Draait op de nieuwste versie.';
+  box.innerHTML = `<div class="li"><div class="tx">${c.outdated ? 'Nieuwere versie beschikbaar' : 'Actueel'}<small>${note} Bestanden blijven staan; lopend werk van bots stopt.</small></div>
+    <div class="li-act"><button class="btn sm ${c.outdated ? 'primary' : ''}" id="restartComputer">Herstarten</button></div></div>`;
+  $('#restartComputer').onclick = guard(async () => {
+    if (!confirm(c.busy ? 'Er is een bot bezig; die stopt. Projectcomputer herstarten?' : 'Projectcomputer herstarten?')) return;
+    const b = $('#restartComputer'); b.disabled = true; b.textContent = 'Herstarten…';
+    try { await api(`/api/projects/${p.id}/computer/restart`, { method: 'POST' }); toast('Projectcomputer herstart'); }
+    finally { await renderComputer(); }
+  });
 }
 
 function renderScm(owner) {

@@ -13,7 +13,7 @@ from fastapi import APIRouter, Depends, HTTPException, WebSocket
 from pydantic import BaseModel
 from sqlmodel import Session
 
-from .. import access, browser, config, db
+from .. import access, agent, browser, config, db, events, idle
 from ..auth import current_user
 from ..sandbox import get_sandbox
 
@@ -36,6 +36,32 @@ async def screen_status(project_id: int, user: db.User = Depends(current_user),
                         session: Session = Depends(db.get_session)):
     access.member_project(session, user, project_id)
     return _answer(await browser.screen_status(get_sandbox(), project_id))
+
+
+@router.get("/projects/{project_id}/computer")
+async def computer_status(project_id: int, user: db.User = Depends(current_user),
+                          session: Session = Depends(db.get_session)):
+    """Whether the project computer runs on an older image, and whether a bot works there now."""
+    access.member_project(session, user, project_id)
+    try:
+        outdated = await get_sandbox().outdated(project_id)
+    except Exception:
+        outdated = False
+    return {"outdated": outdated, "busy": idle.busy(session, project_id)}
+
+
+@router.post("/projects/{project_id}/computer/restart")
+async def restart_computer(project_id: int, user: db.User = Depends(current_user),
+                           session: Session = Depends(db.get_session)):
+    """Restart the project computer on the current image. Files stay; the bots' running work is stopped."""
+    access.member_project(session, user, project_id)
+    await agent.stop_project_turns(project_id)
+    sandbox = get_sandbox()
+    await sandbox.stop(project_id)
+    await sandbox.ensure(project_id)
+    events.publish(project_id, {"type": "screen", "on": False})
+    log.info("project %s: computer restarted by user %s", project_id, user.id)
+    return {"ok": True}
 
 
 @router.post("/projects/{project_id}/screen")

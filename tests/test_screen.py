@@ -222,3 +222,53 @@ def test_sandboxd_relays_the_screen_through_docker_exec(monkeypatch):
             with c.websocket_connect("/vnc/0") as ws:
                 ws.receive_bytes()
     assert seen["argv"] == ("docker", "exec", "-i", "tb-p7", "tb-browser", "vnc-pipe")
+
+
+# ---------------------------------------------------------------- moving to a new image
+
+def test_restart_moves_the_computer_to_the_new_image(login, fake):
+    calls = []
+
+    async def outdated(pid):
+        return True
+
+    async def stop(pid):
+        calls.append(("stop", pid))
+
+    async def ensure(pid):
+        calls.append(("ensure", pid))
+    fake.outdated, fake.stop, fake.ensure = outdated, stop, ensure
+    (a,), pid, _ = setup_project(login, "a@ict.nl")
+    assert a.get(f"/api/projects/{pid}/computer").json() == {"outdated": True, "busy": False}
+    assert a.post(f"/api/projects/{pid}/computer/restart").json() == {"ok": True}
+    assert calls == [("stop", pid), ("ensure", pid)]
+    other = login("y@ict.nl")
+    assert other.post(f"/api/projects/{pid}/computer/restart").status_code in (403, 404)
+    assert len(calls) == 2
+
+
+def test_outdated_computers_move_over_only_when_no_bot_is_busy(login):
+    from app import db, idle
+    from sqlmodel import Session
+    (a,), pid, chat = setup_project(login, "a@ict.nl")
+    stopped = []
+
+    class Sb:
+        async def outdated(self, p):
+            return p == pid
+
+        async def stop(self, p):
+            stopped.append(p)
+    with Session(db.get_engine()) as s:
+        bot = db.Bot(project_id=pid, name="b", handle="b", created_by=1)
+        s.add(bot)
+        s.commit()
+        turn = db.Turn(bot_id=bot.id, chat_id=chat, requested_by=1, status="running")
+        s.add(turn)
+        s.commit()
+        tid = turn.id
+    assert run(idle.refresh_outdated_projects(Sb())) == [] and stopped == []
+    with Session(db.get_engine()) as s:
+        s.get(db.Turn, tid).status = "done"
+        s.commit()
+    assert run(idle.refresh_outdated_projects(Sb())) == [pid] and stopped == [pid]

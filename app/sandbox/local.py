@@ -17,6 +17,10 @@ class LocalSandbox(SandboxBase):
     async def set_memory(self, project_id: int, gb: int) -> None:
         """Local processes have no memory limit."""
 
+    async def outdated(self, project_id: int) -> bool:
+        """The local backend has no images."""
+        return False
+
     async def stop(self, project_id: int) -> None:
         await self._exec(project_id, ["bash", "-c", f"{self._tmux(project_id)} kill-server 2>/dev/null; true"],
                          None, {}, 10)
