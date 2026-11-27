@@ -4,7 +4,8 @@
 `tb-p<id>` with volume `tb-p<id>` per project. Image, limits, network and runtime come from sandboxd's
 own environment, never from a request.
 
-`DockerSandbox` is what the app uses: the same interface, forwarded to sandboxd over its Unix socket.
+`DockerSandbox` is what the app uses: the same interface, forwarded to sandboxd over its Unix socket, or over
+HTTPS with a bearer token when sandboxd runs on another host (TB_SANDBOXD_URL).
 """
 import asyncio
 import base64
@@ -126,15 +127,30 @@ class DockerDirectSandbox(SandboxBase):
         return await docker(args + [_name(project_id), *argv], stdin, timeout + 5)
 
 
-class DockerSandbox:
-    """The app's side: every call goes to sandboxd."""
+def _is_loopback(url: str) -> bool:
+    host = httpx.URL(url).host
+    return host in ("localhost", "127.0.0.1", "::1")
 
-    def __init__(self, socket_path: str):
-        self.socket_path = socket_path
+
+class DockerSandbox:
+    """The app's side: every call goes to sandboxd, local (Unix socket) or remote (url + token)."""
+
+    def __init__(self, socket_path: str = "", *, url: str = "", token: str = "", ca: str = ""):
+        if url and not token:
+            raise ValueError("TB_SANDBOXD_TOKEN is verplicht bij een sandboxd op een andere host")
+        if url and not url.startswith("https://") and not _is_loopback(url):
+            raise ValueError("sandboxd op een andere host gaat alleen over https")
+        self.socket_path, self.url, self.token, self.ca = socket_path, url.rstrip("/"), token, ca
+
+    def _client(self, timeout: float) -> httpx.AsyncClient:
+        if self.url:
+            return httpx.AsyncClient(base_url=self.url, timeout=timeout, verify=self.ca or True,
+                                     headers={"Authorization": f"Bearer {self.token}"})
+        transport = httpx.AsyncHTTPTransport(uds=self.socket_path)
+        return httpx.AsyncClient(transport=transport, base_url="http://sandboxd", timeout=timeout)
 
     async def _post(self, path: str, body: dict, timeout: float = 120) -> dict:
-        transport = httpx.AsyncHTTPTransport(uds=self.socket_path)
-        async with httpx.AsyncClient(transport=transport, base_url="http://sandboxd", timeout=timeout) as c:
+        async with self._client(timeout) as c:
             r = await c.post(path, json=body)
         if r.status_code == 400:
             raise ValueError(r.json().get("detail", "ongeldig pad"))

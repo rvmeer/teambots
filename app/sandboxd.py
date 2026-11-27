@@ -1,14 +1,23 @@
-"""sandboxd: the only process with the Docker socket. It has no network and listens on a Unix socket
-shared with the app alone, offering a narrow API on project containers `tb-p<id>`.
+"""sandboxd: the only process with the Docker socket, offering a narrow API on project containers `tb-p<id>`.
+
+On the same host as the app it has no network and listens on a Unix socket shared with the app alone:
 
     uvicorn app.sandboxd:app --uds /run/teambots/sandboxd.sock
+
+On its own host (a sandbox VM, or a Hetzner server behind WireGuard) it listens on a private address over TLS,
+and every call except /health needs `Authorization: Bearer $TB_SANDBOXD_TOKEN`:
+
+    TB_SANDBOXD_LISTEN=10.60.1.5:8443 TB_SANDBOXD_TOKEN=... TB_SANDBOXD_TLS_CERT=... TB_SANDBOXD_TLS_KEY=... \
+        python -m app.sandboxd
 """
 import base64
+import hmac
 import os
 from dataclasses import asdict
 from typing import Literal
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from .sandbox.docker import DockerDirectSandbox
@@ -82,6 +91,17 @@ class WriteReq(PathReq):
 def create_app() -> FastAPI:
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
     sb = DockerDirectSandbox()
+    token = os.environ.get("TB_SANDBOXD_TOKEN", "")
+
+    if token:
+        expected = f"Bearer {token}".encode()
+
+        @app.middleware("http")
+        async def require_token(request: Request, call_next):
+            if request.url.path != "/health" and not hmac.compare_digest(
+                    request.headers.get("authorization", "").encode(), expected):
+                return JSONResponse({"detail": "niet toegestaan"}, status_code=401)
+            return await call_next(request)
 
     async def files(coro):
         try:
@@ -154,3 +174,26 @@ def create_app() -> FastAPI:
 
 
 app = create_app()
+
+
+def _listen_config() -> dict:
+    """uvicorn settings for TCP mode; refuses to listen without a token, or without TLS off loopback."""
+    host, _, port = os.environ.get("TB_SANDBOXD_LISTEN", "").rpartition(":")
+    if not host or not port.isdigit():
+        raise SystemExit("TB_SANDBOXD_LISTEN=<ip>:<poort> ontbreekt")
+    if len(os.environ.get("TB_SANDBOXD_TOKEN", "")) < 32:
+        raise SystemExit("TB_SANDBOXD_TOKEN (minstens 32 tekens) is verplicht als sandboxd op het netwerk luistert")
+    if host in ("0.0.0.0", "::", "[::]"):
+        raise SystemExit("luister op het private adres (VNet of WireGuard), niet op alle adressen")
+    cert, key = os.environ.get("TB_SANDBOXD_TLS_CERT", ""), os.environ.get("TB_SANDBOXD_TLS_KEY", "")
+    if not (cert and key) and host not in ("127.0.0.1", "localhost", "::1"):
+        raise SystemExit("TB_SANDBOXD_TLS_CERT en TB_SANDBOXD_TLS_KEY zijn verplicht buiten loopback")
+    cfg = {"host": host.strip("[]"), "port": int(port)}
+    if cert and key:
+        cfg |= {"ssl_certfile": cert, "ssl_keyfile": key}
+    return cfg
+
+
+if __name__ == "__main__":
+    import uvicorn
+    uvicorn.run("app.sandboxd:app", **_listen_config())

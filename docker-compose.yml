@@ -38,7 +38,8 @@ services:
       TB_SANDBOXD_SOCKET: /run/teambots/sandboxd.sock
       TB_BRIDGE: "1"
     # The bridge for coding agents, on the tb-sandbox gateway only: project containers reach it, nothing else.
-    ports: ["172.30.0.1:8091:8091"]
+    # With sandboxd on its own host, TB_BRIDGE_BIND is this VM's private IP (VNet or WireGuard), never 0.0.0.0.
+    ports: ["${TB_BRIDGE_BIND:-172.30.0.1}:8091:8091"]
     volumes:
       - /datadisk/teambots/data:/data
       - sandboxd-run:/run/teambots

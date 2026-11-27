@@ -16,6 +16,8 @@
 | `TB_DEV_LOGIN` | `1` enables the development login. Never on a server |
 | `TB_BRIDGE`, `TB_BRIDGE_PORT` | `1` starts the bridge for coding agents (default port 8091) |
 | `TB_BRIDGE_URL` | How a project container reaches the bridge (default `http://172.30.0.1:8091`) |
+| `TB_SANDBOXD_URL`, `TB_SANDBOXD_TOKEN`, `TB_SANDBOXD_CA` | sandboxd on another host (`https://<private ip>:8443`, see `docker-compose.sandbox-host.yml`). Wins over `TB_SANDBOXD_SOCKET`; token required, same value as on the sandbox host |
+| `TB_BRIDGE_BIND` | Compose: address the bridge port is published on (default `172.30.0.1`; with a separate sandbox host the web VM's private IP) |
 | `APPLICATIONINSIGHTS_CONNECTION_STRING` | Sends traces, metrics and logs to Application Insights (set by `deploy.sh`); unset: stdout only |
 | `TB_LOG_LEVEL` | Level of the `app.*` loggers (default `INFO`) |
 | `TB_VERSION` | Shown as `service.version` in telemetry (the image tag, set by `deploy.sh`) |
