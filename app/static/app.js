@@ -420,6 +420,8 @@ function onEvent(e) {
     if (c && c.unread) { c.unread = 0; renderSide(); syncUnread(); }
   } else if (['bots', 'chats', 'project', 'members'].includes(e.type)) {
     guard(refreshProject)();
+  } else if (e.type === 'secrets' && S.view === 'settings' && !document.querySelector('#secrets form')) {
+    guard(renderSecrets)();
   } else if (e.type === 'screen') {
     if (S.screenOn !== !!e.on) { S.screenOn = !!e.on; renderSide(); }
     if (S.screenView) S.screenView(!!e.on);
@@ -1722,6 +1724,7 @@ function renderSettings() {
     <h2>Automatische @mention <span class="beta">beta</span></h2><div id="automention"></div>
     <h2>Coding-runs</h2><div id="coding"></div>
     <h2>Projectcomputer</h2><div id="computer"></div>
+    <h2>Geheimen</h2><div id="secrets"></div>
     <h2>Repo-koppeling</h2><div id="scm"></div>
     <h2>Leden</h2><div id="members"></div>
     ${owner ? '<h2>Uitnodigingslinks</h2><div id="invites"></div><div class="rowbtns"><button class="btn" id="newInvite">Nieuwe link</button></div>' : ''}
@@ -1735,6 +1738,7 @@ function renderSettings() {
   renderAutoMention(owner);
   renderCoding(owner);
   guard(renderComputer)();
+  guard(renderSecrets)();
   renderScm(owner);
   guard(renderMembers)(owner);
   if (owner) { guard(renderInvites)(); $('#newInvite').onclick = guard(async () => { await api(`/api/projects/${p.id}/invites`, { method: 'POST' }); await renderInvites(); }); }
@@ -1799,6 +1803,73 @@ async function renderComputer() {
     try { await api(`/api/projects/${p.id}/computer/restart`, { method: 'POST' }); toast('Projectcomputer herstart'); }
     finally { await renderComputer(); }
   });
+}
+
+// Secrets for the bots (app/api/project_secrets.py), written to /workspace/.secrets/<name>.env on the project computer.
+// Members see names and keys; owners add, change and delete them inline. A value never comes back from the server:
+// an empty value field keeps the value a key has now.
+async function renderSecrets() {
+  const p = S.project; const owner = p.role === 'owner';
+  const list = await api(`/api/projects/${p.id}/secrets`);
+  const box = $('#secrets'); if (!box || S.project !== p) return;
+  box.replaceChildren(h(`<small class="muted secnote">Voor API-sleutels en wachtwoorden die bots nodig hebben, zonder ze in de chat te zetten. Bots lezen ze uit het bestand; een waarde die in hun uitvoer opduikt wordt gemaskeerd. Waarden zijn na opslaan niet meer te zien.${owner ? '' : ' Alleen een eigenaar kan geheimen toevoegen of wijzigen.'}</small>`));
+  if (!list.length) box.append(h('<div class="none">Nog geen geheimen.</div>'));
+  for (const sec of list) {
+    const row = h(`<div class="li"><div class="tx"><code>${esc(sec.name)}</code> <small>${sec.keys.map(esc).join(', ')} · ${esc(sec.path)}<br>gezet door ${esc(sec.updated_by || '?')}, ${esc(new Date(sec.updated_at).toLocaleString('nl-NL'))}</small></div>
+      ${owner ? '<div class="li-act"><button class="btn sm" data-e>Wijzigen</button><button class="btn sm danger" data-d>Verwijderen</button></div>' : ''}</div>`);
+    if (owner) {
+      row.querySelector('[data-e]').onclick = () => secretEditor(row, sec);
+      row.querySelector('[data-d]').onclick = guard(async () => {
+        if (!confirm(`Geheim ${sec.name} verwijderen? Bots die het gebruiken werken dan niet meer.`)) return;
+        await api(`/api/projects/${p.id}/secrets/${encodeURIComponent(sec.name)}`, { method: 'DELETE' });
+        toast('Verwijderd'); await renderSecrets();
+      });
+    }
+    box.append(row);
+  }
+  if (owner) {
+    const add = h('<div class="rowbtns"><button class="btn" type="button">Nieuw geheim</button></div>');
+    add.firstElementChild.onclick = () => secretEditor(add, null);
+    box.append(add);
+  }
+}
+
+// The inline editor replaces the row (or the "Nieuw geheim" button) it was opened from; Annuleren puts it back.
+function secretEditor(anchor, sec) {
+  const p = S.project;
+  const open = $('#secrets form'); if (open) open.querySelector('[data-cancel]').click();
+  const f = h(`<form class="secedit" autocomplete="off">
+    ${sec ? `<div class="sechead"><code>${esc(sec.name)}</code> <small class="muted">${esc(sec.path)}</small></div>`
+      : '<label class="field"><span>Naam</span><input name="name" required pattern="[a-z0-9][a-z0-9_\\-]{0,39}" placeholder="gmail" autocapitalize="off" spellcheck="false"><small>Wordt /workspace/.secrets/&lt;naam&gt;.env. Kleine letters, cijfers, - en _.</small></label>'}
+    <div class="seckeys"></div>
+    <div class="rowbtns"><button type="button" class="btn sm" data-add>+ Sleutel</button></div>
+    <div class="rowbtns"><button class="btn primary">Opslaan</button><button type="button" class="btn" data-cancel>Annuleren</button></div></form>`);
+  const keys = f.querySelector('.seckeys');
+  const line = (key = '', existing = false) => {
+    const r = h(`<div class="secrow"><input class="mono" data-k placeholder="SLEUTEL" value="${esc(key)}" autocapitalize="off" spellcheck="false" required>
+      <input type="password" data-v placeholder="${existing ? 'ongewijzigd' : 'waarde'}" autocomplete="new-password" ${existing ? '' : 'required'}>
+      <button type="button" class="btn sm" data-x title="Sleutel weghalen">×</button></div>`);
+    r.dataset.existing = existing ? key : '';
+    r.querySelector('[data-x]').onclick = () => r.remove();
+    keys.append(r);
+    return r;
+  };
+  if (sec) sec.keys.forEach((k) => line(k, true)); else line();
+  f.querySelector('[data-add]').onclick = () => line().querySelector('[data-k]').focus();
+  f.querySelector('[data-cancel]').onclick = () => f.replaceWith(anchor);
+  f.onsubmit = guard(async (ev) => {
+    ev.preventDefault();
+    const name = sec ? sec.name : f.name.value.trim();
+    const entries = [...keys.querySelectorAll('.secrow')].map((r) => {
+      const key = r.querySelector('[data-k]').value.trim(); const value = r.querySelector('[data-v]').value;
+      // Unchanged and still under the same key: keep the stored value.
+      return { key, value: value === '' && r.dataset.existing === key ? null : value };
+    });
+    await api(`/api/projects/${p.id}/secrets/${encodeURIComponent(name)}`, { method: 'PUT', body: { entries } });
+    toast(`Opgeslagen in /workspace/.secrets/${name}.env`); await renderSecrets();
+  });
+  anchor.replaceWith(f);
+  (f.name || f.querySelector('[data-v]'))?.focus();
 }
 
 function renderScm(owner) {

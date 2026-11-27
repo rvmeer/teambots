@@ -24,7 +24,7 @@ from zoneinfo import ZoneInfo
 
 from sqlmodel import Session, select
 
-from . import bridge, config, db, people, telemetry, tools
+from . import bridge, config, db, people, project_secrets, telemetry, tools
 from .sandbox.base import cpus_for_memory
 
 BRIDGE_URL = os.environ.get("TB_BRIDGE_URL", f"http://172.30.0.1:{bridge.PORT}")
@@ -103,6 +103,9 @@ so scm_push works as usual.
 - When you lack information or need a decision, ask the person whose role fits with their @handle in your final \
 answer and stop there; their next message in the chat comes back to you.
 - Azure DevOps works through the teambots MCP tools (scm_*), never with git credentials of your own.
+- Secrets the team set under Instellingen > Geheimen (API keys, passwords) are in {workspace}/.secrets/<name>.env. \
+Load them in your script (`set -a; . <file>; set +a`, or dotenv) and never print, copy or commit them. Missing a \
+key? Ask a project owner to add it there, never to paste it in the chat.
 - Other chats of this project: list them with the teambots MCP tool list_chats, read one with read_chat and place a \
 message in one with post_chat. Naming another bot with @handle in your final answer or a posted message starts \
 that bot for the same person; only do that when you want it to act.
@@ -401,7 +404,7 @@ async def run(session: Session, ctx: tools.TurnContext, cancel: asyncio.Event) -
                         progress.tool_result(block.get("tool_use_id", ""), str(out))
                         step = steps.get(block.get("tool_use_id", ""))
                         if step is not None:
-                            step.meta = {**step.meta, "output": str(out)[:OUTPUT_LIMIT]}
+                            step.meta = {**step.meta, "output": project_secrets.mask(session, pid, str(out)[:OUTPUT_LIMIT])}
                             session.add(step)
                             session.commit()
                             _publish_message(session, pid, step, "message_update")
