@@ -25,3 +25,5 @@ Elk besluit is een los bestand: context, besluit, gevolgen, en waar het in de co
 | [019](019-compute-loskoppelen.md) | *Voorstel:* website en projectcomputers loskoppelen | 26-11 | #37 Vps |
 | [020](020-automatische-modelselector.md) | *Geparkeerd:* automatische modelselector | 26-11 | #40 Model router |
 | [021](021-beurten-overleven-een-herstart.md) | Beurten overleven een herstart van de app | 27-11 | #1 algemeen |
+| [022](022-mcp-server-met-api-keys.md) | MCP-server voor assistenten met persoonlijke API-keys | 27-11 | #33 mcp + oauth |
+| [023](023-alleen-at-als-de-bot-iets-moet-doen.md) | `@handle` alleen als de bot iets moet doen | 27-11 | #45 documentatie |

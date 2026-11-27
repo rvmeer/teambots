@@ -8,3 +8,4 @@ Hoe TeamBots in elkaar zit: de onderdelen, hoe een beurt loopt en hoe projectcom
 | [componenten.md](componenten.md) | De modules in `app/` en wat ze doen |
 | [beurt.md](beurt.md) | Een beurt van bericht tot antwoord (sequentiediagram) |
 | [sandbox-en-netwerk.md](sandbox-en-netwerk.md) | Projectcomputers, sandboxd, git-worker, bridge, netwerkregels en het doelbeeld project-pod |
+| [endpoints.md](endpoints.md) | Alle HTTP-endpoints: Caddy, app, `/api/v1`, `/mcp`, bridge, sandboxd |
