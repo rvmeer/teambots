@@ -11,4 +11,4 @@
 - **Swagger UI standaard uit** (`TB_ENABLE_DOCS=1` zet `/api/v1/docs` aan). De docs van de hele app blijven uit.
 
 ## Vervolg
-Opgelost in [022](022-mcp-server-met-api-keys.md): persoonlijke API-keys en een MCP-server op `/mcp`. OAuth staat nog in PR 97711.
+Opgelost in [022](022-mcp-server-met-api-keys.md): persoonlijke API-keys en een MCP-server op `/mcp`. Sinds PR 97711 ook OAuth en de schrijftool `chat_post`.

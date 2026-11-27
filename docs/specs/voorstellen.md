@@ -7,8 +7,7 @@ Ontwerpen uit de chats die nog niet op `main` staan. Wordt er een gebouwd, dan v
 | Website en projectcomputers loskoppelen (sandbox-VM, Hetzner, `compute_target`) | voorgesteld, wacht op Koen | #37 Vps | [besluit 019](../decisions/019-compute-loskoppelen.md) |
 | Automatische modelselector (snel/normaal/diep) | on hold | #40 Model router | [besluit 020](../decisions/020-automatische-modelselector.md) |
 | Project-pod (netwerk, harness, agent) met Tailscale | besloten, nog te bouwen | #19 Tailscale | [besluit 001](../decisions/001-project-pod.md) |
-| OAuth voor de MCP-server (de API-keys staan op `main`, [022](../decisions/022-mcp-server-met-api-keys.md)) | in PR 97711 | #33 mcp + oauth | `feature/mcp-oauth` |
-| Schrijvende MCP-tools (`chat_post` met herkomst) | idee | #33 | [mcp.md](mcp.md) |
+| Meer schrijvende MCP-tools (OAuth en `chat_post` staan sinds 27-11 op `main`, [mcp.md](mcp.md)) | idee | #33 mcp + oauth | [022](../decisions/022-mcp-server-met-api-keys.md) |
 | Inbox over projecten heen | on hold | #33 | — |
 | Inloggen met meerdere identity providers | nog niet klaar | #33 | — |
 | Status per chat: beschrijving, deliverables, scheduler | idee | #29 status | — |
@@ -18,7 +17,7 @@ Ontwerpen uit de chats die nog niet op `main` staan. Wordt er een gebouwd, dan v
 | Web en worker scheiden (stap 3 van [021](../decisions/021-beurten-overleven-een-herstart.md)): een UI-uitrol raakt de bots niet | volgende stap | #1 | — |
 | Scherm voor bots: headless browser + screenshot, `drawio_render`, later computer use en noVNC op aanvraag; internet mag, met banner | in de maak | #44 computer display | — |
 | Kennisbank: `/workspace/knowledge` als git-repo zonder remote; Claude Code memory en skills via symlinks; review-hooks om te leren van gesprekken | ontwerp | #46 Skills | — |
-| Documenten-pagina: markdown lezen en direct aanpassen (Claude-achtige review), één worktree per repo per persoon; "deliverables" geschrapt door Koen | ontwerp, stap 1 | #38 md review tool | — |
+| Documenten-pagina, vervolg na fase 1 (fase 1 en opmerkingen per regel staan sinds 27-11 op `main`, PR 97747; zie [bestanden-en-diagrammen.md](bestanden-en-diagrammen.md)); "deliverables" geschrapt door Koen | vervolgfasen | #38 md review tool | `docs/superpowers/specs/2026-11-26-md-editor-design.md` |
 | Spraak: test van Grok Voice 3.0 en gpt-realtime-2.1 (Azure Voice Live) op latency, prijs en Nederlands; wacht op keys (`XAI_API_KEY`, Azure OpenAI) | onderzoek | #35 voice 2 voice | roadmap 333075 |
 | Coding-opdracht hervatten na goedkeuring (`claude --resume`) | idee | #37 | [besluit 019](../decisions/019-compute-loskoppelen.md) |
 
@@ -29,7 +28,7 @@ De roadmap staat als [Epic 333053 "TeamBots roadmap"](https://dev.azure.com/ictn
 
 | Item | Stand |
 |---|---|
-| [333076 Externe API](https://dev.azure.com/ictnv/Center%20of%20Innovation/_workitems/edit/333076) | `/api/v1` en MCP met API-keys op `main`; OAuth in PR. De PWA is al klaar ([017](../decisions/017-pwa-zonder-offline-cache.md)) |
+| [333076 Externe API](https://dev.azure.com/ictnv/Center%20of%20Innovation/_workitems/edit/333076) | `/api/v1` en MCP (API-keys, OAuth, `chat_post`) op `main`. De PWA is al klaar ([017](../decisions/017-pwa-zonder-offline-cache.md)) |
 | [333064 Bots die zelf bepalen of ze reageren](https://dev.azure.com/ictnv/Center%20of%20Innovation/_workitems/edit/333064) | deels: auto-mention ([009](../decisions/009-automatische-mention.md)) |
 | [333065 Overdracht tussen bots](https://dev.azure.com/ictnv/Center%20of%20Innovation/_workitems/edit/333065) | deels: `post_chat` en `@handle` door bots ([011](../decisions/011-bots-lezen-en-posten-in-andere-chats.md), [023](../decisions/023-alleen-at-als-de-bot-iets-moet-doen.md)) |
 | [333072 Kosten en budgetten](https://dev.azure.com/ictnv/Center%20of%20Innovation/_workitems/edit/333072) | meten kan (metrics in App Insights, [015](../decisions/015-observability-otel-app-insights.md)); geen overzicht of budget |
