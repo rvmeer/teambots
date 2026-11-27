@@ -31,6 +31,7 @@ async function showDocs() {
   docsLoadTabs();
   if (D.cur && !D.files[D.cur]) await docFetch(D.cur).catch(() => docClose(D.cur, true));
   renderDocs();
+  docLoadWorktrees();
   if (!D.list) { D.list = await api(`/api/projects/${S.project.id}/docs`); if (S.view === 'docs' && $('#dtree')) renderDocTree(); }
 }
 
@@ -101,7 +102,9 @@ function renderDocs() {
   const nOpen = C[D.cur] ? C[D.cur].threads.filter((t) => t.status === 'open').length : 0;
   body.append(h(`<div class="dhead"><span class="crumb grow">${crumb}</span>
     ${nOpen ? `<button class="tag dctag" title="Toon de opmerkingen in de bron">${nOpen} ${nOpen === 1 ? 'opmerking' : 'opmerkingen'}</button>` : ''}
-    ${f.readonly ? '<span class="tag" title="Bestanden in /workspace/repos bewerk je straks via een worktree">Alleen lezen</span>' : ''}
+    ${f.readonly && /^repos\//.test(D.cur) ? '<button class="btn sm" id="dwt" title="Een eigen worktree en branch voor jou in deze repo, met een eigen chat; meerdere bestanden komen in één branch en PR">Bewerken in worktree</button>'
+    : f.readonly ? '<span class="tag">Alleen lezen</span>' : ''}
+    ${docWorktreeTag(D.cur)}
     <div class="seg">
       <button data-m="source" class="${mode === 'source' ? 'on' : ''}" title="Bron met regelnummers">Bron</button>
       <button data-m="preview" class="${mode === 'preview' ? 'on' : ''}" title="Opgemaakt">Voorbeeld</button>
@@ -118,6 +121,8 @@ function renderDocs() {
     });
     body.append(bar);
   }
+  const wtb = body.querySelector('#dwt'); if (wtb) wtb.onclick = guard(() => docEditInWorktree(D.cur));
+  const wtc = body.querySelector('.dwtchat'); if (wtc) wtc.onclick = guard(() => openChat(+wtc.dataset.chat));
   const ct = body.querySelector('.dctag'); if (ct) ct.onclick = () => { f.mode = 'source'; renderDocs(); };
   body.querySelectorAll('.seg button').forEach((b) => { b.onclick = () => { f.mode = b.dataset.m; renderDocs(); }; });
   $('#dmore').onclick = (ev) => {
@@ -569,4 +574,45 @@ function docOnEvent(e) {
     docCommentsSoon(path);
     if (e.type === 'turn' && !isLive(e.turn)) guard(docRefresh)(path);
   }
+}
+
+// ---------------------------------------------------------------- repo files through a worktree
+// A file in /workspace/repos is edited in your own worktree (work/chat-<id>/<repo>) on your own branch, with its own
+// chat; committing, pushing and the PR are asked of a bot there.
+const WT_DOC = /^work\/chat-(\d+)\/([^/]+)\//;
+D.wts = null;
+
+function docLoadWorktrees() {
+  api(`/api/projects/${S.project.id}/worktrees`).then((w) => {
+    D.wts = w;
+    if (S.view === 'docs' && D.cur && WT_DOC.test(D.cur)) docRerender();
+  }).catch(() => {});
+}
+
+function docWorktreeTag(path) {
+  const m = path && path.match(WT_DOC);
+  if (!m) return '';
+  const w = (D.wts || []).find((x) => path.startsWith(x.path + '/'));
+  const chat = S.project && S.project.chats.find((c) => c.id === +m[1]);
+  return `<span class="tag" title="Worktree /workspace/work/chat-${m[1]}/${esc(m[2])}">⎇ ${esc(w ? w.branch || 'losse commit' : m[2])}${w && w.dirty ? ' · gewijzigd' : ''}</span>
+    ${chat ? `<button class="btn sm dwtchat" data-chat="${chat.id}" title="Vraag hier een bot om te committen, pushen of een PR te maken"># ${esc(chat.name)}</button>` : ''}`;
+}
+
+async function docEditInWorktree(path) {
+  const w = await api(`/api/projects/${S.project.id}/doc/worktree`, { method: 'POST', body: { path } });
+  await refreshProject();
+  if (!w.exists) {
+    toast(`Worktree klaar op ${w.branch}, maar daar bestaat ${baseName(path)} (nog) niet: die branch start vanaf de hoofdbranch van origin.`, true);
+    return;
+  }
+  const i = D.tabs.indexOf(path);
+  if (i >= 0) { D.tabs.splice(i, 1); delete D.files[path]; }  // the read-only copy makes way for the editable one
+  D.list = null;
+  D.wts = [...(D.wts || []).filter((x) => x.path !== w.worktree), { path: w.worktree, branch: w.branch, chat_id: w.chat_id }];
+  await openDoc(w.path);
+  D.files[w.path].mode = 'edit';
+  docLoadWorktrees();
+  renderDocs();
+  toast(`Bewerk je kopie op branch ${w.branch}. Vraag in # ${S.project.chats.find((c) => c.id === w.chat_id)?.name || 'de chat'} een bot om te committen en een PR te maken.`);
+  D.list = await api(`/api/projects/${S.project.id}/docs`); renderDocTree();
 }
