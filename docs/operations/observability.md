@@ -1,5 +1,7 @@
 # Observability
 
+> **Stand 26-11:** de app-kant staat op `main`, maar de infra (Log Analytics, App Insights) is met PR 97708 even teruggedraaid zodat de app weer uitrolt. Er komt dus nog geen telemetrie binnen. Aanzetten: een Owner draait `./scripts/deploy.sh` en merget `infra/observability`. Zie [besluit 015](../decisions/015-observability-otel-app-insights.md).
+
 TeamBots sends traces, metrics and logs with OpenTelemetry to Application Insights `appi-teambots`. The data is
 stored in the Log Analytics workspace `log-teambots` (both in `rg-teambots`; 30 days, a daily cap of 1 GB, see the
 `logRetentionDays` and `logDailyCapGb` parameters in `infra/main.bicep`).
