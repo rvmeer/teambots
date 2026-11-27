@@ -1,5 +1,8 @@
 # Uitrollen en CI/CD
 
+![Van PR naar productie](../diagrams/uitrol.png)
+[uitrol.drawio](../diagrams/uitrol.drawio) — zie ook [besluit 013](../decisions/013-infra-wijziging-stopt-pipeline.md) en [018](../decisions/018-deploy-overlay.md).
+
 Zie ook [besluit 013](../decisions/013-infra-wijziging-stopt-pipeline.md).
 
 ## Running locally

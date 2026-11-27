@@ -7,6 +7,7 @@ Stand: `main` op 26-11-2026. De [README](../README.md) in de root is de korte ke
 | [architecture/](architecture/README.md) | **Design**: hoe het in elkaar zit, met diagrammen | [overzicht](architecture/overzicht.md) |
 | [specs/](specs/README.md) | **Specs**: wat elke feature doet, regels, code | [bots](specs/bots.md) |
 | [decisions/](decisions/README.md) | **Besluiten** (ADR's) uit de chats, met datum en chat | [index](decisions/README.md) |
+| [specs/voorstellen.md](specs/voorstellen.md) | **Voorstellen**: wat ontworpen is maar nog niet gebouwd | — |
 | [operations/](operations/README.md) | **Beheer**: uitrollen, configuratie, GitHub App, observability | [uitrollen](operations/uitrollen.md) |
 | [plans/](plans/) | **Voorstellen** die nog niet gebouwd zijn (o.a. geparkeerd) | [modelselector](plans/model-router.md) |
 | [diagrams/](diagrams/README.md) | Alle `.drawio` + `.png` en hun generatoren | — |
