@@ -27,6 +27,20 @@ Wat de webapp zelf doet, los van chats en bots. Stand `main` 27-11-2026.
 
 Code: `inline()` in `app/static/app.js`. PR 97709.
 
+## URL en terug-knop (chat #51)
+- De URL zegt steeds wat je ziet, zodat *terug*/*vooruit*, vernieuwen en een link delen werken:
+
+  | Je ziet | URL |
+  |---|---|
+  | Chat | `/?project=12&chat=34` (met `&message=56` scrolt naar dat bericht en licht het op) |
+  | Bestanden | `/?project=12&view=files&path=<map>&open=<bestand>` |
+  | Documenten | `/?project=12&view=docs&doc=<pad>` |
+  | Instellingen / Beheer | `/?project=12&view=settings` / `/?view=admin` |
+- Elke navigatie door de gebruiker (project, chat, pagina, map, bestand, documenttabblad) geeft één history-item; binnenkomende berichten, scrollen en uitklappen niet. Ook de paginatitel volgt (`# chat · project · TeamBots`).
+- *Terug* sluit eerst een overlay: de zijbalk op de telefoon, het **Scherm** en de **draw.io-editor** (bij niet-opgeslagen wijzigingen eerst een vraag). Navigeren vanuit de open zijbalk laat geen loze terug-stap achter.
+- Onbekend project of chat in de URL: melding en terugvallen op het laatste project; de URL wordt gecorrigeerd. Na inloggen kom je terug op de URL waar je heen wilde. Eenmalige parameters (`invite`, `github`, `github_error`, `message`) verdwijnen na gebruik.
+- Code: `urlOf`, `syncUrl`, `applyUrl`, `overlayOpened`/`overlayClosed` in `app/static/app.js`. Query-parameters in plaats van paden, zodat bestaande links (`app/api/v1.py`, `app/mcp/tools.py`) blijven werken en de server niets hoeft te weten.
+
 ## Bestanden-pagina
 - Bladert door de hele `/workspace` van het project, standaard in de worktree van de open chat (`work/chat-<id>/<repo>`). De boom zelf is alleen-lezen; uploads (toevoegen/verwijderen), diagrammen (*Nieuw diagram*, *Bewerken*) en `.md`-documenten (*Bewerken en opmerkingen*) bewerk je vanaf deze pagina.
 - Routes volgen het WebDAV-model (map = lijst met naam, type, grootte, tijd; bestand = GET), zodat er later een WebDAV-endpoint op kan. Paden worden dubbel gecontroleerd: `clean_path` weigert absolute paden en `..`; in de projectcomputer worden symlinks opgelost en alles buiten de workspace geweigerd.

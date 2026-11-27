@@ -147,6 +147,7 @@ body.resizing { cursor:col-resize; user-select:none; }
 .msg { margin:16px 0; display:flex; flex-direction:column; align-items:flex-start; }
 .msg .who { display:flex; align-items:center; gap:8px; font-size:13px; font-weight:600; margin-bottom:5px; }
 .msg .who time { font-weight:400; color:var(--muted); font-size:12px; }
+.msg.flash .body { box-shadow:0 0 0 2px var(--tok); border-radius:10px; transition:box-shadow .4s; }
 .msg .who .av { width:22px; height:22px; font-size:11px; border-radius:7px; }
 .msg.user .body { background:var(--s2); border-radius:18px; padding:8px 15px; max-width:min(88%, 640px); white-space:pre-wrap; overflow-wrap:anywhere; }
 .msg.user.mine { align-items:flex-end; }
