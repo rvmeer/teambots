@@ -29,6 +29,9 @@ DEVOPS_ORG = os.environ.get("TB_DEVOPS_ORG", "ictnv")
 TIMEZONE = os.environ.get("TB_TIMEZONE", "Europe/Amsterdam")
 # Password-less login by email for tests and local development. Never set this on a server.
 DEV_LOGIN = _flag("TB_DEV_LOGIN")
+# Swagger UI for the read-only API at /api/v1/docs (api/discovery.py), off unless set to "1". It shows only
+# /api/v1, never the app's other routes; the spec at /api/v1/openapi.json is always there for agents.
+ENABLE_DOCS = _flag("TB_ENABLE_DOCS")
 # Automatic @mention (app/router.py): a Microsoft-Decision deployment in the same Foundry resource guesses who a
 # message without @ is meant for. Empty: the feature is off everywhere.
 ROUTER_MODEL = os.environ.get("TB_ROUTER_MODEL", "")
