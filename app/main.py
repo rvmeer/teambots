@@ -55,6 +55,10 @@ async def _send_memory_settings() -> None:
 async def _lifespan(app: FastAPI):
     app.state.loop = asyncio.get_running_loop()
     await _send_memory_settings()
+    agent.accept_turns()
+    resumed = agent.resume_unfinished_turns()
+    if resumed:
+        log.info("resumed %s turns after a restart", resumed)
     task = asyncio.create_task(_idle_loop())
     bridge_server = None
     if os.environ.get("TB_BRIDGE") == "1":  # on the VM; the port is published on the tb-sandbox gateway only
@@ -64,6 +68,8 @@ async def _lifespan(app: FastAPI):
                                                       log_level="warning"))
         bridge_task = asyncio.create_task(bridge_server.serve())
     yield
+    # From here on running turns are left as they are: the next app process resumes them.
+    agent.begin_shutdown()
     task.cancel()
     if bridge_server is not None:
         bridge_server.should_exit = True

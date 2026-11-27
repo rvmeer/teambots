@@ -165,7 +165,18 @@ BASE_ARG=()
 if az acr repository show -n "$ACR" --image base/python:3.12-slim -o none 2>/dev/null; then
   BASE_ARG=(--build-arg "BASE=$ACR.azurecr.io/base/python:3.12-slim")
 fi
-az acr build -r "$ACR" -t "teambots-app:$TAG" ${BASE_ARG[@]+"${BASE_ARG[@]}"} --no-logs -o none "$SRC"
+# sandboxd runs from the app image but gets its own tag: the last commit that changed what it runs. Then a release
+# that does not touch it leaves sandboxd running (docker compose only recreates a container whose image changed).
+SANDBOXD_TAG="sandboxd-$(git log -1 --format=%h -- app/sandboxd.py app/sandbox app/config.py app/__init__.py \
+  Dockerfile requirements.txt)"
+SANDBOXD_BUILD=()
+if az acr repository show -n "$ACR" --image "teambots-app:$SANDBOXD_TAG" -o none 2>/dev/null; then
+  echo "  sandboxd ongewijzigd, tag $SANDBOXD_TAG hergebruikt"
+else
+  SANDBOXD_BUILD=(-t "teambots-app:$SANDBOXD_TAG")
+fi
+az acr build -r "$ACR" -t "teambots-app:$TAG" ${SANDBOXD_BUILD[@]+"${SANDBOXD_BUILD[@]}"} \
+  ${BASE_ARG[@]+"${BASE_ARG[@]}"} --no-logs -o none "$SRC"
 # The sandbox image is tagged with the last commit that changed sandbox/ and only built when ACR does not have
 # it yet: app-only releases skip that build, and project containers keep their image (no needless recreate).
 SANDBOX_TAG="$(git log -1 --format=%h -- sandbox)"
@@ -175,7 +186,7 @@ else
   az acr build -r "$ACR" -t "teambots-sandbox:$SANDBOX_TAG" ${BASE_ARG[@]+"${BASE_ARG[@]}"} --no-logs -o none "$SRC/sandbox"
 fi
 rm -rf "$SRC"
-echo "  tag $TAG, sandbox $SANDBOX_TAG"
+echo "  tag $TAG, sandbox $SANDBOX_TAG, $SANDBOXD_TAG"
 
 log "Wachten op cloud-init van $VM"
 az vm run-command invoke -g "$RG" -n "$VM" --command-id RunShellScript \
@@ -196,7 +207,8 @@ TB_APPROVALS=${TB_APPROVALS-1}
 TB_VERSION=$TAG
 APPLICATIONINSIGHTS_CONNECTION_STRING=$APPINSIGHTS
 EOF
-printf 'ACR=%s\nTAG=%s\nSANDBOX_TAG=%s\nTB_DOMAIN=%s\n' "$ACR_SERVER" "$TAG" "$SANDBOX_TAG" "$FQDN" > "$STATE/compose.env"
+printf 'ACR=%s\nTAG=%s\nSANDBOX_TAG=%s\nSANDBOXD_TAG=%s\nTB_DOMAIN=%s\n' "$ACR_SERVER" "$TAG" "$SANDBOX_TAG" \
+  "$SANDBOXD_TAG" "$FQDN" > "$STATE/compose.env"
 cat > "$STATE/remote.sh" <<EOF
 set -e
 mkdir -p /opt/teambots /etc/teambots /datadisk/teambots/data

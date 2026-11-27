@@ -24,3 +24,4 @@ Elk besluit is een los bestand: context, besluit, gevolgen, en waar het in de co
 | [018](018-deploy-overlay.md) | Overlay tijdens een deploy i.p.v. fouten | 24-11 | #9 notificaties |
 | [019](019-compute-loskoppelen.md) | *Voorstel:* website en projectcomputers loskoppelen | 26-11 | #37 Vps |
 | [020](020-automatische-modelselector.md) | *Geparkeerd:* automatische modelselector | 26-11 | #40 Model router |
+| [021](021-beurten-overleven-een-herstart.md) | Beurten overleven een herstart van de app | 27-11 | #1 algemeen |
