@@ -1271,11 +1271,12 @@ async function openScreen() {
   pick.onchange = guard(async () => {
     await api(`/api/projects/${pid}/screen/show`, { method: 'POST', body: { key: pick.value || null } });
   });
-  let rfb = null, on = false, closed = false;
+  let rfb = null, on = false, closed = false, viewer = true; // viewer false: this installation cannot relay the screen
   const msg = (text) => { view.innerHTML = `<div class="screenmsg muted">${esc(text)}</div>`; };
   const disconnect = () => { if (rfb) { const r = rfb; rfb = null; try { r.disconnect(); } catch (e) { /* already gone */ } } };
   async function connect() {
     if (rfb || closed) return;
+    if (!viewer) { msg('Het scherm staat aan, maar deze installatie kan het niet in de app laten zien: de projectcomputer geeft het beeld niet door. Bots kunnen het scherm wel gebruiken.'); return; }
     let RFB;
     try { ({ default: RFB } = await import('/novnc/core/rfb.js')); } catch (e) { msg('De schermviewer ontbreekt in deze installatie.'); return; }
     if (rfb || closed || !on) return;
@@ -1311,7 +1312,8 @@ async function openScreen() {
   d.addEventListener('cancel', (ev) => { ev.preventDefault(); close(); });
   d.showModal();
   overlay = overlayOpened(close); // browser back closes the screen
-  try { show((await api(`/api/projects/${pid}/screen`)).on); } catch (e) { msg(e.message || 'De projectcomputer reageerde niet.'); }
+  try { const st = await api(`/api/projects/${pid}/screen`); viewer = st.viewer !== false; show(st.on); }
+  catch (e) { msg(e.message || 'De projectcomputer reageerde niet.'); }
 }
 
 // The self-hosted draw.io editor (/drawio/, docker-compose.yml) in embed mode, in an iframe over the page.
