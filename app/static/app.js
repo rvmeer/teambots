@@ -875,7 +875,7 @@ function renderMessages() {
   const live = new Set(S.turns.filter(isLive).map((t) => t.id));
   let work = null; let workTurn = null;
   for (const m of S.messages) {
-    if (m.kind === 'step' || m.kind === 'approval' || m.kind === 'relogin') {
+    if (m.kind === 'step' || m.kind === 'approval' || m.kind === 'relogin' || m.kind === 'secret_request') {
       if (workTurn !== m.turn_id || !work) {
         const wrap = h(`<div class="msg bot"><div class="who"><span class="av bot">${initials(m.author.name)}</span>${esc(m.author.name)}<time>${timeOf(m.created_at)}</time></div><div class="body"></div></div>`);
         work = h(`<details class="work"><summary><span class="tn">Stappen</span><span class="muted" data-n></span></summary><div class="steps"></div></details>`);
@@ -897,7 +897,7 @@ function renderMessages() {
         work.querySelector('.steps').append(renderStep(m));
       } else {
         // Approval and re-login cards always show, outside the folded steps.
-        work.parentElement.append(m.kind === 'approval' ? renderApproval(m) : renderRelogin(m));
+        work.parentElement.append(m.kind === 'approval' ? renderApproval(m) : m.kind === 'secret_request' ? renderSecretRequest(m) : renderRelogin(m));
       }
       continue;
     }
@@ -939,6 +939,34 @@ function renderApproval(m) {
   el.querySelectorAll('[data-d]').forEach((b) => {
     b.onclick = guard(async () => { await api(`/api/approvals/${meta.approval_id}`, { method: 'POST', body: { decision: b.dataset.d } }); });
   });
+  return el;
+}
+
+// A bot asks for a secret (request_secret): any member types the values here; they go to /workspace/.secrets/<name>.env
+// and never into the chat. Keys that already exist may stay empty (unchanged). Kept open while S.messages re-renders.
+function renderSecretRequest(m) {
+  const meta = m.meta || {}; const open = meta.status === 'open';
+  const done = { set: `gezet door ${esc(meta.by || '?')}`, dismissed: `afgewezen door ${esc(meta.by || '?')}` }[meta.status] || '';
+  const el = h(`<form class="askbox secreq ${open ? '' : 'done'}" autocomplete="off"><span class="t">🔑 ${esc(m.content)} <small class="muted">${esc(meta.path || '')}</small>${done ? ` · <b>${done}</b>` : ''}</span></form>`);
+  if (!open) return el;
+  S.secretDraft = S.secretDraft || {};
+  const draft = S.secretDraft[m.id] = S.secretDraft[m.id] || {};
+  const existing = new Set(meta.existing || []);
+  for (const k of meta.keys || []) {
+    const row = h(`<label class="secrow"><code>${esc(k)}</code><input type="password" autocomplete="new-password" placeholder="${existing.has(k) ? 'ongewijzigd' : 'waarde'}" ${existing.has(k) ? '' : 'required'}></label>`);
+    const inp = row.querySelector('input'); inp.value = draft[k] || ''; inp.oninput = () => { draft[k] = inp.value; };
+    const fk = `${m.id}:${k}`; inp.onfocus = () => { S.secretFocus = fk; }; inp.onblur = () => { if (S.secretFocus === fk) S.secretFocus = null; };
+    if (S.secretFocus === fk) requestAnimationFrame(() => inp.focus());
+    inp.dataset.k = k; el.append(row);
+  }
+  el.append(h('<div class="rowbtns"><button class="btn sm primary">Opslaan</button><button type="button" class="btn sm" data-x>Afwijzen</button></div>'));
+  const send = (body) => api(`/api/messages/${m.id}/secret`, { method: 'POST', body }).then(() => { delete S.secretDraft[m.id]; });
+  el.onsubmit = guard(async (ev) => {
+    ev.preventDefault();
+    await send({ entries: [...el.querySelectorAll('input[data-k]')].map((i) => ({ key: i.dataset.k, value: i.value })) });
+    toast(`Opgeslagen in ${meta.path}`);
+  });
+  el.querySelector('[data-x]').onclick = guard(async () => { await send({ dismiss: true }); });
   return el;
 }
 

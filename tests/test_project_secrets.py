@@ -5,7 +5,7 @@ from sqlmodel import Session
 
 from app import agent, config, db
 from app import project_secrets as ps
-from tests.helpers import setup_project
+from tests.helpers import agent_env, setup_project  # noqa: F401
 
 
 def _ws(pid):
@@ -86,3 +86,43 @@ def test_bot_messages_mask_known_values(login):
                               meta={"output": "PW=supergeheim-123 SHORT=abc"})
         assert m.content == "pw [geheim]" and m.meta["output"] == "PW=[geheim] SHORT=abc"
         assert ps.mask(s, pid, ["x supergeheim-123"]) == ["x [geheim]"]
+
+
+def _request_card(login, agent_env):
+    import json
+    from tests.helpers import make_bot, messages, wait_for
+    (a, b), pid, chat = setup_project(login, "a@ict.nl", "b@ict.nl")
+    make_bot(a, pid)
+    call = {"name": "request_secret", "arguments": {"name": "gmail", "keys": ["GMAIL_USER", "GMAIL_APP_PASSWORD"],
+                                                    "reason": "mail versturen"}}
+    a.post(f"/api/chats/{chat}/messages", json={"content": "@dev TOOL:" + json.dumps(call)})
+    card = wait_for(lambda: next((m for m in messages(a, chat) if m["kind"] == "secret_request"), None))
+    return a, b, pid, chat, card
+
+
+def test_bot_request_card_filled_by_member_writes_file_and_starts_bot(login, agent_env):
+    from tests.helpers import messages, wait_for
+    a, b, pid, chat, card = _request_card(login, agent_env)
+    assert card["meta"]["status"] == "open" and card["meta"]["keys"] == ["GMAIL_USER", "GMAIL_APP_PASSWORD"]
+    _put(a, pid, "gmail", ("OTHER", "blijft-staan"))
+    bad = b.post(f"/api/messages/{card['id']}/secret", json={"entries": [{"key": "EXTRA", "value": "x"}]})
+    assert bad.status_code == 400
+    r = b.post(f"/api/messages/{card['id']}/secret", json={"entries": [
+        {"key": "GMAIL_USER", "value": "bot@ict.nl"}, {"key": "GMAIL_APP_PASSWORD", "value": "app-pass-123"}]})
+    assert r.status_code == 200, r.text
+    assert r.json()["meta"]["status"] == "set"
+    env = open(os.path.join(_ws(pid), ".secrets", "gmail.env")).read()
+    assert "GMAIL_APP_PASSWORD=app-pass-123" in env and "OTHER=blijft-staan" in env
+    msgs = messages(a, chat)
+    assert "app-pass-123" not in str(msgs)
+    follow = [m for m in msgs if m["kind"] == "text" and m["content"].startswith("@dev Geheim `gmail` is gezet")]
+    assert follow and follow[0]["author"]["type"] == "user"
+    assert b.post(f"/api/messages/{card['id']}/secret", json={"dismiss": True}).status_code == 409
+    wait_for(lambda: len([m for m in messages(a, chat) if m["author"]["type"] == "bot" and m["kind"] == "text"]) >= 2)
+
+
+def test_bot_request_card_dismissed(login, agent_env):
+    a, b, pid, chat, card = _request_card(login, agent_env)
+    r = a.post(f"/api/messages/{card['id']}/secret", json={"dismiss": True})
+    assert r.status_code == 200 and r.json()["meta"]["status"] == "dismissed"
+    assert not os.path.exists(os.path.join(_ws(pid), ".secrets", "gmail.env"))

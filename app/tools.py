@@ -75,7 +75,7 @@ BASE_TOOLS = [
 # needs none when the requester turned on PushAllow for the bot; a push to main or master always asks.
 APPROVAL = {"run_command": "default", "write_file": "default", "read_file": "never", "list_files": "never",
             "view_image": "never", "list_chats": "never", "read_chat": "never",
-            "post_chat": "never"}
+            "post_chat": "never", "request_secret": "never"}
 
 
 def definitions(bot: db.Bot, project: db.Project) -> list[dict]:

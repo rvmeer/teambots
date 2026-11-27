@@ -8,7 +8,7 @@ from sqlmodel import Session, select
 
 from . import db
 
-CHAT_TOOLS = {"list_chats", "read_chat", "post_chat"}
+CHAT_TOOLS = {"list_chats", "read_chat", "post_chat", "request_secret"}
 POST_LIMIT = 20_000  # characters per posted message
 DEFAULT_MESSAGES = 40
 MAX_MESSAGES = 200
@@ -37,6 +37,14 @@ CHAT_DEFINITIONS = [
         {"chat": {"type": "string", "description": "chat id or name"},
          "text": {"type": "string", "description": "the message (markdown)"}},
         ["chat", "text"]),
+    _fn("request_secret", "Ask the people in this chat for a secret (API key, password) you need, with a card in "
+        "the chat where a member types the values. They go straight into /workspace/.secrets/<name>.env and never "
+        "into the chat. Then end your turn and say what you need it for; when someone fills it in, a message "
+        "starts you again. Keys that already exist in that file and are not asked for stay.",
+        {"name": {"type": "string", "description": "file name: lowercase letters, digits, - and _, e.g. gmail"},
+         "keys": {"type": "array", "items": {"type": "string"}, "description": "variable names, e.g. GMAIL_USER"},
+         "reason": {"type": "string", "description": "one line: what you need it for"}},
+        ["name", "keys"]),
 ]
 
 
@@ -124,6 +132,28 @@ def post_chat(session: Session, ctx, args: dict) -> str:
             + (f"; gestart: {names}" if started else ""))
 
 
+def request_secret(session: Session, ctx, args: dict) -> str:
+    from . import agent, project_secrets as ps
+    name = str(args.get("name") or "").strip()
+    keys = [str(k).strip() for k in (args.get("keys") or []) if str(k).strip()]
+    if not ps.NAME.match(name):
+        raise ValueError("name: kleine letters, cijfers, - en _ (max 40), bv. gmail")
+    if not keys or len(keys) > ps.MAX_KEYS or len(set(keys)) != len(keys) or not all(ps.KEY.match(k) for k in keys):
+        raise ValueError(f"keys: 1 tot {ps.MAX_KEYS} verschillende namen als GMAIL_USER (letters, cijfers, _)")
+    existing = session.exec(select(db.ProjectSecret).where(db.ProjectSecret.project_id == ctx.project.id,
+                                                           db.ProjectSecret.name == name)).first()
+    have = [k for k in keys if existing and k in (existing.keys or [])]
+    reason = str(args.get("reason") or "").strip()[:300]
+    m = agent.add_message(session, ctx.project.id, chat_id=ctx.chat.id, author_bot_id=ctx.bot.id,
+                          turn_id=ctx.turn.id, kind="secret_request",
+                          content=f"{ctx.bot.name} vraagt om geheim {name}" + (f": {reason}" if reason else ""),
+                          meta={"name": name, "keys": keys, "existing": have, "reason": reason, "status": "open",
+                                "path": ps.path(name)})
+    return (f"Kaart geplaatst (bericht {m.id}). Rond nu je beurt af en zeg waarvoor je {name} nodig hebt; zodra "
+            f"iemand hem invult, staat hij in {ps.path(name)} en start een bericht je opnieuw. Vraag nooit om de "
+            "waarde in de chat te plakken.")
+
+
 def execute_chat(ctx, name: str, args: dict) -> str | None:
     if name not in CHAT_TOOLS:
         return None
@@ -132,4 +162,6 @@ def execute_chat(ctx, name: str, args: dict) -> str | None:
             return list_chats(session, ctx.project.id)
         if name == "post_chat":
             return post_chat(session, ctx, args)
+        if name == "request_secret":
+            return request_secret(session, ctx, args)
         return read_chat(session, ctx.project.id, args)
