@@ -33,11 +33,11 @@ Open http://localhost:8090 and sign in with the development login. A message lik
 The script runs these steps in order, and is safe to run again:
 
 1. Creates `rg-teambots`.
-2. Deploys `infra/main.bicep`: VM, network, ACR, Key Vault, backup, Log Analytics with Application Insights, and roles on `tandi-openai`.
+2. Deploys `infra/main.bicep`: VM, network, ACR, Key Vault, backup and roles on `tandi-openai` (Log Analytics and Application Insights come with `infra/observability`, see [observability.md](observability.md)). Skipped when `infra/` did not change, unless `TB_FORCE_INFRA=1`.
 3. Creates the Entra app registration `TeamBots`.
-4. Sets the Key Vault secrets.
-5. Builds the images in ACR.
-6. Starts the app on the VM with docker compose.
+4. Sets the Key Vault secrets (including `teambots-mcp-key-pepper`) and creates an SSH key in `.deploy/`.
+5. Builds the images in ACR; the sandbox image and sandboxd (own tag) only when their code changed.
+6. Waits for cloud-init, runs `sandbox-net.sh`, reloads Caddy and starts the app on the VM with `docker compose up -d`.
 
 You need Owner on the subscription and the right to create app registrations. If users in the tenant may not consent to Azure DevOps themselves, an Entra admin must grant admin consent once for the `TeamBots` app.
 
@@ -61,7 +61,7 @@ A release restarts the app but not the turns: queued and running turns are resum
 
 A change in `infra/` stops the pipeline's deploy: run `./scripts/deploy.sh` locally as an Owner first. That run records the deployed `infra/` in the tag `teambots-infra-tree` on the resource group; the pipeline compares against it.
 
-Logs, traces and metrics go to Application Insights `appi-teambots` (see [docs/observability.md](observability.md)).
+Logs, traces and metrics go to Application Insights `appi-teambots` once the observability infra is deployed; until then only to stdout (see [observability.md](observability.md)).
 
 Manage the VM with `az vm run-command invoke -g rg-teambots -n vm-teambots --command-id RunShellScript --scripts "..."`. SSH is closed in the NSG. For real SSH, temporarily add a rule for your own IP; the key is in `.deploy/`.
 

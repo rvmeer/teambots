@@ -10,4 +10,4 @@
 Bekende valkuilen (26-11):
 - Na een merge die `infra/` wijzigt rolt niets meer uit tot een Owner `./scripts/deploy.sh` lokaal draait.
 - Twee deploys tegelijk geven op de VM "Run command extension execution is in progress": wachten en de pipeline opnieuw starten.
-- Een PR-aanmaak door een bot wacht op de goedkeuringskaart; na 5 minuten breekt hij af.
+- Een push of PR van een coding-bot wacht op de goedkeuringskaart, maximaal 90 minuten (`MAX_MINUTES`); een "ja" in de chat telt niet ([014](../decisions/014-beschrijvende-branchnamen.md)).
