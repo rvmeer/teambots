@@ -2066,8 +2066,29 @@ async function renderMembers(owner) {
       });
       act.append(tr, rm);
     }
+    row.dataset.uid = m.user_id;
     box.append(row);
   }
+  checkMembersScm(box);
+}
+
+// Whether every member can reach the linked repo, each checked with their own token (app/api/scm.py): a bot acts
+// with the rights of whoever addresses it, so a member without access gets nothing done there.
+function checkMembersScm(box) {
+  const pid = S.project.id;
+  if (!S.project.scm) return;
+  api(`/api/projects/${pid}/scm/members-check`).then((r) => {
+    if (!S.project || S.project.id !== pid || !box.isConnected) return;
+    for (const m of r.members || []) {
+      const tx = box.querySelector(`[data-uid="${m.user_id}"] .tx`);
+      if (!tx || m.ok === true) continue;
+      const tag = m.ok === false ? '<span class="tag warn">geen repo-toegang</span>'
+        : `<span class="tag warn">repo-toegang onbekend</span>`;
+      const why = m.ok === false ? m.message : m.relogin ? 'Moet (opnieuw) inloggen in TeamBots' + (S.project.scm.provider === 'github' ? ' en GitHub koppelen' : '') + ' om dit te kunnen controleren.' : m.message;
+      tx.querySelector('small').insertAdjacentHTML('beforebegin', ` ${tag}`);
+      tx.append(h(`<small class="warnnote">${esc(why || '')}</small>`));
+    }
+  }).catch(() => {});
 }
 
 async function renderInvites() {
