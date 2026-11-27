@@ -162,7 +162,7 @@ def test_screen_tool_turns_it_on_and_tells_the_project():
 def test_members_turn_the_screen_on_and_off(login, fake):
     (a, outsider), pid, _ = setup_project(login, "a@ict.nl", "x@ict.nl")
     outsider.post(f"/api/projects/{pid}/leave")
-    assert a.get(f"/api/projects/{pid}/screen").json() == {"on": False, "shown": None, "tabs": []}
+    assert a.get(f"/api/projects/{pid}/screen").json() == {"on": False, "shown": None, "tabs": [], "viewer": True}
     assert a.post(f"/api/projects/{pid}/screen", json={"on": True}).json() == {"on": True}
     assert a.get(f"/api/projects/{pid}/screen").json()["on"] is True
     assert a.post(f"/api/projects/{pid}/screen", json={"on": False}).json() == {"on": False}
@@ -189,6 +189,19 @@ def test_viewer_relays_vnc_for_members_only(login, fake):
         with pytest.raises(WebSocketDisconnect):
             with c.websocket_connect(f"/api/projects/{pid}/screen/ws", headers={"origin": "http://testserver"}) as ws:
                 ws.receive_bytes()
+
+
+def test_without_a_relay_the_status_says_so_and_the_viewer_is_refused(login, fake):
+    """TB_SANDBOX=local or docker-direct: the screen runs for the bots, but the app cannot show it. The status tells
+    the viewer, so it shows a message instead of reconnecting every two seconds."""
+    fake.screen = None
+    (a,), pid, _ = setup_project(login, "a@ict.nl")
+    a.post(f"/api/projects/{pid}/screen", json={"on": True})
+    st = a.get(f"/api/projects/{pid}/screen").json()
+    assert st["on"] is True and st["viewer"] is False
+    with pytest.raises(WebSocketDisconnect):
+        with a.websocket_connect(f"/api/projects/{pid}/screen/ws", headers={"origin": "http://testserver"}) as ws:
+            ws.receive_bytes()
 
 
 # ---------------------------------------------------------------- sandboxd

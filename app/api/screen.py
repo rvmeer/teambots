@@ -58,13 +58,21 @@ def _tabs(session: Session, project_id: int, tabs: dict) -> list[dict]:
     return sorted(out, key=lambda t: (t["chat"].lower(), t["bot"].lower()))
 
 
+def _has_viewer(sandbox) -> bool:
+    """Whether the app can show the screen: only a sandbox that relays VNC (sandboxd, DockerSandbox.screen) can.
+    Without one (TB_SANDBOX=local or docker-direct) the screen can still run for the bots' screenshots."""
+    return callable(getattr(sandbox, "screen", None))
+
+
 @router.get("/projects/{project_id}/screen")
 async def screen_status(project_id: int, user: db.User = Depends(current_user),
                         session: Session = Depends(db.get_session)):
+    """The screen's state; `viewer` false means the app cannot show it here, so the viewer should not keep trying."""
     access.member_project(session, user, project_id)
-    answer = _check(await browser.screen_status(get_sandbox(), project_id))
+    sandbox = get_sandbox()
+    answer = _check(await browser.screen_status(sandbox, project_id))
     return {"on": bool(answer.get("screen")), "shown": answer.get("shown"),
-            "tabs": _tabs(session, project_id, answer.get("tabs"))}
+            "tabs": _tabs(session, project_id, answer.get("tabs")), "viewer": _has_viewer(sandbox)}
 
 
 @router.post("/projects/{project_id}/screen/show")
@@ -133,7 +141,7 @@ async def screen_ws(ws: WebSocket, project_id: int):
             await ws.close(1008)
             return
     sandbox = get_sandbox()
-    if not hasattr(sandbox, "screen"):
+    if not _has_viewer(sandbox):
         await ws.close(1011, "geen scherm op deze computer")
         return
     await ws.accept()
