@@ -7,6 +7,7 @@ worktree (see docs/superpowers/specs/2026-11-26-md-editor-design.md).
 """
 import hashlib
 import json
+import re
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
@@ -22,6 +23,8 @@ router = APIRouter(prefix="/api")
 MAX_BYTES = 1_000_000
 MAX_FILES = 2000
 READONLY_ROOTS = ("repos/",)
+REPO_DOC = re.compile(r"^repos/([A-Za-z0-9_][A-Za-z0-9_.-]*)/(.+)$")
+WORKTREE_DOC = re.compile(r"^work/chat-(\d+)/([A-Za-z0-9_][A-Za-z0-9_.-]*)/(.+)$")
 
 # Runs inside the project computer (cwd = /workspace): every .md file, skipping hidden and bulky folders.
 _LIST = r'''
@@ -200,13 +203,23 @@ def _root(session: Session, user: db.User, thread_id: int) -> db.DocComment:
     return c
 
 
-def _doc_chat(session: Session, project_id: int, path: str, user: db.User) -> db.Chat:
-    """The document's own chat, made on the first question to a bot (again when it was archived or deleted)."""
+def _alive(chat: db.Chat | None) -> bool:
+    return chat is not None and chat.deleted_at is None and chat.archived_at is None
+
+
+def _doc_chat(session: Session, project_id: int, path: str, user: db.User, name: str | None = None) -> db.Chat:
+    """The document's own chat, made on the first question to a bot (again when it was archived or deleted). A file
+    in a chat's worktree (work/chat-<id>/<repo>/...) belongs to that chat: the bot works on that branch there."""
+    wt = WORKTREE_DOC.match(path)
+    if wt:
+        chat = session.get(db.Chat, int(wt.group(1)))
+        if _alive(chat) and chat.project_id == project_id:
+            return chat
     link = session.exec(select(db.DocChat).where(db.DocChat.project_id == project_id, db.DocChat.path == path)).first()
     chat = session.get(db.Chat, link.chat_id) if link else None
-    if chat is not None and chat.deleted_at is None and chat.archived_at is None:
+    if _alive(chat):
         return chat
-    chat = db.Chat(project_id=project_id, name=f"📄 {path}", created_by=user.id)
+    chat = db.Chat(project_id=project_id, name=name or f"📄 {path}", created_by=user.id)
     session.add(chat)
     session.commit()
     session.refresh(chat)
@@ -228,7 +241,10 @@ def _prompt(session: Session, root: db.DocComment, item: db.DocComment, bot: db.
     if earlier:
         history = "\n\nEerder in deze opmerking:\n" + "\n".join(
             f"- {_user_ref(session, c.author_user_id)['name']}: {c.body}" for c in earlier)
-    return (f"@{bot.handle} Opmerking bij /workspace/{root.path}, {lines}:\n{quote}{history}\n\n"
+    wt = WORKTREE_DOC.match(root.path)
+    where = (f" Het staat in de worktree /workspace/work/chat-{wt.group(1)}/{wt.group(2)} van deze chat; commit en push "
+             f"pas als iemand daarom vraagt.") if wt else ""
+    return (f"@{bot.handle} Opmerking bij /workspace/{root.path}, {lines}:\n{quote}{history}{where}\n\n"
             f"Verwerk de opmerking hieronder direct in /workspace/{root.path}: lees het bestand vlak voor je wijziging "
             f"opnieuw, pas alleen dit bestand aan en laat de rest zoals het is. Antwoord daarna in 1-2 zinnen wat je "
             f"hebt veranderd.\n\n{user.name or user.email}: {item.body}")
@@ -356,3 +372,44 @@ async def restore(snapshot_id: int, user: db.User = Depends(current_user), sessi
     version = version_of(data)
     events.publish(snap.project_id, {"type": "doc", "path": snap.path, "version": version})
     return {"path": snap.path, "version": version}
+
+
+
+# ---------------------------------------------------------------- repo files through a worktree
+# A .md in /workspace/repos/<repo> is edited in a worktree, never in the main checkout: one document chat with its
+# own worktree and branch per repo per person, so several files end up in one branch and one PR. Committing, pushing
+# and the PR are asked of a bot in that chat.
+
+class WorktreeIn(BaseModel):
+    path: str
+
+
+@router.post("/projects/{project_id}/doc/worktree")
+async def doc_worktree(project_id: int, body: WorktreeIn, user: db.User = Depends(current_user),
+                       session: Session = Depends(db.get_session)):
+    access.member_project(session, user, project_id)
+    m = REPO_DOC.match(doc_path(body.path))
+    if not m:
+        raise HTTPException(400, "Alleen voor bestanden in /workspace/repos/<repo>")
+    repo, rest = m.groups()
+    member = access.membership(session, user, project_id)
+    handle = (member.handle if member and member.handle else f"u{user.id}")
+    first = (user.name or user.email or "").split()[0] if (user.name or user.email) else handle
+    chat = _doc_chat(session, project_id, f"repos/{repo}#u{user.id}", user, name=f"📄 {repo} ({first})")
+    branch = f"docs/{handle}/chat-{chat.id}"
+    sandbox = get_sandbox()
+    r = await sandbox.run(project_id, ["sh", "-c", 'TB_WORKSPACE="$(pwd)" exec tb-worktree "$@"', "tb-worktree",
+                                       repo, branch], None, {"TB_CHAT_ID": str(chat.id)}, 120)
+    if r.exit_code != 0 and "staat al op" not in r.output:  # already there on another branch: that one is used
+        raise HTTPException(502, f"Kon geen worktree maken: {r.output.strip()[-300:]}")
+    worktree = f"work/chat-{chat.id}/{repo}"
+    b = await sandbox.run(project_id, ["git", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", "-C",
+                                       worktree, "symbolic-ref", "--quiet", "--short", "HEAD"], None, {}, 30)
+    path = f"{worktree}/{rest}"
+    try:
+        await sandbox.read_file(project_id, path)
+        exists = True
+    except (FileNotFoundError, ValueError):
+        exists = False  # the worktree starts from origin's default branch, which may not have this file (yet)
+    return {"path": path, "exists": exists, "chat_id": chat.id, "worktree": worktree,
+            "branch": b.output.strip() if b.exit_code == 0 else ""}

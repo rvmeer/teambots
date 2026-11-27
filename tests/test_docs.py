@@ -137,3 +137,61 @@ def test_bot_cannot_be_asked_for_repo_file_or_other_project(login, agent_env):
     asyncio.run(get_sandbox().write_file(pid, "repos/r/README.md", b"# R\n"))
     bot = make_bot(a, pid)
     assert _comment(a, pid, "x", bot_id=bot["id"], path="repos/r/README.md").status_code == 403
+
+
+# ---------------------------------------------------------------- repo files through a worktree
+def _git_repo(pid, monkeypatch):
+    """repos/r in the project's local workspace, a git repo with docs/readme.md; tb-worktree from sandbox/ on PATH."""
+    import os
+    import subprocess
+    from app.sandbox import get_sandbox
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    monkeypatch.setenv("PATH", f"{root}/sandbox:{os.environ['PATH']}")
+    ws = get_sandbox().workspace(pid)
+    repo = os.path.join(ws, "repos", "r")
+    os.makedirs(os.path.join(repo, "docs"))
+    open(os.path.join(repo, "docs", "readme.md"), "w").write("# R\n\nregel\n")
+    git = ["git", "-c", "user.name=t", "-c", "user.email=t@t", "-C", repo]
+    subprocess.run(["git", "init", "-q", "-b", "main", repo], check=True)
+    subprocess.run(git + ["add", "."], check=True)
+    subprocess.run(git + ["commit", "-qm", "init"], check=True)
+    return ws
+
+
+def test_repo_file_opens_in_own_worktree_and_chat(login, monkeypatch, agent_env):
+    import os
+    (a, b), pid, _ = setup_project(login, "a@ict.nl", "b@ict.nl")
+    ws = _git_repo(pid, monkeypatch)
+    r = a.post(f"/api/projects/{pid}/doc/worktree", json={"path": "/workspace/repos/r/docs/readme.md"})
+    assert r.status_code == 200, r.text
+    w = r.json()
+    assert w["path"] == f"work/chat-{w['chat_id']}/r/docs/readme.md" and w["exists"] is True
+    assert w["branch"].startswith("docs/") and w["branch"].endswith(f"/chat-{w['chat_id']}")
+    assert os.path.exists(os.path.join(ws, w["worktree"], ".git"))
+    chats = {c["id"]: c["name"] for c in a.get(f"/api/projects/{pid}").json()["chats"]}
+    assert chats[w["chat_id"]].startswith("📄 r (")
+    # the worktree copy is editable, the main checkout stays untouched
+    d = a.get(f"/api/projects/{pid}/doc", params={"path": w["path"]}).json()
+    assert d["readonly"] is False
+    assert _write(a, pid, w["path"], "# R\n\nnieuw\n", base=d["version"]).status_code == 200
+    assert open(os.path.join(ws, "repos/r/docs/readme.md")).read() == "# R\n\nregel\n"
+    # a second file of the same repo: same chat, same worktree (one branch, one PR)
+    again = a.post(f"/api/projects/{pid}/doc/worktree", json={"path": "repos/r/docs/readme.md"}).json()
+    assert (again["chat_id"], again["branch"]) == (w["chat_id"], w["branch"])
+    # someone else gets their own
+    other = b.post(f"/api/projects/{pid}/doc/worktree", json={"path": "repos/r/docs/readme.md"}).json()
+    assert other["chat_id"] != w["chat_id"] and other["branch"] != w["branch"]
+    # a bot asked about the worktree file works in that chat
+    bot = make_bot(a, pid, auto_approve=True)
+    t = a.post(f"/api/projects/{pid}/doc-comments", json={"path": w["path"], "line_start": 3, "line_end": 3,
+                                                          "quote": "nieuw", "body": "korter", "bot_id": bot["id"]}).json()
+    assert t["items"][0]["ask"]["turn"]["chat_id"] == w["chat_id"]
+    first = messages(a, w["chat_id"])[0]["content"]
+    assert f"worktree /workspace/work/chat-{w['chat_id']}/r" in first
+
+
+def test_doc_worktree_only_for_repo_files(login):
+    (a,), pid, _ = setup_project(login, "a@ict.nl")
+    for bad in ("docs/x.md", "repos/x.md", "repos/../etc/x.md", "repos/.git/x.md"):
+        assert a.post(f"/api/projects/{pid}/doc/worktree", json={"path": bad}).status_code == 400, bad
+    assert login("c@ict.nl").post(f"/api/projects/{pid}/doc/worktree", json={"path": "repos/r/a.md"}).status_code == 404
