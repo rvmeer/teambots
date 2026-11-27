@@ -28,6 +28,8 @@
 | `TB_SANDBOXD_SOCKET` | Socket of sandboxd |
 | `TB_SANDBOX_IMAGE`, `TB_SANDBOX_NETWORK`, `TB_SANDBOX_RUNTIME` | Image, Docker network and runtime of the project computers (in sandboxd) |
 | `TB_SCM_URL_PREFIXES` | Git URLs the git-worker may reach (in sandboxd) |
+| `TB_GITHUB_MODELS` | `1`: chat-bots can use GitHub Models (`github/<id>`) on the GitHub token of the person who addresses them ([024](../decisions/024-github-models-op-eigen-account.md)); default off |
+| `TB_GITHUB_MODELS_ORG`, `TB_GITHUB_MODELS_URL` | Bill GitHub Models to this organisation instead of the person; other endpoint than `https://models.github.ai/` (tests) |
 | `TB_LLM_BASE_URL`, `TB_LLM_API_KEY`, `TB_MODELS` | OpenAI-compatible endpoint instead of Foundry (development, mock LLM) |
 | `TB_MCP_ALLOWED_ORIGINS` | Browser origins allowed on `/mcp` besides the app's own |
 | `TB_MCP_RATE_PER_MINUTE`, `TB_MCP_AUTH_FAILURES_PER_MINUTE`, `TB_MCP_WRITES_PER_MINUTE` | MCP limits: calls per key/grant (60), calls without a valid key per IP (10), `chat_post` per key/grant (10) |

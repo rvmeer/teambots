@@ -597,6 +597,10 @@ async def _run_started(session: Session, turn: db.Turn, bot: db.Bot, chat: db.Ch
         status = await runner(session, tools.TurnContext(turn, bot, chat, project, requester, get_sandbox(),
                                                         task_owner(session, turn)),
                               cancel)
+    except llm.ModelAccessError as e:  # the person lacks access to the bot's model: tell them, no stack trace
+        add_message(session, project.id, chat_id=chat.id, author_bot_id=bot.id, turn_id=turn.id,
+                    kind="error", content=str(e)[:1].upper() + str(e)[1:] + ".")
+        status = "error"
     except Exception as e:
         log.exception("turn %s failed", turn_id)
         telemetry.trace.get_current_span().record_exception(e)
@@ -619,7 +623,7 @@ async def _loop(session: Session, ctx: tools.TurnContext, cancel: asyncio.Event)
         if cancel.is_set() or _archived(session, ctx.project):
             return "stopped"
         set_progress(session, ctx.project.id, ctx.turn, activity="denkt na…", tool=None, since=db.now().isoformat())
-        reply_task = asyncio.ensure_future(llm.chat(ctx.bot.model, messages, tool_defs))
+        reply_task = asyncio.ensure_future(llm.chat(ctx.bot.model, messages, tool_defs, ctx.requester.id))
         cancel_task = asyncio.ensure_future(cancel.wait())
         done, _ = await asyncio.wait([reply_task, cancel_task], return_when=asyncio.FIRST_COMPLETED)
         if reply_task not in done:
