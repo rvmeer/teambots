@@ -1,0 +1,20 @@
+# Endpoints
+
+Alle HTTP-endpoints van TeamBots in één plaat: Caddy voor de app, de groepen routes in de app met hun bronbestand, de bridge (alleen voor projectcomputers) en de interne API van sandboxd.
+
+![Alle HTTP-endpoints](../diagrams/endpoints.png)
+
+[endpoints.drawio](../diagrams/endpoints.drawio) · generator: [src/gen_endpoints.py](../diagrams/src/gen_endpoints.py) · stand `main @ 77f70a7` (27-11)
+
+| Deel | Wie mag erbij | Details |
+|---|---|---|
+| `caddy :443` | internet | TLS, gzip; `/drawio/*` naar de drawio-container, de rest naar de app; 502/503/504 geeft de deploy-melding ([018](../decisions/018-deploy-overlay.md)) |
+| `app :8080` `/api/*` | ingelogde leden (sessie) | per feature in [specs/](../specs/README.md) |
+| `app :8080` `/api/v1/*` | sessie, alleen GET | [specs/api-v1.md](../specs/api-v1.md) |
+| `app :8080` `/mcp` | persoonlijke API-key | [specs/mcp.md](../specs/mcp.md) |
+| `bridge :8091` | alleen netwerk `tb-sandbox`, token per beurt | [besluit 007](../decisions/007-coding-bot-via-bridge.md) |
+| sandboxd (Unix-socket) | alleen de app | [sandbox-en-netwerk.md](sandbox-en-netwerk.md) |
+
+Let op: twee verschillende `/mcp`'s. Die van de **app** is voor assistenten van buiten (Grok e.d.); die van de **bridge** is voor coding-bots in de projectcomputer (goedkeuren, `scm_*`, chat-tools).
+
+Het diagram is een momentopname. Komen er routes bij, werk dan `src/gen_endpoints.py` bij en draai het opnieuw (`/tmp/tb-venv/bin/python docs/diagrams/src/gen_endpoints.py`, Pillow nodig).

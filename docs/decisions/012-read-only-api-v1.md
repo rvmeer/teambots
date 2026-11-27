@@ -10,5 +10,5 @@
 - Vindbaar voor agents: `/api/v1/openapi.json` (alleen v1), `/llms.txt`, `/.well-known/api-catalog` (RFC 9727), `robots.txt`, Link-headers en `<link>` in de HTML-head.
 - **Swagger UI standaard uit** (`TB_ENABLE_DOCS=1` zet `/api/v1/docs` aan). De docs van de hele app blijven uit.
 
-## Open
-Persoonlijke API-keys (op `feature/readonly-api`), MCP-server op `/mcp` voor externe assistenten (chat #33).
+## Vervolg
+Opgelost in [022](022-mcp-server-met-api-keys.md): persoonlijke API-keys en een MCP-server op `/mcp`. OAuth staat nog in PR 97711.

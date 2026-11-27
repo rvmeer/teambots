@@ -1,6 +1,6 @@
 # Documentatie TeamBots
 
-Stand: `main` op 26-11-2026. De [README](../README.md) in de root is de korte kennismaking; hier staat de uitwerking.
+Stand: `main` op 27-11-2026 (77f70a7). De [README](../README.md) in de root is de korte kennismaking; hier staat de uitwerking.
 
 | Map | Wat | Begin bij |
 |---|---|---|
@@ -10,7 +10,7 @@ Stand: `main` op 26-11-2026. De [README](../README.md) in de root is de korte ke
 | [specs/voorstellen.md](specs/voorstellen.md) | **Voorstellen**: wat ontworpen is maar nog niet gebouwd | — |
 | [operations/](operations/README.md) | **Beheer**: uitrollen, configuratie, GitHub App, observability | [uitrollen](operations/uitrollen.md) |
 | [plans/](plans/) | **Voorstellen** die nog niet gebouwd zijn (o.a. geparkeerd) | [modelselector](plans/model-router.md) |
-| [diagrams/](diagrams/README.md) | Alle `.drawio` + `.png` en hun generatoren | — |
+| [diagrams/](diagrams/README.md) | Alle `.drawio` + `.png` en hun generatoren | [endpoints](architecture/endpoints.md) |
 | [superpowers/](superpowers/) | Historisch: het oorspronkelijke ontwerp (20-11) en bouwplannen | — |
 | [vergelijking-teambots-openshell.md](vergelijking-teambots-openshell.md) | Vergelijking met OpenShell als sandboxlaag | — |
 

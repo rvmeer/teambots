@@ -131,6 +131,11 @@ def _system(session: Session, ctx: tools.TurnContext, workspace: str) -> str:
     return "\n\n".join(parts)
 
 
+def _via(m) -> str:
+    from .agent import via_label
+    return via_label(m)
+
+
 def _prompt(session: Session, ctx: tools.TurnContext, fresh: bool = False) -> str:
     """The chat since this bot's previous turn here, newest last. A fresh Claude Code session (first turn, or the
     old one is gone) gets the last messages instead, including the bot's own replies."""
@@ -152,7 +157,7 @@ def _prompt(session: Session, ctx: tools.TurnContext, fresh: bool = False) -> st
             lines.append(f"{other.name if other else 'bot'} (bot): {m.content}")
         else:
             user = session.get(db.User, m.author_user_id)
-            lines.append(f"{(user.name or user.email) if user else '?'}: {m.content}")
+            lines.append(f"{(user.name or user.email) if user else '?'}{_via(m)}: {m.content}")
     return "Chat:\n" + "\n\n".join(lines)
 
 

@@ -30,3 +30,11 @@ Code: `inline()` in `app/static/app.js`. PR 97709.
 - Bladert door de hele `/workspace` van het project, standaard in de worktree van de open chat (`work/chat-<id>/<repo>`). Read-only.
 - Routes volgen het WebDAV-model (map = lijst met naam, type, grootte, tijd; bestand = GET), zodat er later een WebDAV-endpoint op kan. Paden worden dubbel gecontroleerd: `clean_path` weigert absolute paden en `..`; in de projectcomputer worden symlinks opgelost en alles buiten de workspace geweigerd.
 - Code: `app/api/tree.py`, `app/api/files.py`. Zie ook [bestanden-en-diagrammen.md](bestanden-en-diagrammen.md).
+
+## Plakken, emoji en zijbalk (chat #34, PR 97677 en 97724)
+- Geplakte of bijgevoegde afbeeldingen staan als **thumbnails** boven de tekst in de composer; bij versturen komen hun `![..](/workspace/..)`-verwijzingen na de tekst.
+- Emoticons worden emoji, ook al **tijdens het typen** (`;-)` → 😉 na een spatie of leesteken); alleen als los woord, niet in URL's of code.
+- De **zijbalk is te verbreden/versmallen** door de rand te slepen; de breedte wordt onthouden in de browser (`localStorage` `tb-sidew`).
+
+## Mobiel (chat #43)
+- De layout gebruikt `100dvh` en `visualViewport`, zodat het menu en de composer zichtbaar blijven als het toetsenbord opent of de adresbalk inklapt.

@@ -275,3 +275,56 @@ def test_without_pepper_the_server_is_off(client, world, monkeypatch):
         assert rpc(client, key, "ping").status_code == 503
     finally:
         keys._pepper.cache_clear()
+
+
+@pytest.fixture
+def writer(world):
+    a, _, ids = world
+    return a, a.post("/api/me/api-keys", json={"name": "Grok auto", "scope": "write"}).json()["key"], ids
+
+
+def test_chat_post_starts_the_named_bot_and_is_labelled(client, writer, monkeypatch):
+    from app import agent
+    a, key, ids = writer
+    started = []
+    monkeypatch.setattr(agent, "_start_turn", lambda session, p, bot, m, *rest: started.append((bot.handle, m.id)))
+    out = data(call(client, key, "chat_post", project_id=ids["pid"], chat_id=ids["main"],
+                    content="@dev kun je de PR checken? token=ghp_abcdefghijklmnopqrstuvwxyz0123456789"))
+    assert started == [("dev", out["message_id"])]
+    assert "ghp_abc" not in json.dumps(out)  # what comes back is redacted, what is stored is what was typed
+    with Session(db.get_engine()) as s:
+        m = s.get(db.Message, out["message_id"])
+        assert m.author_user_id == ids["ua"] and m.meta["via"] == {
+            "source": "mcp", "credential": "api_key", "client": "Grok auto", "key_id": m.meta["via"]["key_id"]}
+        assert agent.via_label(m) == " (via Grok auto)"
+    msgs = data(call(client, key, "chat_read", project_id=ids["pid"], chat_id=ids["main"]))["messages"]
+    assert msgs[-1]["via"] == "Grok auto" and msgs[0]["via"] is None
+
+
+def test_chat_post_checks(client, writer, monkeypatch):
+    a, key, ids = writer
+    for args in ({"project_id": ids["other_pid"], "chat_id": ids["other_chat"]},
+                 {"project_id": ids["pid"], "chat_id": ids["gone"]},
+                 {"project_id": ids["pid"], "chat_id": ids["other_chat"]}):
+        assert call(client, key, "chat_post", content="hoi", **args)["isError"]
+    assert call(client, key, "chat_post", project_id=ids["pid"], chat_id=ids["main"], content="")["isError"]
+    assert call(client, key, "chat_post", project_id=ids["pid"], chat_id=ids["main"], content="x" * 8001)["isError"]
+    with Session(db.get_engine()) as s:
+        c = s.get(db.Chat, ids["side"])
+        c.archived_at = db.now()
+        s.add(c)
+        s.commit()
+    res = call(client, key, "chat_post", project_id=ids["pid"], chat_id=ids["side"], content="hoi")
+    assert res["isError"] and "gearchiveerd" in res["content"][0]["text"]
+    monkeypatch.setenv("TB_MCP_WRITES_PER_MINUTE", "1")
+    from app.mcp import server as mcp_server
+    mcp_server.limiter.clear()
+    assert not call(client, key, "chat_post", project_id=ids["pid"], chat_id=ids["main"], content="een")["isError"]
+    res = call(client, key, "chat_post", project_id=ids["pid"], chat_id=ids["main"], content="twee")
+    assert res["isError"] and "Te veel" in res["content"][0]["text"]
+
+
+def test_read_key_does_not_see_or_use_chat_post(client, world):
+    _, key, ids = world
+    assert "chat_post" not in [t["name"] for t in rpc(client, key, "tools/list").json()["result"]["tools"]]
+    assert call(client, key, "chat_post", project_id=ids["pid"], chat_id=ids["main"], content="x")["isError"]

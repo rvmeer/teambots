@@ -340,6 +340,12 @@ def _system_prompt(session: Session, bot: db.Bot, project: db.Project, requester
     return "\n\n".join(parts)
 
 
+def via_label(m: db.Message) -> str:
+    """" (via Grok)" for a message posted through the MCP server (meta.via, set by the server, never by the client)."""
+    via = (m.meta or {}).get("via") or {}
+    return f" (via {via.get('client') or 'MCP'})" if via else ""
+
+
 def _history(session: Session, bot: db.Bot, chat_id: int, upto_id: int, budget_tokens: int) -> list[dict]:
     """Recent text messages of the chat up to the trigger, newest kept first when the budget runs out."""
     rows = session.exec(select(db.Message).where(db.Message.chat_id == chat_id, db.Message.kind == "text",
@@ -354,7 +360,7 @@ def _history(session: Session, bot: db.Bot, chat_id: int, upto_id: int, budget_t
             entry = {"role": "user", "content": f"{other.name if other else 'bot'} (bot): {m.content}"}
         else:
             user = session.get(db.User, m.author_user_id)
-            entry = {"role": "user", "content": f"{user.name if user else '?'}: {m.content}"}
+            entry = {"role": "user", "content": f"{user.name if user else '?'}{via_label(m)}: {m.content}"}
         cost = len(entry["content"]) // 4 + 4
         if out and used + cost > budget_tokens:
             break
