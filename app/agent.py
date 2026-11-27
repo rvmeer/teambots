@@ -51,7 +51,7 @@ def _wake(event: asyncio.Event) -> None:
         same_loop = False
     if same_loop:
         event.set()
-    else:
+    elif not event.tb_loop.is_closed():  # a loop that is gone has nobody left to wake
         event.tb_loop.call_soon_threadsafe(event.set)
 
 WORKING_RULES = """You are {name}, an AI teammate in the project "{project}" of TeamBots. People and bots talk in \
