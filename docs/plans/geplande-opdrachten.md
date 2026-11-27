@@ -1,6 +1,6 @@
 # Voorstel: geplande opdrachten (cron)
 
-Status: **voorstel** (27-11-2026, voor Koen). Er is nog niets gebouwd.
+Status: **goedgekeurd** door Koen (27-11-2026). Er is nog niets gebouwd; de bouw start na het mergen van `feature/web-worker`.
 
 ## Aanleiding
 Een beurt start nu alleen als iemand een bericht met `@bot` post (`agent.on_human_message` → `_start_turn`). Teams willen ook terugkerend werk laten doen, zoals "elke werkdag om 8:00: @code vat de PR's van gisteren samen" of "elke maandag: @assistent maak de weekstatus".
@@ -13,7 +13,8 @@ Een beurt start nu alleen als iemand een bericht met `@bot` post (`agent.on_huma
 
 ## Plan
 1. **Tabel `Schedule`** in `app/db.py`:
-   `id, project_id, chat_id, bot_id, created_by (user), cron (5 velden), timezone (standaard config.TIMEZONE), content (de opdracht), enabled, next_run_at (UTC), last_run_at, last_turn_id, failures, paused_reason, created_at, deleted_at`.
+   `id, project_id, chat_id, bot_id, created_by (user), cron (5 velden, leeg bij eenmalig), run_at (alleen bij eenmalig), timezone (standaard config.TIMEZONE), content (de opdracht), enabled, next_run_at (UTC), last_run_at, last_turn_id, failures, paused_reason, created_at, deleted_at`.
+   Een eenmalige opdracht ("morgen om 9:00") heeft `run_at` in plaats van `cron`. Na de run zet de app `enabled = false`.
    Het bericht dat op het geplande moment gepost wordt: `content` met `@handle` van de bot ervoor, en `Message.meta["schedule_id"]`.
 2. **Planner** in nieuw `app/scheduler.py`, een lus van 30 s, op dezelfde manier als `_idle_loop` in `main.py`. Na de splitsing web/worker (`feature/web-worker`) draait hij alleen in de worker. Per ronde:
    - Kies opdrachten met `enabled` en `next_run_at <= nu`.
@@ -54,8 +55,8 @@ Door de code-bot, op een eigen branch met een PR naar `main`. Pas na het mergen 
 3. Chat- en MCP-tools en het automatisch pauzeren.
 4. v1-API en OTel.
 
-## Open vragen voor Koen
-1. **Zelfde chat of steeds een nieuwe chat per run?** Het voorstel is: dezelfde chat. Zo ziet de bot de vorige runs in zijn geschiedenis. Het nadeel is dat lange reeksen de chat vullen.
-2. **Mogen bots zelf opdrachten aanmaken** (stap 5, via de chat met goedkeuring), of alleen mensen via de UI?
-3. **Is 15 minuten als minimale interval goed?** Vooral coding-bots kosten per run veel.
-4. **Wil je ook eenmalige opdrachten** ("morgen om 9:00")? Dat kan als `run_once` in dezelfde tabel.
+## Besluiten (Koen, 27-11-2026)
+1. **Alle runs komen in dezelfde chat.** Zo ziet de bot de vorige runs in zijn geschiedenis.
+2. **Bots mogen opdrachten aanmaken**, via `schedule_create` met goedkeuring door de maker (stap 5).
+3. **De minimale interval is 15 minuten.**
+4. **Eenmalige opdrachten horen erbij**, met `run_at` in dezelfde tabel (stap 1).
