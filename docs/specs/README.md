@@ -12,5 +12,6 @@ Wat TeamBots doet, per feature: gedrag, regels en waar het in de code zit. Ontwe
 | [bestanden-en-diagrammen.md](bestanden-en-diagrammen.md) | Uploads, bestanden-pagina, draw.io-editor, Documenten (md-editor met opmerkingen) |
 | [api-v1.md](api-v1.md) | Read-only API voor assistenten |
 | [mcp.md](mcp.md) | MCP-server op `/mcp`, API-keys, OAuth, `chat_post`, beveiliging |
+| [spraak.md](spraak.md) | Spraak (beta): praten met een bot via GPT-Live |
 | [app-en-ui.md](app-en-ui.md) | PWA, bezig-bolletje, deploy-overlay, workspace-links, Bestanden-pagina |
 | [voorstellen.md](voorstellen.md) | Ontwerpen, ideeën en de roadmap (Epic 333053) |

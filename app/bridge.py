@@ -131,7 +131,7 @@ def _text(text: str, error: bool = False) -> dict:
 async def _approval(session: Session, ctx: tools.TurnContext, t: _Turn, name: str, args: dict) -> str:
     """allow | deny | cancelled, using the same approval rules and card as the other bots."""
     from .agent import _ask_approval
-    if not tools.needs_approval(session, ctx.bot, ctx.chat.id, name, args, ctx.requester.id):
+    if not tools.needs_approval(session, ctx.bot, ctx.chat.id, name, args, ctx.requester.id, ctx.turn.voice):
         return "allow"
     decision = await _ask_approval(session, ctx, name, args, t.cancel)
     return "allow" if decision.startswith("allow") else decision

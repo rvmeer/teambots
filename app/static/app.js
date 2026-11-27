@@ -952,7 +952,7 @@ function renderMessage(m) {
   const isBot = m.author.type === 'bot';
   const mine = !isBot && m.author.id === S.me.id;
   const el = h(`<div data-mid="${m.id}" class="msg ${isBot ? 'bot' : 'user'} ${mine ? 'mine' : ''} ${m.kind === 'error' ? 'error' : ''} ${!mine && mentionsMe(m.content) ? 'tome' : ''}">
-    <div class="who"><span class="av ${isBot ? 'bot' : ''}">${initials(m.author.name)}</span>${esc(m.author.name)}<time>${timeOf(m.created_at)}</time></div>
+    <div class="who"><span class="av ${isBot ? 'bot' : ''}">${initials(m.author.name)}</span>${esc(m.author.name)}${m.meta && m.meta.via && m.meta.via.client === 'spraak' ? ' <span class="muted" title="Ingesproken">🎙</span>' : ''}<time>${timeOf(m.created_at)}</time></div>
     <div class="body"></div></div>`);
   el.querySelector('.body').innerHTML = md(m.content);
   markAutoMention(el, m);
@@ -1022,6 +1022,109 @@ function renderRunning() {
   }
 }
 
+// Voice (beta, app/voice.py): the microphone goes as PCM16 24 kHz over a websocket to the app, which relays it to
+// GPT-Live; GPT-Live's audio comes back the same way. Questions go to the chosen bot as a normal turn.
+const V = { ws: null, ctx: null, stream: null, bot: null, chatId: null, next: 0, status: '', heard: '', said: '' };
+const voiceOn = () => !!(S.project && S.project.voice && S.project.voice.enabled);
+const MIC_WORKLET = `class Mic extends AudioWorkletProcessor {
+  constructor() { super(); this.buf = []; this.pos = 0; this.step = sampleRate / 24000; }
+  process(inputs) {
+    const ch = inputs[0] && inputs[0][0]; if (!ch) return true;
+    for (; this.pos < ch.length; this.pos += this.step) {
+      const i = Math.floor(this.pos); const f = this.pos - i; const a = ch[i]; const b = i + 1 < ch.length ? ch[i + 1] : a;
+      const v = Math.max(-1, Math.min(1, a + (b - a) * f)); this.buf.push(v < 0 ? v * 0x8000 : v * 0x7fff);
+    }
+    this.pos -= ch.length;
+    if (this.buf.length >= 2400) { this.port.postMessage(Int16Array.from(this.buf).buffer); this.buf = []; }
+    return true;
+  }
+}
+registerProcessor('tb-mic', Mic);`;
+
+function pickVoiceBot(anchor, text) {
+  if (V.ws) { stopVoice(); return; }
+  const named = S.bots.find((b) => new RegExp(`(^|\\s)@${b.handle}\\b`, 'i').test(text || ''));
+  if (named || S.bots.length === 1) { startVoice(named || S.bots[0]); return; }
+  if (!S.bots.length) { toast('Er is nog geen bot in dit project', true); return; }
+  const menu = h(`<div class="mmenu"></div>`);
+  for (const b of S.bots) {
+    const r = h(`<button type="button" class="mrow"><span class="av bot" style="width:22px;height:22px;font-size:10px">${initials(b.name)}</span><b>@${esc(b.handle)}</b><span class="md">${esc(b.name)}</span></button>`);
+    r.onmousedown = (ev) => { ev.preventDefault(); menu.remove(); startVoice(b); };
+    menu.append(r);
+  }
+  anchor.closest('form').append(menu);
+  setTimeout(() => document.addEventListener('mousedown', () => menu.remove(), { once: true }), 0);
+}
+
+async function startVoice(bot) {
+  try {
+    V.stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
+  } catch (e) { toast('Geen toegang tot de microfoon', true); return; }
+  V.ctx = new AudioContext();
+  await V.ctx.audioWorklet.addModule(URL.createObjectURL(new Blob([MIC_WORKLET], { type: 'text/javascript' })));
+  const src = V.ctx.createMediaStreamSource(V.stream);
+  const node = new AudioWorkletNode(V.ctx, 'tb-mic');
+  src.connect(node);
+  Object.assign(V, { bot, chatId: S.chatId, next: 0, status: 'verbinden…', heard: '', said: '' });
+  const ws = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/api/chats/${S.chatId}/voice/ws?bot=${bot.id}`);
+  ws.binaryType = 'arraybuffer';
+  V.ws = ws;
+  node.port.onmessage = (ev) => { if (ws.readyState === 1) ws.send(ev.data); };
+  ws.onmessage = (ev) => {
+    if (typeof ev.data !== 'string') { playVoice(ev.data); return; }
+    const e = JSON.parse(ev.data);
+    if (e.type === 'ready') V.status = 'luistert';
+    else if (e.type === 'heard') { V.heard = (V.heard + e.delta).slice(-160); V.said = ''; }
+    else if (e.type === 'said') V.said = (V.said + e.delta).slice(-160);
+    else if (e.type === 'working') V.status = `${bot.name} is bezig…`;
+    else if (e.type === 'answered') V.status = 'luistert';
+    else if (e.type === 'error') toast(e.message || 'Fout bij spraak', true);
+    renderVoiceBar();
+  };
+  ws.onclose = (ev) => {
+    if (V.ws === ws) { if (ev.code === 1008) toast('Spraak staat niet aan voor dit project', true); stopVoice(); }
+  };
+  renderVoiceUi();
+}
+
+function playVoice(buf) {
+  const pcm = new Int16Array(buf); if (!pcm.length || !V.ctx) return;
+  const ab = V.ctx.createBuffer(1, pcm.length, 24000); const ch = ab.getChannelData(0);
+  for (let i = 0; i < pcm.length; i++) ch[i] = pcm[i] / 0x8000;
+  const src = V.ctx.createBufferSource(); src.buffer = ab; src.connect(V.ctx.destination);
+  const now = V.ctx.currentTime;
+  if (V.next < now || V.next > now + 1) V.next = now + 0.05; // never let playback drift behind the conversation
+  src.start(V.next); V.next += ab.duration;
+}
+
+function stopVoice() {
+  const ws = V.ws; V.ws = null;
+  if (ws) { try { ws.send(JSON.stringify({ type: 'stop' })); } catch (e) { /* closed */ } ws.close(); }
+  if (V.stream) V.stream.getTracks().forEach((t) => t.stop());
+  if (V.ctx) V.ctx.close();
+  Object.assign(V, { ctx: null, stream: null, bot: null, chatId: null });
+  renderVoiceUi();
+}
+
+// Re-render just the bits the voice state touches: the mic button and the bar above the composer.
+function renderVoiceUi() {
+  const mic = document.querySelector('.composer .mic');
+  if (mic) { mic.classList.toggle('on', !!V.ws); mic.title = V.ws ? 'Stoppen met praten' : 'Praten met een bot (beta)'; }
+  renderVoiceBar();
+}
+
+function renderVoiceBar() {
+  if (V.ws && V.chatId !== S.chatId) { stopVoice(); return; }
+  const dock = $('#dock'); if (!dock) return;
+  let bar = $('#voicebar');
+  if (!V.ws) { if (bar) bar.remove(); return; }
+  if (!bar) { bar = h(`<div id="voicebar"></div>`); dock.prepend(bar); }
+  bar.innerHTML = `<span class="dot"></span><b>🎙 ${esc(V.bot.name)}</b> <span class="muted">${esc(V.status)} · beta</span>
+    <span class="grow cap">${V.said ? `<span class="muted">${esc(V.bot.name)}:</span> ${esc(V.said)}` : V.heard ? `<span class="muted">Jij:</span> ${esc(V.heard)}` : ''}</span>
+    <button class="btn sm danger">Ophangen</button>`;
+  bar.querySelector('button').onclick = stopVoice;
+}
+
 function renderComposer() {
   const dock = $('#dock');
   const chat = S.project && S.project.chats.find((c) => c.id === S.chatId);
@@ -1032,7 +1135,7 @@ function renderComposer() {
     return;
   }
   const el = h(`<form class="composer"><div class="catt" hidden></div><textarea rows="1" placeholder="Bericht aan het team, of @bot ..."></textarea>
-    <div class="crow"><button type="button" class="cbtn" title="Bestand toevoegen">📎</button>
+    <div class="crow"><button type="button" class="cbtn" title="Bestand toevoegen">📎</button>${voiceOn() ? '<button type="button" class="cbtn mic" title="Praten met een bot (beta)">🎙</button>' : ''}
     <span class="hint">Enter verstuurt, Shift+Enter nieuwe regel. ${S.project && S.project.auto_mention && S.project.auto_mention.enabled
       ? 'Zonder @ kiest TeamBots zelf een ontvanger als het zeker genoeg is.' : 'Bots reageren alleen op @naam.'}</span>
     <button class="send" title="Versturen" disabled>↑</button></div>
@@ -1120,6 +1223,9 @@ function renderComposer() {
     grow(); ta.focus();
   });
   el.querySelector('.cbtn').onclick = () => file.click();
+  const mic = el.querySelector('.mic');
+  if (mic) mic.onclick = () => pickVoiceBot(mic, ta.value);
+  renderVoiceUi();
   file.onchange = () => { upload([...file.files]); file.value = ''; };
   el.ondragover = (ev) => { ev.preventDefault(); el.classList.add('drop'); };
   el.ondragleave = () => el.classList.remove('drop');
@@ -1890,9 +1996,15 @@ async function showAdmin() {
   for (const r of rows) {
     const row = h(`<div class="li"><div class="tx">${esc(r.name)} ${r.archived ? '<span class="tag warn">gearchiveerd</span>' : ''}<small>${r.owners.length ? `eigenaar${r.owners.length === 1 ? '' : 's'}: ${r.owners.map(esc).join(', ')}` : 'geen eigenaar'} · ${r.member_count} ${r.member_count === 1 ? 'lid' : 'leden'}</small></div>
       <div class="li-act"><select class="mem" title="Geheugen van de projectcomputer">${[2, 4, 8].map((g) => `<option value="${g}" ${r.memory_gb === g ? 'selected' : ''}>${g} GB</option>`).join('')}</select>
+      <label class="check" style="margin:0;align-items:center;font-size:13px" title="Beta: praten met de bots via GPT-Live"><input type="checkbox" data-v ${r.voice_beta ? 'checked' : ''}><span>Spraak (beta)</span></label>
       <button class="btn sm" data-m>Leden</button>
       <button class="btn sm ${r.archived ? '' : 'danger'}" data-a>${r.archived ? 'Terugzetten' : 'Archiveren'}</button></div></div>`);
     row.querySelector('[data-m]').onclick = guard(() => adminMembers(r));
+    row.querySelector('[data-v]').onchange = guard(async (ev) => {
+      await api(`/api/admin/projects/${r.id}`, { method: 'PATCH', body: { voice_beta: ev.target.checked } });
+      r.voice_beta = ev.target.checked;
+      toast(`${r.name}: spraak ${ev.target.checked ? 'aan' : 'uit'}`);
+    });
     row.querySelector('select.mem').onchange = guard(async (ev) => {
       await api(`/api/admin/projects/${r.id}`, { method: 'PATCH', body: { memory_gb: Number(ev.target.value) } });
       toast(`${r.name}: ${ev.target.value} GB geheugen`);

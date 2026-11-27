@@ -42,7 +42,8 @@ def list_all(_: db.User = Depends(admin_user), session: Session = Depends(db.get
     for p in session.exec(select(db.Project).order_by(db.Project.name)).all():
         team = _team(session, p.id)
         out.append({"id": p.id, "name": p.name, "owners": [u.email for u, m in team if m.role == "owner"],
-                    "member_count": len(team), "archived": p.archived_at is not None, "memory_gb": p.memory_gb})
+                    "member_count": len(team), "archived": p.archived_at is not None, "memory_gb": p.memory_gb,
+                    "voice_beta": p.voice_beta})
     return out
 
 
@@ -77,22 +78,27 @@ MEMORY_CHOICES = (2, 4, 8)  # GB; the VM has 16 GB for all projects together
 
 
 class ProjectSettings(BaseModel):
-    memory_gb: int
+    memory_gb: int | None = None
+    voice_beta: bool | None = None  # beta: talk to the bots through GPT-Live (voice.py)
 
 
 @router.patch("/projects/{project_id}")
 async def project_settings(project_id: int, body: ProjectSettings, _: db.User = Depends(admin_user),
                            session: Session = Depends(db.get_session)):
-    if body.memory_gb not in MEMORY_CHOICES:
+    if body.memory_gb is not None and body.memory_gb not in MEMORY_CHOICES:
         raise HTTPException(400, "Kies 2, 4 of 8 GB")
     p = _project(session, project_id)
-    p.memory_gb = body.memory_gb
+    if body.voice_beta is not None:
+        p.voice_beta = body.voice_beta
+    if body.memory_gb is not None:
+        p.memory_gb = body.memory_gb
     session.add(p)
     session.commit()
-    from ..sandbox import get_sandbox
-    await get_sandbox().set_memory(p.id, p.memory_gb)
-    events.publish(p.id, {"type": "project"})  # the coding-run advice in the project settings follows the memory
-    return {"id": p.id, "memory_gb": p.memory_gb}
+    if body.memory_gb is not None:
+        from ..sandbox import get_sandbox
+        await get_sandbox().set_memory(p.id, p.memory_gb)
+    events.publish(p.id, {"type": "project"})  # the coding-run advice and the voice button follow these settings
+    return {"id": p.id, "memory_gb": p.memory_gb, "voice_beta": p.voice_beta}
 
 
 @router.post("/projects/{project_id}/archive")

@@ -68,6 +68,7 @@ class Project(SQLModel, table=True):
     memory_gb: int = 2  # memory of the project computer; set by TeamBots admins
     max_parallel_coding: Optional[int] = None  # coding runs at the same time; None follows the advice (coding.py)
     auto_mention: bool = False  # a message without @ gets one when the router model is sure enough (router.py)
+    voice_beta: bool = False  # talk to bots through GPT-Live (voice.py); set by TeamBots admins
 
 
 class Membership(SQLModel, table=True):
@@ -141,6 +142,8 @@ class Turn(SQLModel, table=True):
     bot_depth: int = 0
     # Restarts of the app this turn survived (it is resumed, not dropped; see agent.resume_unfinished_turns).
     resumes: int = 0
+    # Started by speech (voice.py): runs without approval cards, the person is talking and cannot click.
+    voice: bool = False
     # Coding turns: sha256 of the bridge token claude runs with, and how far its output has been read, so a new
     # app process can take over a claude that kept running in the project computer.
     bridge_key: str = ""
@@ -351,11 +354,13 @@ _ADDED_COLUMNS = {"membership": {"handle": "VARCHAR NOT NULL DEFAULT ''",
                                  "description": "VARCHAR NOT NULL DEFAULT ''"},
                   "bot": {"kind": "VARCHAR NOT NULL DEFAULT 'chat'", "engine": "VARCHAR NOT NULL DEFAULT ''"},
                   "project": {"memory_gb": "INTEGER NOT NULL DEFAULT 2", "max_parallel_coding": "INTEGER",
-                              "auto_mention": "BOOLEAN NOT NULL DEFAULT 0"},
+                              "auto_mention": "BOOLEAN NOT NULL DEFAULT 0",
+                              "voice_beta": "BOOLEAN NOT NULL DEFAULT 0"},
                   "chat": {"deleted_at": "DATETIME", "created_by": "INTEGER", "archived_at": "DATETIME"},
                   "turn": {"progress": "JSON", "waiting_for": "VARCHAR NOT NULL DEFAULT ''", "task_by": "INTEGER",
                            "bot_depth": "INTEGER NOT NULL DEFAULT 0", "resumes": "INTEGER NOT NULL DEFAULT 0",
-                           "bridge_key": "VARCHAR NOT NULL DEFAULT ''", "cc_offset": "INTEGER NOT NULL DEFAULT 0"},
+                           "bridge_key": "VARCHAR NOT NULL DEFAULT ''", "cc_offset": "INTEGER NOT NULL DEFAULT 0",
+                           "voice": "BOOLEAN NOT NULL DEFAULT 0"},
                   "usertoken": {"account": "VARCHAR NOT NULL DEFAULT ''"},
                   "mcpaudit": {"oauth_grant_id": "INTEGER"}}
 
