@@ -7,8 +7,8 @@
 ## Projecten
 - Iedereen mag een project maken. Anderen komen alleen binnen via een **uitnodigingslink**; die maakt altijd een lid.
 - Eigenaars (zie [besluit 010](../decisions/010-meerdere-eigenaars.md)): alle eigenaars gelijk, minimaal één, alleen leden kunnen eigenaar worden.
-- Alleen eigenaars: leden verwijderen, uitnodigingen, repo-koppeling, "Coding-runs tegelijk", "Automatische @mention (beta)", rollen van anderen, chats van anderen verwijderen.
-- **Gedeelde projectinstructies** in `AGENTS.md` in `/workspace`.
+- Alleen eigenaars: leden verwijderen, uitnodigingen, repo-koppeling, "Coding-runs tegelijk", "Automatische @mention (beta)", rollen van anderen, leden eigenaar maken (of terug naar lid), chats van anderen verwijderen.
+- **Gedeelde projectinstructies** (AGENTS.md) staan in de projectinstellingen (`Project.agents_md`); elk lid kan ze aanpassen en bots krijgen ze in hun instructies.
 
 ## Mensen
 - Elke persoon heeft een `@handle` (voornaam, of volledige naam als die bezet is); één namespace met de bots.

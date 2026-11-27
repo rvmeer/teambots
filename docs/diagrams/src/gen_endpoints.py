@@ -8,8 +8,8 @@ def escape(t): return _e(t, {'"': '&quot;'})
 
 import os
 OUT = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'endpoints')
-REV = 'main @ 77f70a7'
-W, H = 1975, 1000
+REV = 'main @ 38dd4d5'
+W, H = 1975, 1030
 LH = 17          # regelhoogte
 HEAD = 44        # ruimte voor titel + subtitel in een box
 
@@ -28,7 +28,7 @@ def box(bid, x, y, w, title, sub, lines, color, h=None):
 
 # links: browser, caddy, drawio
 box('browser', 30, 130, 220, 'Browser', 'teamlid, web-UI / PWA', [], 'ext', h=70)
-box('caddy', 30, 270, 220, 'caddy :443', 'TLS (Let\'s Encrypt), gzip', [
+box('caddy', 30, 270, 220, 'caddy :80/:443', 'TLS (Let\'s Encrypt), gzip', [
     '/drawio/*  ->  drawio:8080', 'al het andere  ->  app:8080', '  (SSE: flush_interval -1)',
     '502/503/504: "wordt bijgewerkt"'], 'proxy')
 box('drawio', 30, 470, 220, 'drawio :8080', 'jgraph/drawio, zelf gehost', [
@@ -44,12 +44,17 @@ y = box('g_auth', X1, Y0, CW, 'Login & pagina\'s', 'app/auth.py, github_auth.py,
     'GET    /auth/login              Entra OIDC', 'GET    /auth/callback', 'POST   /auth/dev-login          alleen dev',
     'POST   /auth/logout', 'GET    /auth/github/login', 'GET    /auth/github/callback', 'GET    /api/me',
     'GET    /api/config', 'GET    /healthz', 'GET    /   /sw.js   /manifest.webmanifest', 'GET    /static/*'], 'grp')
-box('g_proj', X1, y + G, CW, 'Projecten, leden & uitnodigingen', 'app/api/projects.py', [
+y = box('g_proj', X1, y + G, CW, 'Projecten, leden & uitnodigingen', 'app/api/projects.py', [
     'GET    /api/projects', 'POST   /api/projects', 'GET    /api/projects/{id}', 'PATCH  /api/projects/{id}',
     'GET    /api/projects/{id}/members', 'PATCH  /api/projects/{id}/members/{uid}',
     'DELETE /api/projects/{id}/members/{uid}', 'PUT    /api/projects/{id}/members/{uid}/owner',
     'GET    /api/projects/{id}/invites', 'POST   /api/projects/{id}/invites',
     'DELETE /api/projects/{id}/invites/{inv}', 'POST   /api/invites/{code}/accept'], 'grp')
+box('g_docs', X1, y + G, CW, 'Documenten (md-editor)', 'app/api/docs.py', [
+    'GET    /api/projects/{id}/docs', 'GET    /api/projects/{id}/doc', 'PUT    /api/projects/{id}/doc   (versie)',
+    'GET    /api/projects/{id}/doc-comments', 'POST   /api/projects/{id}/doc-comments',
+    'POST   /api/doc-comments/{tid}/replies', 'PATCH  /api/doc-comments/{tid}',
+    'POST   /api/doc-snapshots/{sid}/restore'], 'grp')
 
 y = box('g_chat', X2, Y0, CW, 'Chats, berichten & beurten', 'app/api/chats.py', [
     'GET    /api/projects/{id}/chats', 'POST   /api/projects/{id}/chats', 'PATCH  /api/chats/{cid}',
@@ -63,10 +68,13 @@ y = box('g_bots', X2, y + G, CW, 'Bots & modellen', 'app/api/bots.py, models.py'
 y = box('g_events', X2, y + G, CW, 'Live-updates (SSE)', 'app/api/events.py', [
     'GET    /api/projects/{id}/events', '  stream; ping houdt verbinding open'], 'grp')
 box('g_ext', X2, y + G, CW, 'Externe API & MCP (assistenten)', 'app/api/v1.py, discovery.py, mcp/*', [
-    'GET    /api/v1/...   read-only, 12 routes', '  projects, status, chats, search, tasks,',
-    '  pull-requests, me/open-items, ...', 'POST   /mcp   API-key (tbk_...), 8 tools',
-    'GET/POST/DELETE /api/me/api-keys  (sessie)', 'GET    /api/v1/openapi.json  /llms.txt',
-    'GET    /.well-known/api-catalog'], 'grp')
+    'GET    /api/v1/...   read-only, 13 routes', '  projects, status, chats, search, tasks,',
+    '  pull-requests, me/open-items, ...', 'POST   /mcp   key tbk_... of OAuth tbo_...,',
+    '       9 tools (8 read, chat_post write)',
+    'GET/POST/DELETE /api/me/api-keys  (sessie)', 'GET/DELETE /api/me/oauth-grants  (sessie)',
+    'POST   /oauth/register /token /revoke', 'GET/POST /oauth/authorize  (toestemming)',
+    'GET    /.well-known/oauth-*', 'GET    /api/v1/openapi.json  /llms.txt  (open)',
+    'GET    /.well-known/api-catalog  /robots.txt'], 'grp')
 
 y = box('g_files', X3, Y0, CW, 'Bestanden, afbeeldingen & diagrammen', 'app/api/files.py', [
     'GET    /api/projects/{id}/files', 'POST   /api/projects/{id}/files', 'GET    /api/projects/{id}/files/{name}',
@@ -86,14 +94,14 @@ box('g_admin', X3, y + G, CW, 'Beheer (alleen admins)', 'app/api/admin.py', [
 
 FH = max(b['y'] + b['h'] for b in BOXES if b['id'].startswith('g_')) + 15 - FY
 BOXES.insert(0, dict(id='app', x=FX, y=FY, w=FW, h=FH, title='app :8080  (FastAPI)',
-                     sub='alles onder /api/* vraagt een sessie; projectroutes controleren lidmaatschap',
+                     sub='/api/* vraagt een sessie (behalve openapi.json); projectroutes controleren lidmaatschap',
                      lines=[], color='frame'))
 
 # rechts: bridge, sandboxd, projectcontainers
 RX, RW = 1540, 390
 box('bridge', RX, 130, RW, 'bridge :8091  (in het app-proces)', 'alleen vanuit tb-sandbox; token per beurt', [
     'POST   /anthropic/v1/messages   proxy naar Claude', '         (AI Foundry, managed identity)',
-    'POST   /mcp                     approve + scm_* tools'], 'bridge')
+    'POST   /mcp                     approve, scm_*,', '         list_chats, read_chat, post_chat'], 'bridge')
 box('sbd', RX, 340, RW, 'sandboxd  (Unix-socket)', 'enige met Docker-socket; app/sandboxd.py', [
     'GET    /health', 'POST   /ensure        container starten', 'POST   /memory', 'POST   /stop',
     'POST   /interrupt', 'POST   /exec_session  tmux-sessie per bot', 'POST   /run', 'POST   /git           git-worker',

@@ -1,6 +1,6 @@
 # Documentatie TeamBots
 
-Stand: `main` op 27-11-2026 (77f70a7). De [README](../README.md) in de root is de korte kennismaking; hier staat de uitwerking.
+Stand: `main` op 27-11-2026 (38dd4d5). De [README](../README.md) in de root is de korte kennismaking; hier staat de uitwerking.
 
 | Map | Wat | Begin bij |
 |---|---|---|
