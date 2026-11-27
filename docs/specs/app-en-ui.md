@@ -1,6 +1,6 @@
 # App en UI
 
-Wat de webapp zelf doet, los van chats en bots. Stand `main` 26-11-2026.
+Wat de webapp zelf doet, los van chats en bots. Stand `main` 27-11-2026.
 
 ## Installeren als app (PWA)
 - Android (Chrome): menu → *App installeren*. iOS (Safari): deelknop → *Zet op beginscherm*.
@@ -21,13 +21,14 @@ Wat de webapp zelf doet, los van chats en bots. Stand `main` 26-11-2026.
 |---|---|
 | `![tekst](/workspace/pad.png)` | Afbeelding (PNG, JPG, GIF, WebP), alleen voor leden |
 | `[naam](/workspace/pad.drawio)` | Opent de draw.io-editor |
-| `[naam](/workspace/pad.md)` of ander bestand | 📄-link, opent het bestand op de pagina **Bestanden** |
+| `[naam](/workspace/pad.md)`, of `docs/x.md:12` als tekst | Opent het document in **Documenten** (md-editor, zie [bestanden-en-diagrammen.md](bestanden-en-diagrammen.md)) |
+| `[naam](/workspace/pad.ext)`, ander bestand | 📄-link, opent het bestand op de pagina **Bestanden** |
 | `[naam](/workspace/map/)` | Opent de map op de pagina Bestanden |
 
 Code: `inline()` in `app/static/app.js`. PR 97709.
 
 ## Bestanden-pagina
-- Bladert door de hele `/workspace` van het project, standaard in de worktree van de open chat (`work/chat-<id>/<repo>`). Read-only.
+- Bladert door de hele `/workspace` van het project, standaard in de worktree van de open chat (`work/chat-<id>/<repo>`). De boom zelf is alleen-lezen; uploads (toevoegen/verwijderen), diagrammen (*Nieuw diagram*, *Bewerken*) en `.md`-documenten (*Bewerken en opmerkingen*) bewerk je vanaf deze pagina.
 - Routes volgen het WebDAV-model (map = lijst met naam, type, grootte, tijd; bestand = GET), zodat er later een WebDAV-endpoint op kan. Paden worden dubbel gecontroleerd: `clean_path` weigert absolute paden en `..`; in de projectcomputer worden symlinks opgelost en alles buiten de workspace geweigerd.
 - Code: `app/api/tree.py`, `app/api/files.py`. Zie ook [bestanden-en-diagrammen.md](bestanden-en-diagrammen.md).
 

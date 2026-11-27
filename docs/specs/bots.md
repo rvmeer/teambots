@@ -15,7 +15,9 @@ Naam/`@handle`, instructies, model, "Commando's automatisch goedkeuren", "Repo's
 | `write_file` | Schrijven in `/workspace` | default |
 | `list_chats`, `read_chat` | Andere chats van het project lezen (alleen tekst) | never |
 | `post_chat` | Bericht in een andere chat, met "bot, namens X, vanuit #chat" | never |
-| `scm_api`, `scm_clone`, `scm_fetch`, `scm_push` | Repo's, PR's, work items, pipelines | GET/clone/fetch never; schrijven en push always |
+| `scm_api`, `scm_clone`, `scm_fetch`, `scm_push` | Repo's, PR's, work items, pipelines | GET/clone/fetch never; schrijven en push always (een push naar `main`/`master` vraagt altijd, zonder "Altijd toestaan") |
+
+Goedkeuringen gelden alleen met `TB_APPROVALS=1`: in productie aan via `scripts/deploy.sh`, in de code standaard uit (dan mag elke actie zonder kaart). Een `always`-tool vraagt niet opnieuw als dezelfde persoon in die chat "Altijd toestaan" koos, of voor pushes naar feature-branches "Mijn pushes automatisch toestaan" aanzette (`app/tools.py`).
 
 Zie [besluit 005](../decisions/005-goedkeuringsniveaus.md) en [besluit 011](../decisions/011-bots-lezen-en-posten-in-andere-chats.md).
 

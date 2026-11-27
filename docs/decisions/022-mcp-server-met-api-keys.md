@@ -1,7 +1,7 @@
 # Besluit 022: MCP-server voor externe assistenten, met persoonlijke API-keys
 
-- **Status:** gebouwd (Koen, #33 mcp + oauth; PR 97703, op `main` 27-11). OAuth (PR 97711) staat nog open.
-- **Code:** `app/mcp/server.py`, `app/mcp/tools.py`, `app/mcp/keys.py`, `app/mcp/redact.py`, `db.McpAudit`
+- **Status:** gebouwd (Koen, #33 mcp + oauth; PR 97703, op `main` 27-11). OAuth en de schrijftool `chat_post` sinds 27-11 op `main` (PR 97711).
+- **Code:** `app/mcp/server.py`, `app/mcp/tools.py`, `app/mcp/keys.py`, `app/mcp/oauth.py`, `app/mcp/redact.py`, `db.McpAudit`
 - **Spec:** [../specs/mcp.md](../specs/mcp.md)
 
 ## Context
@@ -19,5 +19,5 @@ Koen wil vanuit een assistent als Grok kunnen vragen "wat staat er voor mij open
 - Zonder pepper in Key Vault antwoordt `/mcp` met 503: liever uit dan onveilig.
 
 ## Gevolgen
-- Alle tools zijn nu read-only. Schrijvende tools (bijvoorbeeld een bericht in een chat zetten, met herkomst) zijn bedacht maar niet gebouwd; zie [voorstellen](../specs/voorstellen.md).
-- Assistenten die alleen OAuth kennen (zoals ChatGPT-connectors) hebben PR 97711 nodig.
+- Eén schrijvende tool: `chat_post` (scope `write`) zet een bericht in een chat als de persoon; de server legt de herkomst vast in `Message.meta.via` (bots zien `Koen (via Grok)`). Goedkeuren, verwijderen en instellingen wijzigen kan niet via MCP.
+- Assistenten zonder API-key (zoals de custom connectors van Grok) verbinden met OAuth 2.1 + PKCE; TeamBots is daarvoor de authorization server, inloggen gaat via de gewone Microsoft-login (PR 97711).

@@ -2,8 +2,8 @@
 
 | Module | Verantwoordelijkheid |
 |---|---|
-| `main.py` | FastAPI-app, routers, startup (migraties, idle-stop, bridge) |
-| `config.py`, `secrets.py`, `admins.py` | Omgevingsvariabelen, Key Vault-secrets (5 min cache), admin-lijst |
+| `main.py` | FastAPI-app, routers, startup (migraties, geheugen naar sandboxd, beurten hervatten, idle-stop, bridge) |
+| `config.py`, `secrets.py`, `admins.py` | Omgevingsvariabelen, Key Vault-secrets en versleuteling, admin-lijst (5 min cache) |
 | `auth.py` | Entra-login (OIDC), sessies, gedelegeerd DevOps-token per persoon |
 | `github_auth.py` | "Koppel GitHub": OAuth via de GitHub App, versleutelde tokens per persoon, refresh |
 | `access.py` | Lidmaatschap, eigenaarsregels (`set_owner`, `remove_member`), toegang tot chats |
@@ -22,7 +22,8 @@
 | `idle.py` | Stopt projectcomputers na `TB_IDLE_MINUTES` |
 | `telemetry.py` | OpenTelemetry naar Application Insights |
 | `events.py` | SSE-events naar de browser |
-| `api/` | REST: `projects`, `chats`, `bots`, `files`, `tree`, `scm`, `admin`, `models`, `events` |
-| `static/` | Single-page UI (`app.js`), PWA (`manifest.webmanifest`, `sw.js`) |
+| `api/` | REST: `projects`, `chats`, `bots`, `files`, `docs` (Documenten), `tree`, `scm`, `admin`, `models`, `events`, `v1` (read-only API), `discovery` (OpenAPI, `llms.txt`) |
+| `mcp/` | MCP-server voor externe assistenten (`server.py`, `tools.py`), API-keys (`keys.py`), OAuth (`oauth.py`), `redact.py` |
+| `static/` | Single-page UI (`app.js`, `docs.js`), PWA (`manifest.webmanifest`, `sw.js`) |
 
 Buiten `app/`: `sandbox/` (image van de projectcomputer, `tb-worktree`), `deploy/` (Caddyfile, `sandbox-net.sh`), `infra/` (Bicep), `scripts/` (deploy, cloud-init), `tests/` (pytest, `mock_llm`, `mock_devops`).

@@ -5,9 +5,9 @@
 - **Voortgang**: stream-events worden stappen in de chat ("gestart", tool-aanroepen, todo's); de Stop-knop stopt alleen de beurt in die chat.
 - **Parallel** ([008](../decisions/008-parallel-per-chat-en-worktrees.md)): verschillende chats tegelijk; per project max "Coding-runs tegelijk" (advies uit het geheugen). Wachtend: "wacht op vrije plek (n/m bezig)". Geheugentekort wordt gemeld.
 - **Worktrees**: `tb-worktree <repo> <branch>` → eigen map per chat (`work/chat-<id>/<repo>`), branch met beschrijvende naam zoals `bot/code/fix-login-timeout`; `bot/<handle>/chat-<id>` alleen als terugval ([014](../decisions/014-beschrijvende-branchnamen.md)).
-- **Time-outs**: `MCP_TOOL_TIMEOUT` en `CLAUDE_CODE_MCP_TOOL_IDLE_TIMEOUT` zorgen dat een aanroep die op goedkeuring wacht niet na 5 minuten wordt afgebroken. Alleen de goedkeuringskaart telt als goedkeuring, niet een "ja" in de chat.
-- **Goedkeuring**: Claude Code's eigen tools vallen onder "Commando's automatisch goedkeuren"; schrijven naar DevOps/GitHub vraagt altijd de aanspreker.
-- Kosten en tokens per beurt gaan als metrics naar Application Insights ([observability](../operations/observability.md)).
+- **Time-outs**: `MCP_TOOL_TIMEOUT` en `CLAUDE_CODE_MCP_TOOL_IDLE_TIMEOUT` staan op `MAX_MINUTES` (90 minuten), zodat een aanroep die op goedkeuring wacht niet na de korte standaard van Claude Code wordt afgebroken. Alleen de goedkeuringskaart telt als goedkeuring, niet een "ja" in de chat.
+- **Goedkeuring**: Claude Code's eigen tools vallen onder "Commando's automatisch goedkeuren"; schrijven naar DevOps/GitHub vraagt de aanspreker (zie [bots.md](bots.md)). Met `TB_APPROVALS` uit draait Claude Code zonder eigen goedkeuringen (`--dangerously-skip-permissions`).
+- Tokens per beurt gaan als metric naar Application Insights; de kosten staan als attribuut `teambots.coding.cost_usd` op de trace ([observability](../operations/observability.md)).
 
 ## Wachten op een vrije plek
 - Staat er "wacht op vrije plek (X/Y bezig)" in de runbalk, dan draaien er al Y coding-runs in het project (alle chats samen). De nieuwe run start zodra er een vrijkomt (chat #42).
@@ -17,4 +17,4 @@
 - Bedacht, niet gebouwd (op verzoek van Koen): duidelijkere wachttekst, links naar de runs die de plekken bezetten.
 
 ## Herstart van de app
-Een uitrol onderbreekt een coding-run niet meer: claude draait door in de projectcomputer en de nieuwe app leest verder waar de oude stopte. Zie [besluit 021](../decisions/021-beurten-overleven-een-herstart.md).
+Een uitrol onderbreekt geen beurt meer, van chat- en coding-bots: claude draait door in de projectcomputer en de nieuwe app leest verder waar de oude stopte; een chat-beurt wordt hervat. Na 3 herstarts (`MAX_RESUMES`) geeft een beurt op met een melding. Goedkeuringskaarten die bij de herstart openstonden, vervallen. Zie [besluit 021](../decisions/021-beurten-overleven-een-herstart.md).

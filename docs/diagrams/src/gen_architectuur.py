@@ -4,16 +4,16 @@ from drawlib import Diagram
 
 OUT = sys.argv[1]
 D = Diagram(1640, 1010, 'TeamBots architectuur')
-D.title('TeamBots - architectuur (main @ 68221b9)')
+D.title('TeamBots - architectuur (main @ 38dd4d5)')
 
 # Azure
 D.zone(240, 50, 1010, 920, 'Azure - rg-teambots (westeurope)', '#f5f9ff', '#0078d4')
 D.zone(265, 90, 690, 860, 'VM vm-teambots (D4as_v5, Ubuntu 24.04) - docker compose', '#ffffff', '#6c8ebf')
 D.box(20, 140, 180, 70, 'Teamleden\n(browser / PWA)', 'person')
-D.box(20, 260, 180, 70, 'Assistenten\n(Grok e.d., later)', 'grey', dashed=True)
+D.box(20, 260, 180, 70, 'Assistenten (Grok e.d.)\nMCP: key of OAuth', 'person')
 
 D.zone(285, 125, 650, 95, 'netwerk tb-app (172.31/16)', '#fafafa', '#999999')
-D.box(300, 150, 200, 55, 'caddy :443\nTLS (Let\'s Encrypt), gzip', 'proxy')
+D.box(300, 150, 200, 55, 'caddy :80/:443\nTLS (Let\'s Encrypt), gzip', 'proxy')
 D.box(720, 150, 200, 55, 'drawio\njgraph/drawio (zelf gehost)', 'proxy')
 
 D.box(300, 250, 620, 140,
@@ -39,7 +39,7 @@ D.note(305, 820, 620, 100,
 # Azure resources
 D.box(1000, 110, 225, 60, 'Key Vault\nadmins, secrets, GitHub App', 'azure', size=12)
 D.box(1000, 200, 225, 55, 'Container Registry\nteambots-app, -sandbox', 'azure', size=12)
-D.box(1000, 285, 225, 60, 'Application Insights\n+ Log Analytics (OTel)', 'azure', size=12)
+D.box(1000, 285, 225, 60, 'Application Insights + Log\nAnalytics (OTel, gepland)', 'azure', size=12)
 D.box(1000, 375, 225, 55, 'Recovery Services\nVM-backup (dagelijks)', 'azure', size=12)
 D.box(1000, 460, 225, 55, 'Managed identities\nVM + id-teambots-deploy', 'azure', size=12)
 
@@ -51,7 +51,7 @@ D.box(1300, 680, 320, 70, 'GitHub\nREST + git via GitHub App (per persoon)', 'ex
 
 E = D.edge
 E([(200, 175), (300, 175)], 'HTTPS')
-E([(200, 295), (240, 295), (240, 190), (300, 190)], '/api/v1, /mcp\n(PR open)', color='#999999', dashed=True, lpos=(240, 245))
+E([(200, 295), (240, 295), (240, 190), (300, 190)], '/mcp', lpos=(240, 245))
 E([(500, 178), (720, 178)], '/drawio/*', lpos=(610, 178))
 E([(400, 205), (400, 250)], '/*  + SSE', lpos=(400, 228))
 E([(820, 390), (820, 420)], 'SQLModel', lpos=(860, 405))

@@ -3,8 +3,9 @@
 > **Stand 26-11:** de app-kant staat op `main`, maar de infra (Log Analytics, App Insights) is met PR 97708 even teruggedraaid zodat de app weer uitrolt. Er komt dus nog geen telemetrie binnen. Aanzetten: een Owner draait `./scripts/deploy.sh` en merget `infra/observability`. Zie [besluit 015](../decisions/015-observability-otel-app-insights.md).
 
 TeamBots sends traces, metrics and logs with OpenTelemetry to Application Insights `appi-teambots`. The data is
-stored in the Log Analytics workspace `log-teambots` (both in `rg-teambots`; 30 days, a daily cap of 1 GB, see the
-`logRetentionDays` and `logDailyCapGb` parameters in `infra/main.bicep`).
+stored in the Log Analytics workspace `log-teambots` (both in `rg-teambots`; 30 days, a daily cap of 1 GB). These
+resources and the `logRetentionDays`/`logDailyCapGb` parameters come with the `infra/observability` branch; they are
+not in `infra/main.bicep` on `main` (see the note above).
 
 ```
 app (FastAPI + bridge) ──OTel SDK (azure-monitor-opentelemetry)──► Application Insights ──► Log Analytics
@@ -13,18 +14,19 @@ sandboxd (no network) ── not exported itself; the app's httpx spans time eve
 ```
 
 `app/telemetry.py` sets it up at startup when `APPLICATIONINSIGHTS_CONNECTION_STRING` is set; `scripts/deploy.sh`
-puts it in `/etc/teambots/app.env` from the Bicep output. Without it (locally, in tests) nothing is exported and
+puts it in `/etc/teambots/app.env` from the Bicep output `appInsightsConnectionString`; while that output is missing
+the variable stays empty. Without it (locally, in tests) nothing is exported and
 logs only go to stdout, each line with its trace id.
 
 ## What is recorded
 
 | Span | Kind (App Insights table) | Attributes |
 |---|---|---|
-| HTTP requests of the app and the bridge | server (`requests`) | route, status; no query string |
-| `turn` | consumer (`requests`) | `teambots.turn.id`, `.bot.id`, `.bot.handle`, `.bot.kind`, `.chat.id`, `.project.id`, `gen_ai.request.model`, `teambots.turn.status`, `teambots.coding.slot_wait_s`; coding runs also `teambots.coding.num_turns`, `.cost_usd`, `.duration_api_ms`, `.resumed`, `.exit_code` and their token usage |
+| HTTP requests of the app and the bridge (not `/healthz` and the SSE stream `…/events`) | server (`requests`) | route, status; no query string |
+| `turn` | consumer (`requests`) | `teambots.turn.id`, `.bot.id`, `.bot.handle`, `.bot.kind`, `.chat.id`, `.project.id`, `gen_ai.request.model`, `teambots.turn.status`, `teambots.coding.slot_wait_s`; coding runs also `teambots.coding.num_turns`, `.cost_usd`, `.duration_api_ms`, `.is_error`, `.resumed`, `.exit_code` and their token usage |
 | `chat <model>` | client (`dependencies`) | `gen_ai.system`, `gen_ai.request.model`, `gen_ai.usage.input_tokens`, `.output_tokens`, `.cache_read.input_tokens`, `.cache_creation.input_tokens` |
 | `execute_tool <tool>` | internal (`dependencies`) | `gen_ai.tool.name`, `teambots.tool.outcome` (ok, error) |
-| `approval <tool>` | internal (`dependencies`) | `gen_ai.tool.name`, `teambots.approval.decision` (allow_once, allow_always, deny, expired, cancelled) |
+| `approval <tool>` | internal (`dependencies`) | `gen_ai.tool.name`, `teambots.approval.id`, `teambots.approval.decision` (allow_once, allow_always, deny, expired, cancelled) |
 | HTTP calls (httpx) | client (`dependencies`) | AI Foundry, Azure DevOps, ARM, sandboxd (`http://sandboxd/...`) |
 
 A turn is its own trace, linked to the request that started it. Its model calls, tools, approvals and the HTTP

@@ -12,4 +12,4 @@ Een `@handle` in een bericht van een bot start die bot ([011](011-bots-lezen-en-
 
 ## Gevolgen
 - Een advies als "laat de code-bot dit bouwen" start niets meer; de persoon beslist en noemt `@code` zelf, of vraagt de bot het door te zetten.
-- De ketenlimiet van `post_chat` (5) blijft de vangnet tegen bots die elkaar eindeloos aanroepen.
+- De ketenlimiet (5, `MAX_BOT_CHAIN`) voor bots die elkaar starten, via een antwoord of `post_chat`, blijft het vangnet tegen bots die elkaar eindeloos aanroepen.

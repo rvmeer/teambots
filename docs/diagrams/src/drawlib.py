@@ -110,7 +110,7 @@ class Diagram:
     def _drawio(self, path):
         cells = []
         for kind, it in self.items:
-            lab = escape(it.get('label', '')).replace('\n', '&lt;br&gt;')
+            lab = escape(it.get('label', ''), {'"': '&quot;'}).replace('\n', '&lt;br&gt;')
             if kind == 'group':
                 style = (f"rounded=1;arcSize=2;whiteSpace=wrap;html=1;fillColor={it['fill']};strokeColor={it['stroke']};"
                          f"verticalAlign=top;align=left;spacingLeft=10;fontStyle=1;fontColor={it['stroke']};")
@@ -127,7 +127,7 @@ class Diagram:
             if kind != 'edge':
                 continue
             p = it['pts']
-            lab = escape(it['label']).replace('\n', '&lt;br&gt;')
+            lab = escape(it['label'], {'"': '&quot;'}).replace('\n', '&lt;br&gt;')
             style = (f"edgeStyle=none;html=1;rounded=0;fontSize=11;labelBackgroundColor=#ffffff;strokeColor={it['color']};"
                      f"fontColor={it['color']};strokeWidth={it['width']};endArrow={'block' if it['arrow'] else 'none'};"
                      f"startArrow={'block' if it['both'] else 'none'};" + ("dashed=1;" if it['dashed'] else ""))
@@ -136,7 +136,7 @@ class Diagram:
                          f'<mxGeometry relative="1" as="geometry"><mxPoint x="{p[0][0]}" y="{p[0][1]}" as="sourcePoint"/>'
                          f'<mxPoint x="{p[-1][0]}" y="{p[-1][1]}" as="targetPoint"/><Array as="points">{pts}</Array></mxGeometry></mxCell>')
         with open(path, 'w') as f:
-            f.write(f'<mxfile host="teambots"><diagram name="{escape(self.name)}"><mxGraphModel dx="{self.w}" dy="{self.h}" grid="1" '
+            f.write(f'<mxfile host="teambots"><diagram name="{escape(self.name, {'"': '&quot;'})}"><mxGraphModel dx="{self.w}" dy="{self.h}" grid="1" '
                     f'gridSize="10" guides="1" page="1" pageWidth="{self.w}" pageHeight="{self.h}" math="0" shadow="0"><root>'
                     f'<mxCell id="0"/><mxCell id="1" parent="0"/>{"".join(cells)}</root></mxGraphModel></diagram></mxfile>\n')
 
