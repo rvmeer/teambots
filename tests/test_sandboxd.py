@@ -201,3 +201,24 @@ def test_git_worker_runs_with_init(monkeypatch):
     monkeypatch.setattr(docker_backend, "docker", fake)
     asyncio.run(docker_backend.DockerDirectSandbox()._git_worker(3, ["status"], None))
     assert "--init" in calls[0]
+
+
+def test_app_waits_for_a_restarting_sandboxd(tmp_path):
+    """No one on the socket yet (sandboxd restarts on a release): the call is tried again until it is back."""
+    import threading
+    import time as _time
+    import uvicorn
+    from fastapi import FastAPI
+    from app.sandbox.docker import DockerSandbox
+    sock = str(tmp_path / "sandboxd.sock")
+    api = FastAPI()
+
+    @api.post("/stop")
+    def stop():
+        return {"ok": True}
+    server = uvicorn.Server(uvicorn.Config(api, uds=sock, log_level="warning"))
+    threading.Timer(1.0, server.run).start()  # comes up a second after the call
+    start = _time.monotonic()
+    asyncio.run(DockerSandbox(sock).stop(4))
+    assert _time.monotonic() - start >= 0.9
+    server.should_exit = True

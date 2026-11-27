@@ -8,6 +8,7 @@ own environment, never from a request.
 """
 import asyncio
 import base64
+import logging
 import os
 import time
 from collections import defaultdict
@@ -15,6 +16,8 @@ from collections import defaultdict
 import httpx
 
 from .base import GIT_WORKER, ExecResult, FileEntry, SandboxBase, cpus_for_memory
+
+log = logging.getLogger(__name__)
 
 RUNNING_CACHE_SECONDS = 10
 _running: dict[int, float] = {}  # project id -> when it was last seen running
@@ -132,10 +135,24 @@ class DockerSandbox:
     def __init__(self, socket_path: str):
         self.socket_path = socket_path
 
+    # sandboxd restarts on a release that changes it: a call then finds no one on the socket for a few seconds.
+    # Nothing was sent yet, so trying again is safe; a bot no longer stops with "Connection refused".
+    CONNECT_RETRY_SECONDS = 90
+
     async def _post(self, path: str, body: dict, timeout: float = 120) -> dict:
-        transport = httpx.AsyncHTTPTransport(uds=self.socket_path)
-        async with httpx.AsyncClient(transport=transport, base_url="http://sandboxd", timeout=timeout) as c:
-            r = await c.post(path, json=body)
+        deadline, wait = asyncio.get_running_loop().time() + self.CONNECT_RETRY_SECONDS, 0.5
+        while True:
+            try:
+                transport = httpx.AsyncHTTPTransport(uds=self.socket_path)
+                async with httpx.AsyncClient(transport=transport, base_url="http://sandboxd", timeout=timeout) as c:
+                    r = await c.post(path, json=body)
+                break
+            except httpx.ConnectError:
+                if asyncio.get_running_loop().time() + wait > deadline:
+                    raise
+                log.warning("sandboxd not reachable, trying %s again in %.1f s", path, wait)
+                await asyncio.sleep(wait)
+                wait = min(wait * 2, 5)
         if r.status_code == 400:
             raise ValueError(r.json().get("detail", "ongeldig pad"))
         if r.status_code == 404:
