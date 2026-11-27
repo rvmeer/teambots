@@ -111,6 +111,10 @@ def create_app() -> FastAPI:
         await sb.stop(req.project_id)
         return {"ok": True}
 
+    @app.post("/outdated")
+    async def outdated(req: _Req):
+        return {"outdated": await sb.outdated(req.project_id)}
+
     @app.post("/interrupt")
     async def interrupt(req: InterruptReq):
         await sb.interrupt(req.project_id, req.bot_id, req.chat_id)

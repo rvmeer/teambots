@@ -29,12 +29,13 @@ IDLE_CHECK_SECONDS = 600
 
 
 async def _idle_loop():
-    from .idle import stop_idle_projects
+    from .idle import refresh_outdated_projects, stop_idle_projects
     from .sandbox import get_sandbox
     while True:
         await asyncio.sleep(IDLE_CHECK_SECONDS)
         try:
             await stop_idle_projects(get_sandbox())
+            await refresh_outdated_projects(get_sandbox())
         except Exception:
             log.exception("idle check failed")
 
