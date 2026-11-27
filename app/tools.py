@@ -4,7 +4,7 @@ import mimetypes
 from dataclasses import dataclass
 from typing import Optional
 
-from . import config, db
+from . import config, db, telemetry
 from .sandbox import Sandbox
 
 READ_LIMIT = 20_000
@@ -74,7 +74,8 @@ BASE_TOOLS = [
 # A tool marked "Always allow" for this bot in this chat needs no approval at all. scm_push to a feature branch also
 # needs none when the requester turned on PushAllow for the bot; a push to main or master always asks.
 APPROVAL = {"run_command": "default", "write_file": "default", "read_file": "never", "list_files": "never",
-            "view_image": "never", "list_chats": "never", "read_chat": "never"}
+            "view_image": "never", "list_chats": "never", "read_chat": "never",
+            "post_chat": "never"}
 
 
 def definitions(bot: db.Bot, project: db.Project) -> list[dict]:
@@ -124,6 +125,15 @@ def git_identity(user: db.User) -> dict[str, str]:
 
 
 async def execute(ctx: TurnContext, name: str, args: dict) -> str | ToolImage:
+    """Runs a tool in a span; the outcome (not the arguments or output) goes to telemetry."""
+    async with telemetry.tool_span(name) as record:
+        result = await _execute(ctx, name, args)
+        if isinstance(result, str) and result.startswith(("fout:", "onbekende tool:")):
+            record["outcome"] = "error"
+        return result
+
+
+async def _execute(ctx: TurnContext, name: str, args: dict) -> str | ToolImage:
     pid = ctx.project.id
     try:
         if name == "run_command":

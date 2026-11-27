@@ -1,0 +1,24 @@
+# Bots
+
+## Soorten
+- **Chat-bot**: TeamBots' eigen tool-loop met een model uit AI Foundry `tandi-openai`: OpenAI-deployments via chat completions, Sol-modellen via de Responses API (alleen daar met tools), Claude via de Anthropic Messages API.
+- **Coding-bot**: Claude Code in de projectcomputer, zie [coding-bots.md](coding-bots.md). De keuze blijft zichtbaar ([besluit 006](../decisions/006-chat-en-coding-bots-apart.md)).
+
+## Instellingen per bot
+Naam/`@handle`, instructies, model, "Commando's automatisch goedkeuren", "Repo's gebruiken" ([002](../decisions/002-scm-provider-bij-project.md)), en per persoon "Mijn pushes naar feature-branches automatisch toestaan".
+
+## Tools
+| Tool | Wat | Goedkeuring |
+|---|---|---|
+| `run_command` | Shell in de eigen tmux-sessie (per bot per chat) | default |
+| `read_file`, `list_files`, `view_image` | Lezen in `/workspace` | never |
+| `write_file` | Schrijven in `/workspace` | default |
+| `list_chats`, `read_chat` | Andere chats van het project lezen (alleen tekst) | never |
+| `post_chat` | Bericht in een andere chat, met "bot, namens X, vanuit #chat" | never |
+| `scm_api`, `scm_clone`, `scm_fetch`, `scm_push` | Repo's, PR's, work items, pipelines | GET/clone/fetch never; schrijven en push always |
+
+Zie [besluit 005](../decisions/005-goedkeuringsniveaus.md) en [besluit 011](../decisions/011-bots-lezen-en-posten-in-andere-chats.md).
+
+## Gedrag
+- Een bot ziet alleen de chat waarin hij is aangesproken, plus wat hij met `read_chat` ophaalt. Hij onthoudt niets tussen chats; gedeeld zijn alleen `/workspace` en de repo's.
+- Een bot werkt alleen als hij wordt aangesproken: geen timers of achtergrondtaken (een scheduler staat op de wensenlijst, chat #29).

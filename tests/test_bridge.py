@@ -88,7 +88,7 @@ def test_mcp_offers_approve_chat_and_scm_tools_only_when_enabled(client, turn):
     _, token, ids = turn
     init = _rpc(client, token, "initialize", {"protocolVersion": "2025-06-18"})
     assert init["serverInfo"]["name"] == "teambots" and "tools" in init["capabilities"]
-    assert [t["name"] for t in _rpc(client, token, "tools/list")["tools"]] == ["approve", "list_chats", "read_chat"]
+    assert [t["name"] for t in _rpc(client, token, "tools/list")["tools"]] == ["approve", "list_chats", "read_chat", "post_chat"]
     with db.Session(db.get_engine()) as s:
         p = s.get(db.Project, ids["project"])
         p.scm_provider, p.scm_org, p.scm_project = "azure-devops", "ictnv", "Center of Innovation"

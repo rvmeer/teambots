@@ -7,6 +7,8 @@ import time
 
 from .secrets import get_secret
 
+log = logging.getLogger(__name__)
+
 CACHE_SECONDS = 300
 _admins: set[str] = set()
 _loaded_at: float | None = None
@@ -18,7 +20,7 @@ def refresh_admins() -> None:
         raw = get_secret("teambots-admins")
         _admins = {e.strip().lower() for e in raw.split(",") if e.strip()}
     except Exception:
-        logging.exception("could not read teambots-admins; keeping the last list")
+        log.exception("could not read teambots-admins; keeping the last list")
     _loaded_at = time.monotonic()
 
 

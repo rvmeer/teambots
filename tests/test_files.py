@@ -151,3 +151,15 @@ def test_open_editor_sees_a_newer_version(login):
     _save(a, pid, "d.drawio", new, **{"If-Match": etag})
     r = get(b, etag)
     assert r.status_code == 200 and r.text == new and r.headers["etag"] != etag
+
+
+def test_diagram_etag_rewritten_by_caddy_gzip_still_matches(login):
+    """Caddy's `encode gzip` turns the ETag "abc" into "abc-gzip"; saving and polling with that must still work."""
+    (a,), pid, _ = setup_project(login, "a@ict.nl")
+    etag = _save(a, pid, "d.drawio", **{"If-None-Match": "*"}).json()["etag"]
+    gz = etag[:-1] + '-gzip"'
+    r = a.get(f"/api/projects/{pid}/diagram", params={"path": "d.drawio"}, headers={"If-None-Match": gz})
+    assert r.status_code == 304
+    assert _save(a, pid, "d.drawio", DRAWIO.replace("P1", "P2"), **{"If-Match": "W/" + gz}).status_code == 200
+    # an old version stays a conflict, also with the suffix
+    assert _save(a, pid, "d.drawio", DRAWIO.replace("P1", "P3"), **{"If-Match": gz}).status_code == 409

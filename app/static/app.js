@@ -256,6 +256,12 @@ function wsDiagram(_, label, path) {
   try { p = decodeURI(p); } catch (e) { /* keep as typed */ }
   return `<button type="button" class="drawlink" data-drawio="${esc(p)}" title="Bewerken in draw.io: ${esc(p)}">✏️ ${label}</button>`;
 }
+// [name](/workspace/...) for any other file opens it in the Bestanden page (showFileIn), read-only.
+function wsFile(_, label, path) {
+  let p = path.replace(/&amp;/g, '&');
+  try { p = decodeURI(p); } catch (e) { /* keep as typed */ }
+  return `<a href="#" class="wslink" data-wsfile="${esc(p)}" title="Openen: ${esc(p)}">📄 ${label}</a>`;
+}
 // Text emoticons like :-) become emoji, only as a separate word (not inside URLs or code).
 const EMOTICONS = { ':-)': '🙂', ':)': '🙂', ';-)': '😉', ';)': '😉', ':-D': '😄', ':D': '😄', 'xD': '😆', 'XD': '😆',
   ':-(': '🙁', ':(': '🙁', ":'(": '😢', ':-P': '😛', ':P': '😛', ':-p': '😛', ':p': '😛', ':-O': '😮', ':O': '😮', ':-o': '😮', ':o': '😮',
@@ -267,6 +273,7 @@ function inline(s) {
     .replace(/`([^`]+)`/g, (_, c) => { codes.push(`<code>${c}</code>`); return `\u0000${codes.length - 1}\u0000`; })
     .replace(/!\[([^\]]*)\]\((\/workspace\/[^)\s]+)\)/g, wsImage)
     .replace(/\[([^\]]+)\]\((\/workspace\/[^)\s]+\.drawio)\)/gi, wsDiagram)
+    .replace(/\[([^\]]+)\]\((\/workspace\/[^)\s]+)\)/g, wsFile)
     .replace(/\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)/g, '<a href="$2" target="_blank" rel="noopener">$1</a>')
     .replace(/(^|[^\w"=\/>])(https?:\/\/[^\s<)]+[^\s<).,;:!?'"])/g, '$1<a href="$2" target="_blank" rel="noopener">$2</a>')
     .replace(/\*\*(?=\S)([\s\S]*?\S)\*\*/g, '<strong>$1</strong>')
@@ -1055,6 +1062,17 @@ async function botDialog(bot) {
 document.addEventListener('click', (ev) => {
   const b = ev.target.closest && ev.target.closest('[data-drawio]');
   if (b) { ev.preventDefault(); openDiagram(b.dataset.drawio); }
+});
+// A [name](/workspace/...) link in the chat: show that file in the Bestanden page, in its own folder.
+document.addEventListener('click', (ev) => {
+  const a = ev.target.closest && ev.target.closest('[data-wsfile]');
+  if (!a || !S.project) return;
+  ev.preventDefault();
+  const raw = a.dataset.wsfile.replace(/^\/workspace\//, '');
+  const rel = raw.replace(/\/+$/, '') || '.';
+  if (raw.endsWith('/') || rel === '.') { FILES.path = rel; FILES.open = null; } // a folder
+  else { FILES.path = rel.includes('/') ? rel.slice(0, rel.lastIndexOf('/')) : '.'; FILES.open = rel; }
+  guard(showFiles)();
 });
 
 async function openDiagram(path, { create = false } = {}) {

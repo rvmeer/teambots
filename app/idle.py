@@ -7,6 +7,8 @@ from sqlmodel import Session, select
 
 from . import config, db
 
+log = logging.getLogger(__name__)
+
 _stopped: dict[int, object] = {}  # project id -> last_used_at when it was stopped
 
 
@@ -22,4 +24,4 @@ async def stop_idle_projects(sandbox) -> None:
             await sandbox.stop(p.id)
             _stopped[p.id] = last
         except Exception:
-            logging.exception("could not stop idle project %s", p.id)
+            log.exception("could not stop idle project %s", p.id)
