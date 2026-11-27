@@ -14,6 +14,7 @@ os.environ.update({
     "TB_CLIENT_ID": "client-test",
     "TB_PUBLIC_URL": "http://testserver",
     "TB_MODELS": "gpt-4o",
+    "TB_SECRET_TEAMBOTS_MCP_KEY_PEPPER": "test-pepper-test-pepper-test-pepper-0123",
     "TB_APPROVALS": "1",  # the approval tests need the cards; the default (off) is tested with monkeypatch
 })
 
@@ -33,9 +34,13 @@ def fresh_db(tmp_path, monkeypatch):
     from app import admins
     admins._loaded_at = None  # re-read the admin list from the env per test
     from app import agent
+    agent._scheduled.clear()  # turn ids repeat across fresh databases
+    agent._cancelled.clear()
     agent._bot_locks.clear()  # bot ids repeat too, and a lock stays bound to the previous test's event loop
     from app import coding
     coding.reset_slots()
+    from app.mcp import server as mcp_server
+    mcp_server.limiter.clear()
     yield
 
 

@@ -10,7 +10,8 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
 from . import agent, auth, config, db, github_auth, telemetry
-from .api import admin, bots, chats, docs, events, files, models, projects, scm, tree
+from .api import admin, bots, chats, discovery, docs, events, files, models, projects, scm, tree, v1
+from .mcp import keys as mcp_keys, server as mcp_server
 
 STATIC = Path(__file__).parent / "static"
 log = logging.getLogger(__name__)
@@ -54,6 +55,10 @@ async def _send_memory_settings() -> None:
 async def _lifespan(app: FastAPI):
     app.state.loop = asyncio.get_running_loop()
     await _send_memory_settings()
+    agent.accept_turns()
+    resumed = agent.resume_unfinished_turns()
+    if resumed:
+        log.info("resumed %s turns after a restart", resumed)
     task = asyncio.create_task(_idle_loop())
     bridge_server = None
     if os.environ.get("TB_BRIDGE") == "1":  # on the VM; the port is published on the tb-sandbox gateway only
@@ -63,6 +68,8 @@ async def _lifespan(app: FastAPI):
                                                       log_level="warning"))
         bridge_task = asyncio.create_task(bridge_server.serve())
     yield
+    # From here on running turns are left as they are: the next app process resumes them.
+    agent.begin_shutdown()
     task.cancel()
     if bridge_server is not None:
         bridge_server.should_exit = True
@@ -78,8 +85,12 @@ def create_app() -> FastAPI:
     agent.abandon_unfinished_turns()
     app.include_router(auth.router)
     app.include_router(github_auth.router)
-    for module in (projects, admin, events, models, bots, chats, files, docs, scm, tree):
+    for module in (projects, admin, events, models, bots, chats, files, docs, scm, tree, v1):
         app.include_router(module.router)
+    app.include_router(v1.pages)
+    app.include_router(mcp_keys.router)
+    app.include_router(mcp_server.router)
+    discovery.install(app)
 
     def stop_archived(project_id: int) -> None:
         """Archive runs in a worker thread; the stop runs on the app's loop."""

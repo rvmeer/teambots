@@ -4,7 +4,8 @@
 - Elke chat is volledig zichtbaar voor alle leden. Chats kunnen gearchiveerd en verwijderd worden (worktrees worden dan opgeruimd, behalve met niet-gecommitte wijzigingen).
 - **Markdown** voor mensen en bots: koppen, lijsten, tabellen, citaten, codeblokken, vet/cursief/doorhalen, links. Plakken van tekst en emoji wordt goed weergegeven.
 - **Afbeeldingen**: `![beschrijving](/workspace/pad.png)` toont PNG/JPG/GIF/WebP van de projectcomputer, alleen voor leden. Plakken of slepen uploadt en voegt de verwijzing in.
-- **Links naar bestanden**: `[naam](/workspace/pad.drawio)` opent draw.io; andere `/workspace`-links openen de Bestanden-pagina (branch `bot/code/chat-workspace-file-links`, nog niet op main).
+- **Links naar bestanden**: `[naam](/workspace/pad.drawio)` opent draw.io; andere `/workspace`-links worden een 📄-link naar de Bestanden-pagina (PR 97709); zie [app-en-ui.md](app-en-ui.md).
+- **Archiveren** mag iedereen, **verwijderen** alleen toevoeger en eigenaar: [besluit 016](../decisions/016-archiveren-en-verwijderen.md).
 
 ## Mentions
 - `@bot` (van een persoon of een bot) start een beurt van die bot. `@persoon` start geen bot maar markeert het bericht.

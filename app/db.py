@@ -12,6 +12,19 @@ def now() -> datetime:
     return datetime.now(timezone.utc)
 
 
+def naive_utc(t: datetime) -> datetime:
+    """SQLite gives back naive datetimes (which are UTC); compare everything that way."""
+    return t.replace(tzinfo=None) if t.tzinfo is None else t.astimezone(timezone.utc).replace(tzinfo=None)
+
+
+def iso_z(t: Optional[datetime]) -> Optional[str]:
+    """ISO 8601 in UTC with a Z and whole seconds, for the read-only API (api/v1.py)."""
+    return None if t is None else naive_utc(t).replace(microsecond=0).isoformat() + "Z"
+
+
+LIVE_TURN = ("queued", "running")  # a turn in one of these states is not finished
+
+
 class User(SQLModel, table=True):
     id: Optional[int] = Field(default=None, primary_key=True)
     oid: str = Field(index=True)
@@ -126,6 +139,12 @@ class Turn(SQLModel, table=True):
     task_by: Optional[int] = Field(default=None, foreign_key="user.id")
     # How many bots in a row started each other to get here: 0 when a person started it.
     bot_depth: int = 0
+    # Restarts of the app this turn survived (it is resumed, not dropped; see agent.resume_unfinished_turns).
+    resumes: int = 0
+    # Coding turns: sha256 of the bridge token claude runs with, and how far its output has been read, so a new
+    # app process can take over a claude that kept running in the project computer.
+    bridge_key: str = ""
+    cc_offset: int = 0
     trigger_message_id: Optional[int] = None
     status: str = "queued"  # queued | running | done | stopped | error
     waiting_for: str = ""   # while queued: "slot" when the project's coding runs are all taken
@@ -184,6 +203,36 @@ class AlwaysAllow(SQLModel, table=True):
     tool: str
     # Set for DevOps writes: they act under a person's name, so "always" holds only for that person.
     user_id: Optional[int] = Field(default=None, foreign_key="user.id")
+
+
+class ApiKey(SQLModel, table=True):
+    """A personal key for the MCP server (app/mcp). Only an HMAC of the key is stored; the key is shown once."""
+    id: Optional[int] = Field(default=None, primary_key=True)
+    user_id: int = Field(foreign_key="user.id", index=True)
+    name: str = ""
+    prefix: str = ""  # the first characters, so a person recognises the key in the list
+    key_hash: str = Field(index=True, unique=True)
+    scope: str = "read"  # "read" | "write"; write includes read
+    expires_at: datetime
+    revoked_at: Optional[datetime] = None
+    last_used_at: Optional[datetime] = None
+    created_at: datetime = Field(default_factory=now)
+
+
+class McpAudit(SQLModel, table=True):
+    """One row per MCP request that reached the server: who (key, person), what (method, tool, arguments without
+    secrets) and how it ended. Rejected requests (no or a bad key, rate limit, Origin) are kept too."""
+    id: Optional[int] = Field(default=None, primary_key=True)
+    created_at: datetime = Field(default_factory=now, index=True)
+    api_key_id: Optional[int] = Field(default=None, index=True)
+    user_id: Optional[int] = None
+    ip: str = ""
+    method: str = ""
+    tool: str = ""
+    arguments: str = ""
+    outcome: str = ""  # ok | error | denied | invalid | unauthorized | rate_limited | forbidden_origin
+    detail: str = ""
+    duration_ms: int = 0
 
 
 class PushAllow(SQLModel, table=True):
@@ -261,7 +310,8 @@ _ADDED_COLUMNS = {"membership": {"handle": "VARCHAR NOT NULL DEFAULT ''",
                               "auto_mention": "BOOLEAN NOT NULL DEFAULT 0"},
                   "chat": {"deleted_at": "DATETIME", "created_by": "INTEGER", "archived_at": "DATETIME"},
                   "turn": {"progress": "JSON", "waiting_for": "VARCHAR NOT NULL DEFAULT ''", "task_by": "INTEGER",
-                           "bot_depth": "INTEGER NOT NULL DEFAULT 0"},
+                           "bot_depth": "INTEGER NOT NULL DEFAULT 0", "resumes": "INTEGER NOT NULL DEFAULT 0",
+                           "bridge_key": "VARCHAR NOT NULL DEFAULT ''", "cc_offset": "INTEGER NOT NULL DEFAULT 0"},
                   "usertoken": {"account": "VARCHAR NOT NULL DEFAULT ''"}}
 
 

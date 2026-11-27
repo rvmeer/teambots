@@ -1,5 +1,8 @@
 # Uitrollen en CI/CD
 
+![Van PR naar productie](../diagrams/uitrol.png)
+[uitrol.drawio](../diagrams/uitrol.drawio) — zie ook [besluit 013](../decisions/013-infra-wijziging-stopt-pipeline.md) en [018](../decisions/018-deploy-overlay.md).
+
 Zie ook [besluit 013](../decisions/013-infra-wijziging-stopt-pipeline.md).
 
 ## Running locally
@@ -53,6 +56,8 @@ Every push to `main` (so every merge) runs the pipeline in `azure-pipelines.yml`
 The pipeline signs in through the service connection `teambots-deploy`: Azure Resource Manager with workload identity federation on the managed identity `id-teambots-deploy` in `rg-teambots`. Each run gets a short-lived OIDC token, so there is no password or secret in DevOps that can leak or expire. The identity has Contributor on `rg-teambots` only, so it cannot hand out roles.
 
 A branch policy on `main` requires the same tests on every pull request (build validation, without the deploy): a PR can only be completed when they pass. That also blocks direct pushes to `main`, except for accounts with "Bypass policies when pushing" on the repo (today: ralf.van.meer@ict.nl). Bots push with the token of the person who asked them, so they have that person's rights.
+
+A release restarts the app but not the turns: queued and running turns are resumed by the new app process, and coding bots take over the claude that kept running (decision [021](../decisions/021-beurten-overleven-een-herstart.md)). sandboxd has its own image tag and only restarts when its code changed.
 
 A change in `infra/` stops the pipeline's deploy: run `./scripts/deploy.sh` locally as an Owner first. That run records the deployed `infra/` in the tag `teambots-infra-tree` on the resource group; the pipeline compares against it.
 

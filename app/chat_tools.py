@@ -32,7 +32,8 @@ CHAT_DEFINITIONS = [
         ["chat"]),
     _fn("post_chat", "Post a message in another chat of this project (id or exact name), for example a summary or "
         "a question for the people there. It shows as yours, with for whom and from which chat. Naming a bot with "
-        "@handle in it starts that bot there, working for the same person.",
+        "@handle in it starts that bot there, working for the same person; to only mention a bot, write its name "
+        "without @.",
         {"chat": {"type": "string", "description": "chat id or name"},
          "text": {"type": "string", "description": "the message (markdown)"}},
         ["chat", "text"]),
