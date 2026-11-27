@@ -11,7 +11,7 @@
 
 ## Besluit
 - Schrijven naar DevOps/GitHub gebeurt met het token van de aanspreker, dus vraagt **altijd** diens goedkeuring; de bot-vlag kan dat niet overrulen.
-- **"Altijd toestaan"** op een kaart onthoudt de keuze per bot, chat en persoon.
+- **"Altijd toestaan"** op een kaart onthoudt de keuze per bot en chat; voor tools van niveau `always` ook per persoon (`app/agent.py`, `app/tools.py`).
 - Per persoon per bot: **"Mijn pushes naar feature-branches automatisch toestaan"**. Een push naar `main`/`master` vraagt altijd, zonder knop "Altijd toestaan".
 - `TB_APPROVALS=1` zet goedkeuringen aan; standaard (code) uit, in productie aan. *Open punt: definitieve standaard.*
 - Een coding-bot wacht op een kaart via de MCP-bridge; `MCP_TOOL_TIMEOUT` is verhoogd zodat een late klik nog telt.

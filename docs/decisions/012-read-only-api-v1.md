@@ -4,7 +4,7 @@
 - **Code:** `app/api/v1.py`, `app/api/discovery.py`
 
 ## Besluit
-- `/api/v1` is **alleen GET** (anders 405): projecten, projectstatus, meldingen, goedkeuringen, items met stabiele id's (`q-`, `turn-`, `apr-`, `n-`, `p-`). Tijden in UTC met `Z`.
+- `/api/v1` is **alleen GET** (anders 405): projecten, projectstatus, chats en berichten, zoeken, taken, pull requests, meldingen, goedkeuringen, open items over projecten heen, items met stabiele id's (`q-`, `turn-`, `apr-`, `n-`, `p-`). Tijden in UTC met `Z`.
 - Dezelfde login als de app; niet-lid krijgt 404.
 - De API hergebruikt de logica van de app (72-uursregel, live beurten, ongelezen mentions, toegang); geen dubbele implementaties.
 - Vindbaar voor agents: `/api/v1/openapi.json` (alleen v1), `/llms.txt`, `/.well-known/api-catalog` (RFC 9727), `robots.txt`, Link-headers en `<link>` in de HTML-head.
