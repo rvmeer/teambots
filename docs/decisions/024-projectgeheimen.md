@@ -17,4 +17,4 @@ Bots hebben soms een API-sleutel of wachtwoord nodig (Gmail, een voice-API). Er 
 - Elke bot in het project kan het bestand lezen; dat is de bedoeling. Het geheim is afgeschermd van de chat en git, niet van de bots van het project.
 - Een coding-bot (Claude Code) ziet tool-uitvoer wel ongemaskeerd in zijn eigen sessie; alleen wat in de chat komt is gemaskeerd.
 - Elk lid zet, wijzigt en verwijdert geheimen (Koen); wie wat wanneer zette staat in de lijst.
-- Later mogelijk: een bot vraagt zelf om een geheim met een invoerkaart in de chat (`request_secret`).
+- Een bot vraagt zelf om een geheim met de tool `request_secret` (chat- en coding-bots): een kaart in de chat met een wachtwoordveld per sleutel. Elk lid vult hem in of wijst af; de waarden gaan direct naar het bestand (andere sleutels erin blijven staan), de kaart toont alleen "gezet door". Daarna plaatst de app namens dat lid `@bot Geheim <naam> is gezet ...`, zodat de bot verder gaat.

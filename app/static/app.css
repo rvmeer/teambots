@@ -377,3 +377,7 @@ dialog.dlg.screen .screenmsg { margin:auto; max-width:460px; padding:24px; text-
 .secrow { display:flex; gap:6px; margin-bottom:6px; flex-wrap:wrap; }
 .secrow input { flex:1 1 12em; min-width:0; }
 .secrow input[data-k] { flex:0 1 16em; }
+.secreq .secrow { width:100%; align-items:center; margin:6px 0 0; }
+.secreq .secrow code { flex:0 1 16em; overflow-wrap:anywhere; }
+.secreq .rowbtns { width:100%; }
+.secreq .secrow input { flex:1 1 12em; width:auto; }
