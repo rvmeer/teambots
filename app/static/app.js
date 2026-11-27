@@ -1233,18 +1233,44 @@ async function botDialog(bot) {
 // The project computer's screen (app/api/screen.py): a browser on a virtual display, off by default. A person
 // turns it on here or a bot does (tool screen), for example so someone can log in on a site for the bots. The
 // viewer is noVNC (/novnc/), over a websocket the app only opens for project members. Its logins are shared with
-// the whole project, hence the banner.
+// the whole project, hence the banner. One screen per project: the list in the bar chooses which chat's tab it shows,
+// so a bot working in another chat does not take it over; opened from a chat, it shows that chat's tab if it has one.
 async function openScreen() {
   if (!S.project) return;
   const pid = S.project.id;
   const d = h(`<dialog class="dlg screen" aria-label="Scherm van de projectcomputer">
     <div class="screenbar"><span class="title">Scherm</span><span class="sub grow">${esc(S.project.name)}</span>
+      <select class="screenpick" title="Welke chat het scherm laat zien" hidden></select>
       <button class="btn sm" data-act="toggle" disabled>…</button><button class="ib" data-act="close" title="Sluiten">✕</button></div>
     <div class="screenwarn" role="note">⚠ Dit is de browser van de projectcomputer. Waar je hier inlogt, deel je met het hele project:
       alle projectleden en bots kunnen die login gebruiken. Log alleen in met accounts die daarvoor bedoeld zijn.</div>
     <div class="screenview"><div class="screenmsg muted">Even kijken of het scherm aanstaat…</div></div></dialog>`);
   document.body.append(d);
-  const view = d.querySelector('.screenview'), toggle = d.querySelector('[data-act=toggle]');
+  const view = d.querySelector('.screenview'), toggle = d.querySelector('[data-act=toggle]'), pick = d.querySelector('.screenpick');
+  const fromChat = S.view === 'chat' ? S.chatId : null;
+  let picked = false, poll = null;
+  // The tabs bots have open, by chat; '' follows whichever bot acted last.
+  function renderPick(st) {
+    const tabs = st.tabs || [];
+    pick.hidden = !st.on || !tabs.length;
+    pick.innerHTML = `<option value="">Volgt de laatste actie</option>` + tabs.map((t) =>
+      `<option value="${esc(t.key)}" title="${esc(t.url)}">${esc(t.chat)} · ${esc(t.bot)}</option>`).join('');
+    pick.value = tabs.some((t) => t.key === st.shown) ? st.shown : '';
+  }
+  async function refreshPick() {
+    if (closed || !on) return;
+    const st = await api(`/api/projects/${pid}/screen`);
+    if (closed) return;
+    if (!picked && !st.shown && fromChat) {
+      const mine = (st.tabs || []).find((t) => t.chat_id === fromChat);
+      if (mine) st.shown = (await api(`/api/projects/${pid}/screen/show`, { method: 'POST', body: { key: mine.key } })).shown;
+    }
+    picked = true;
+    renderPick(st);
+  }
+  pick.onchange = guard(async () => {
+    await api(`/api/projects/${pid}/screen/show`, { method: 'POST', body: { key: pick.value || null } });
+  });
   let rfb = null, on = false, closed = false;
   const msg = (text) => { view.innerHTML = `<div class="screenmsg muted">${esc(text)}</div>`; };
   const disconnect = () => { if (rfb) { const r = rfb; rfb = null; try { r.disconnect(); } catch (e) { /* already gone */ } } };
@@ -1269,7 +1295,7 @@ async function openScreen() {
     toggle.disabled = false;
     toggle.textContent = on ? 'Scherm uitzetten' : 'Scherm aanzetten';
     toggle.classList.toggle('danger', on);
-    if (on) connect(); else { disconnect(); msg('Het scherm staat uit. Zet het aan om de browser van de projectcomputer te zien en te gebruiken, bijvoorbeeld om in te loggen voor de bots. Het kost geheugen: zet het weer uit als niemand het nodig heeft.'); }
+    if (on) { connect(); guard(refreshPick)(); } else { pick.hidden = true; disconnect(); msg('Het scherm staat uit. Zet het aan om de browser van de projectcomputer te zien en te gebruiken, bijvoorbeeld om in te loggen voor de bots. Het kost geheugen: zet het weer uit als niemand het nodig heeft.'); }
   }
   S.screenView = show;
   toggle.onclick = guard(async () => {
@@ -1279,7 +1305,8 @@ async function openScreen() {
     renderSide();
   });
   let overlay = null;
-  const close = () => { closed = true; disconnect(); if (S.screenView === show) S.screenView = null; d.close(); d.remove(); overlayClosed(overlay); };
+  poll = setInterval(() => { if (on && document.activeElement !== pick) guard(refreshPick)(); }, 10000);
+  const close = () => { closed = true; clearInterval(poll); disconnect(); if (S.screenView === show) S.screenView = null; d.close(); d.remove(); overlayClosed(overlay); };
   d.querySelector('[data-act=close]').onclick = close;
   d.addEventListener('cancel', (ev) => { ev.preventDefault(); close(); });
   d.showModal();
