@@ -137,6 +137,8 @@ class Turn(SQLModel, table=True):
     requested_by: int = Field(foreign_key="user.id")
     # When the turn continues after an answer: who gave the task the bot still works on (None: requested_by).
     task_by: Optional[int] = Field(default=None, foreign_key="user.id")
+    # How many bots in a row started each other to get here: 0 when a person started it.
+    bot_depth: int = 0
     trigger_message_id: Optional[int] = None
     status: str = "queued"  # queued | running | done | stopped | error
     waiting_for: str = ""   # while queued: "slot" when the project's coding runs are all taken
@@ -262,7 +264,8 @@ _ADDED_COLUMNS = {"membership": {"handle": "VARCHAR NOT NULL DEFAULT ''",
                   "project": {"memory_gb": "INTEGER NOT NULL DEFAULT 2", "max_parallel_coding": "INTEGER",
                               "auto_mention": "BOOLEAN NOT NULL DEFAULT 0"},
                   "chat": {"deleted_at": "DATETIME", "created_by": "INTEGER", "archived_at": "DATETIME"},
-                  "turn": {"progress": "JSON", "waiting_for": "VARCHAR NOT NULL DEFAULT ''", "task_by": "INTEGER"},
+                  "turn": {"progress": "JSON", "waiting_for": "VARCHAR NOT NULL DEFAULT ''", "task_by": "INTEGER",
+                           "bot_depth": "INTEGER NOT NULL DEFAULT 0"},
                   "usertoken": {"account": "VARCHAR NOT NULL DEFAULT ''"}}
 
 

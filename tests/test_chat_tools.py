@@ -52,3 +52,50 @@ def test_read_chat_pages_back_and_skips_steps(login):
         oldest = int(first.split("before_id=")[1].split(")")[0])
         older = chat_tools.read_chat(s, pid, {"chat": f"#{chat}", "limit": 10, "before_id": oldest})
         assert "bericht 0" in older and "bericht 2" in older and "bericht 3" not in older
+
+
+def test_bot_posts_in_another_chat_and_starts_a_bot_there(login, agent_env):
+    (a,), pid, chat = setup_project(login, "a@ict.nl", )
+    other = a.post(f"/api/projects/{pid}/chats", json={"name": "ontwerp"}).json()["id"]
+    make_bot(a, pid, "Dev")
+    make_bot(a, pid, "Ops")
+    _post(a, chat, "@dev " + tool("post_chat", chat="ontwerp", text="Samenvatting: klaar. @ops kijk even"))
+    reply = wait_for(lambda: bot_texts(a, chat))[0]
+    assert "geplaatst in" in reply and "gestart: @ops" in reply
+    posted = wait_for(lambda: [m for m in a.get(f"/api/chats/{other}/messages").json()
+                               if m["kind"] == "text" and m["author"]["type"] == "bot"])
+    first = posted[0]
+    assert first["author"]["name"] == "Dev" and first["content"].startswith(f"*Dev, namens ")
+    assert f"vanuit #{chat} " in first["content"] and first["meta"]["posted_from_chat"] == chat
+    ops_turn = wait_for(lambda: [t for t in a.get(f"/api/chats/{other}/turns").json()])[0]
+    assert ops_turn["requested_by"] == a.get("/api/me").json()["id"]  # Ops works for the same person
+
+
+def test_post_chat_refuses_archived_chats(login):
+    (a,), pid, chat = setup_project(login, "a@ict.nl")
+    old = a.post(f"/api/projects/{pid}/chats", json={"name": "oud"}).json()["id"]
+    with Session(db.get_engine()) as s:
+        c = s.get(db.Chat, old)
+        c.archived_at = db.now()
+        s.add(c)
+        s.commit()
+        try:
+            from types import SimpleNamespace
+            chat_tools.post_chat(s, SimpleNamespace(project=SimpleNamespace(id=pid)), {"chat": "oud", "text": "x"})
+            raise AssertionError("posted")
+        except ValueError as e:
+            assert "gearchiveerd" in str(e)
+
+
+def test_bots_naming_each_other_stop_at_the_chain_limit(login, agent_env):
+    from app import agent
+    (a,), pid, chat = setup_project(login, "a@ict.nl")
+    make_bot(a, pid, "Dev")
+    make_bot(a, pid, "Ops")
+    _post(a, chat, "@dev zeg iets tegen @ops")  # starts both; the echo bots then keep naming each other
+    wait_for(lambda: len(a.get(f"/api/chats/{chat}/turns").json()) >= 2 * (agent.MAX_BOT_CHAIN + 1) and all(
+        t["status"] in ("done", "error", "stopped") for t in a.get(f"/api/chats/{chat}/turns").json()))
+    import time
+    time.sleep(0.5)
+    turns = a.get(f"/api/chats/{chat}/turns").json()
+    assert len(turns) == 2 * (agent.MAX_BOT_CHAIN + 1)  # two chains, each a person's turn plus MAX_BOT_CHAIN more
