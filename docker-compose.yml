@@ -6,7 +6,7 @@
 services:
   sandboxd:
     # Own tag (scripts/deploy.sh): only recreated when sandboxd's code changed, so a release does not restart it.
-    image: ${ACR}/teambots-app:${SANDBOXD_TAG:-${TAG}}
+    image: ${ACR}/teambots-app:${SANDBOXD_TAG}
     command: ["sh", "-c", "rm -f /run/teambots/sandboxd.sock && exec uvicorn app.sandboxd:app --uds /run/teambots/sandboxd.sock"]
     environment:
       TB_SANDBOX_IMAGE: ${ACR}/teambots-sandbox:${SANDBOX_TAG}
