@@ -268,10 +268,23 @@ async def _sh(ctx: tools.TurnContext, script: str, stdin: bytes | None = None, t
 
 
 async def run(session: Session, ctx: tools.TurnContext, cancel: asyncio.Event) -> str:
+    from . import agent
     from .agent import add_message, set_progress, _publish_message
     pid, bot = ctx.project.id, ctx.bot
     d = f"/tmp/tb-cc/{ctx.turn.id}"
-    token = bridge.issue(ctx.turn.id, cancel)
+    # After an app restart, take over a claude that kept running (or already ended) in the project computer:
+    # its output is read on from where the previous app process stopped, and its bridge token is accepted again.
+    reattach = bool(ctx.turn.resumes and ctx.turn.bridge_key) and (await _sh(
+        ctx, f"test -s {d}/pid && test -f {d}/run.sh && (test -f {d}/exit || kill -0 $(cat {d}/pid))")).exit_code == 0
+    if reattach:
+        token, key = "", ctx.turn.bridge_key
+        bridge.adopt(key, ctx.turn.id, cancel)
+    else:
+        token = bridge.issue(ctx.turn.id, cancel)
+        key = bridge._key(token)
+        ctx.turn.bridge_key, ctx.turn.cc_offset = key, 0
+        session.add(ctx.turn)
+        session.commit()
     workspace = ctx.sandbox.workspace(pid) if hasattr(ctx.sandbox, "workspace") else "/workspace"
     stored = session.exec(select(db.CodingSession).where(db.CodingSession.bot_id == bot.id,
                                                          db.CodingSession.chat_id == ctx.chat.id)).first()
@@ -302,20 +315,28 @@ async def run(session: Session, ctx: tools.TurnContext, cancel: asyncio.Event) -
                                        "headers": {"Authorization": f"Bearer {token}"}}}}
     steps: dict[str, db.Message] = {}
     final, session_id, offset, buffer = None, None, 0, ""
+    if reattach:
+        offset = ctx.turn.cc_offset
+        for m in session.exec(select(db.Message).where(db.Message.turn_id == ctx.turn.id, db.Message.kind == "step")):
+            if (m.meta or {}).get("tool_use_id"):
+                steps[m.meta["tool_use_id"]] = m
     progress = Progress((ctx.turn.progress or {}).get("started"))
     note = None  # the latest in-between text; it becomes a step once more work follows (else it is the answer)
     try:
-        await _sh(ctx, f"rm -rf {d} && mkdir -p {d} && chmod 700 {d}")
-        for name, data in (("prompt.txt", _prompt(session, ctx, fresh=resume is None)),
-                           ("system.txt", _system(session, ctx, workspace)),
-                           ("mcp.json", json.dumps(mcp)), ("run.sh", script)):
-            await _sh(ctx, f"cat > {d}/{name}", data.encode())
-        # A new session (process group), so a stop ends claude and everything it started. python3 is in the
-        # sandbox image and works the same on a development machine without setsid.
-        await _sh(ctx, "python3 -c 'import subprocess, sys; print(subprocess.Popen([\"sh\", \"-c\", sys.argv[1]], "
-                       "start_new_session=True, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, "
-                       "stderr=subprocess.DEVNULL).pid)' "
-                       + shlex.quote(f"sh {d}/run.sh; echo $? > {d}/exit") + f" > {d}/pid")
+        if not reattach:
+            await _sh(ctx, f"rm -rf {d} && mkdir -p {d} && chmod 700 {d}")
+            system = _system(session, ctx, workspace)
+            if ctx.turn.resumes:  # resumed, but its claude was gone: a new run that knows what was done
+                system += "\n\n" + agent.resume_note(session, ctx.turn)
+            for name, data in (("prompt.txt", _prompt(session, ctx, fresh=resume is None)), ("system.txt", system),
+                               ("mcp.json", json.dumps(mcp)), ("run.sh", script)):
+                await _sh(ctx, f"cat > {d}/{name}", data.encode())
+            # A new session (process group), so a stop ends claude and everything it started. python3 is in the
+            # sandbox image and works the same on a development machine without setsid.
+            await _sh(ctx, "python3 -c 'import subprocess, sys; print(subprocess.Popen([\"sh\", \"-c\", sys.argv[1]], "
+                           "start_new_session=True, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, "
+                           "stderr=subprocess.DEVNULL).pid)' "
+                           + shlex.quote(f"sh {d}/run.sh; echo $? > {d}/exit") + f" > {d}/pid")
         deadline = time.monotonic() + MAX_MINUTES * 60
         while True:
             if cancel.is_set() or time.monotonic() > deadline:
@@ -362,7 +383,8 @@ async def run(session: Session, ctx: tools.TurnContext, cancel: asyncio.Event) -
                         steps[block.get("id", "")] = add_message(
                             session, pid, chat_id=ctx.chat.id, author_bot_id=bot.id, turn_id=ctx.turn.id, kind="step",
                             content=f"{block.get('name')}: {tools.summary(args, 200)}",
-                            meta={"tool": block.get("name"), "args": args, "output": ""})
+                            meta={"tool": block.get("name"), "args": args, "output": "",
+                                  "tool_use_id": block.get("id", "")})
                     elif kind == "user" and block.get("type") == "tool_result":
                         out = block.get("content")
                         if isinstance(out, list):
@@ -380,6 +402,11 @@ async def run(session: Session, ctx: tools.TurnContext, cancel: asyncio.Event) -
                     if not final and event.get("is_error"):
                         err = (await _sh(ctx, f"tail -c 1500 {d}/err.log 2>/dev/null")).output.strip()
                         final = "Claude Code stopte met een fout." + (f"\n\n```\n{err}\n```" if err else "")
+            read = offset - len(buffer.encode("utf-8", "surrogateescape"))  # up to the last whole line
+            if read != ctx.turn.cc_offset:
+                ctx.turn.cc_offset = read
+                session.add(ctx.turn)
+                session.commit()
             if progress.changed:  # at most once per poll, so the database stays calm
                 set_progress(session, pid, ctx.turn, **progress.data)
                 progress.changed = False
@@ -405,10 +432,13 @@ async def run(session: Session, ctx: tools.TurnContext, cancel: asyncio.Event) -
         on_bot_message(session, ctx, reply)
         return "done"
     finally:
-        bridge.revoke(token)
-        try:
-            # Background tasks claude started may sit in their own process group, but they stay in its session:
-            # end them all so they cannot pile up across turns.
-            await _sh(ctx, f"test -s {d}/pid && python3 -c {shlex.quote(KILL_SESSION)} $(cat {d}/pid); rm -rf {d}")
-        except Exception:
-            pass
+        # When the app stops (a deploy), claude is left running: the next app process takes it over.
+        if not agent.shutting_down():
+            bridge.drop(key)
+            try:
+                # Background tasks claude started may sit in their own process group, but they stay in its session:
+                # end them all so they cannot pile up across turns.
+                await _sh(ctx, f"test -s {d}/pid && python3 -c {shlex.quote(KILL_SESSION)} $(cat {d}/pid); "
+                               f"rm -rf {d}")
+            except Exception:
+                pass

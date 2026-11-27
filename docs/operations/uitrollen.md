@@ -57,6 +57,8 @@ The pipeline signs in through the service connection `teambots-deploy`: Azure Re
 
 A branch policy on `main` requires the same tests on every pull request (build validation, without the deploy): a PR can only be completed when they pass. That also blocks direct pushes to `main`, except for accounts with "Bypass policies when pushing" on the repo (today: ralf.van.meer@ict.nl). Bots push with the token of the person who asked them, so they have that person's rights.
 
+A release restarts the app but not the turns: queued and running turns are resumed by the new app process, and coding bots take over the claude that kept running (decision [021](../decisions/021-beurten-overleven-een-herstart.md)). sandboxd has its own image tag and only restarts when its code changed.
+
 A change in `infra/` stops the pipeline's deploy: run `./scripts/deploy.sh` locally as an Owner first. That run records the deployed `infra/` in the tag `teambots-infra-tree` on the resource group; the pipeline compares against it.
 
 Logs, traces and metrics go to Application Insights `appi-teambots` (see [docs/observability.md](observability.md)).

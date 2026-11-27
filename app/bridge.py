@@ -49,6 +49,15 @@ def issue(turn_id: int, cancel: asyncio.Event) -> str:
     return token
 
 
+def adopt(key: str, turn_id: int, cancel: asyncio.Event) -> None:
+    """After an app restart: accept again the token a still running claude has (known only by its hash)."""
+    _turns[key] = _Turn(turn_id, cancel, time.time() + TOKEN_HOURS * 3600)
+
+
+def drop(key: str) -> None:
+    _turns.pop(key, None)
+
+
 def revoke(token: str) -> None:
     _turns.pop(_key(token), None)
 

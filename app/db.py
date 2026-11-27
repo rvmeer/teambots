@@ -139,6 +139,12 @@ class Turn(SQLModel, table=True):
     task_by: Optional[int] = Field(default=None, foreign_key="user.id")
     # How many bots in a row started each other to get here: 0 when a person started it.
     bot_depth: int = 0
+    # Restarts of the app this turn survived (it is resumed, not dropped; see agent.resume_unfinished_turns).
+    resumes: int = 0
+    # Coding turns: sha256 of the bridge token claude runs with, and how far its output has been read, so a new
+    # app process can take over a claude that kept running in the project computer.
+    bridge_key: str = ""
+    cc_offset: int = 0
     trigger_message_id: Optional[int] = None
     status: str = "queued"  # queued | running | done | stopped | error
     waiting_for: str = ""   # while queued: "slot" when the project's coding runs are all taken
@@ -235,7 +241,8 @@ _ADDED_COLUMNS = {"membership": {"handle": "VARCHAR NOT NULL DEFAULT ''",
                               "auto_mention": "BOOLEAN NOT NULL DEFAULT 0"},
                   "chat": {"deleted_at": "DATETIME", "created_by": "INTEGER", "archived_at": "DATETIME"},
                   "turn": {"progress": "JSON", "waiting_for": "VARCHAR NOT NULL DEFAULT ''", "task_by": "INTEGER",
-                           "bot_depth": "INTEGER NOT NULL DEFAULT 0"},
+                           "bot_depth": "INTEGER NOT NULL DEFAULT 0", "resumes": "INTEGER NOT NULL DEFAULT 0",
+                           "bridge_key": "VARCHAR NOT NULL DEFAULT ''", "cc_offset": "INTEGER NOT NULL DEFAULT 0"},
                   "usertoken": {"account": "VARCHAR NOT NULL DEFAULT ''"}}
 
 

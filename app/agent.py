@@ -51,7 +51,7 @@ def _wake(event: asyncio.Event) -> None:
         same_loop = False
     if same_loop:
         event.set()
-    else:
+    elif not event.tb_loop.is_closed():  # a loop that is gone has nobody left to wake
         event.tb_loop.call_soon_threadsafe(event.set)
 
 WORKING_RULES = """You are {name}, an AI teammate in the project "{project}" of TeamBots. People and bots talk in \
@@ -171,6 +171,38 @@ def _notify(session: Session, project_id: int, message: db.Message, user_ids: li
         events.publish(project_id, {"type": "mention", "chat_id": message.chat_id, "user_id": user_id})
 
 
+# Set when the app shuts down (a deploy): running turns then stay "running" and coding runs keep their claude, so
+# the next app process resumes them (resume_unfinished_turns) instead of dropping them.
+_shutting_down = False
+# A turn interrupted by this many restarts is given up, with a message in the chat.
+MAX_RESUMES = 3
+
+
+def begin_shutdown() -> None:
+    global _shutting_down
+    _shutting_down = True
+
+
+def accept_turns() -> None:
+    global _shutting_down
+    _shutting_down = False
+
+
+def shutting_down() -> bool:
+    return _shutting_down
+
+
+_scheduled: set[int] = set()  # turns this process has started a task for
+
+
+def _schedule(turn_id: int) -> None:
+    _scheduled.add(turn_id)
+    task = asyncio.get_running_loop().create_task(_run_turn(turn_id))
+    _tasks.add(task)
+    task.add_done_callback(_tasks.discard)
+    task.add_done_callback(lambda _: _scheduled.discard(turn_id))
+
+
 def _start_turn(session: Session, project: db.Project, bot: db.Bot, message: db.Message,
                 task_by: Optional[int] = None, acting: Optional[int] = None, bot_depth: int = 0) -> db.Turn:
     """The author of the message acts in the turn (approvals, DevOps), or `acting` for a message from a bot;
@@ -183,9 +215,8 @@ def _start_turn(session: Session, project: db.Project, bot: db.Bot, message: db.
     session.refresh(turn)
     _cancelled[turn.id] = _event()
     _publish_turn(project.id, turn)
-    task = asyncio.get_running_loop().create_task(_run_turn(turn.id))
-    _tasks.add(task)
-    task.add_done_callback(_tasks.discard)
+    if not _shutting_down:  # else it stays queued and the next app process starts it
+        _schedule(turn.id)
     return turn
 
 
@@ -536,7 +567,10 @@ async def _run_started(session: Session, turn: db.Turn, bot: db.Bot, chat: db.Ch
                        requester: db.User, cancel: asyncio.Event) -> None:
     turn_id = turn.id
     turn.status, turn.waiting_for = "running", ""
-    turn.progress = {"started": db.now().isoformat(), "steps": 0}  # after a wait for a slot, not before
+    if turn.resumes and (turn.progress or {}).get("started"):  # resumed after a restart: same clock and steps
+        turn.progress = {**turn.progress, "note": "⟳ TeamBots is herstart; gaat verder"}
+    else:
+        turn.progress = {"started": db.now().isoformat(), "steps": 0}  # after a wait for a slot, not before
     session.add(turn)
     session.commit()
     project.last_used_at = db.now()
@@ -561,6 +595,8 @@ async def _run_started(session: Session, turn: db.Turn, bot: db.Bot, chat: db.Ch
 async def _loop(session: Session, ctx: tools.TurnContext, cancel: asyncio.Event) -> str:
     params = llm.model_params(ctx.bot.model)
     system = _system_prompt(session, ctx.bot, ctx.project, ctx.requester, ctx.task_owner)
+    if ctx.turn.resumes:
+        system += "\n\n" + resume_note(session, ctx.turn)
     budget = params.context_tokens - REPLY_RESERVE_TOKENS - len(system) // 4
     messages = [{"role": "system", "content": system}] + _history(
         session, ctx.bot, ctx.chat.id, ctx.turn.trigger_message_id, budget)
@@ -626,11 +662,48 @@ async def _loop(session: Session, ctx: tools.TurnContext, cancel: asyncio.Event)
     return "done"
 
 
+def resume_note(session: Session, turn: db.Turn) -> str:
+    """For a turn that runs again after a restart: what it already did, so it checks instead of doing it twice."""
+    steps = session.exec(select(db.Message).where(db.Message.turn_id == turn.id, db.Message.kind == "step")
+                         .order_by(db.Message.id)).all()
+    lines = [f"- {m.content[:200]}" + (f" → {str((m.meta or {}).get('output', ''))[:200]}"
+                                        if (m.meta or {}).get("output") else "") for m in steps[-30:]]
+    return ("Your work on this task was interrupted by a restart of TeamBots and now continues. "
+            + ("Steps you already took (in this order):\n" + "\n".join(lines) + "\n" if lines else
+               "You had not taken any steps yet. ")
+            + "Check what is already done before you act, do not do things twice, and then finish the task.")
+
+
 def abandon_unfinished_turns() -> None:
-    """At startup: turns that were queued or running when the app stopped can never finish."""
+    """At startup, before anything runs: approval cards still open can never be answered (the call that waited
+    for them is gone). Turns themselves are resumed by resume_unfinished_turns."""
     with Session(db.get_engine()) as session:
-        for t in session.exec(select(db.Turn).where(db.Turn.status.in_(db.LIVE_TURN))).all():
-            t.status, t.finished_at = "error", db.now()
-            session.add(t)
-        session.commit()
         _expire_approvals(session)
+
+
+def resume_unfinished_turns() -> int:
+    """At startup, on the event loop: start again the turns that were queued or running when the previous app
+    process stopped. A running turn continues (a chat bot from the chat and the steps it took, a coding bot by
+    taking over its claude when that still runs). After MAX_RESUMES restarts a turn is given up, with a message.
+    Returns how many turns were resumed."""
+    n = 0
+    with Session(db.get_engine()) as session:
+        for t in session.exec(select(db.Turn).where(db.Turn.status.in_(db.LIVE_TURN))
+                              .order_by(db.Turn.id)).all():
+            if t.id in _scheduled:  # started by this process (tests open the app more than once)
+                continue
+            chat = session.get(db.Chat, t.chat_id)
+            if t.status == "running":
+                if t.resumes >= MAX_RESUMES:
+                    _finish(session, t, "error")
+                    add_message(session, chat.project_id, chat_id=t.chat_id, author_bot_id=t.bot_id, turn_id=t.id,
+                                kind="error", content="Onderbroken door herstarts van TeamBots; vraag het opnieuw.")
+                    continue
+                t.resumes, t.status = t.resumes + 1, "queued"
+                session.add(t)
+                session.commit()
+            _cancelled.setdefault(t.id, _event())
+            _publish_turn(chat.project_id, t)
+            _schedule(t.id)
+            n += 1
+    return n
