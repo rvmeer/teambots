@@ -283,6 +283,75 @@ dialog.dlg.drawio iframe { display:block; width:100%; height:100%; border:0; }
 .files .fview .fbody { margin-top:10px; }
 .files .fview pre { margin:0; font:12.5px/1.5 var(--mono); white-space:pre; overflow:auto; max-height:70vh; background:var(--s1); border:1px solid var(--line); border-radius:10px; padding:10px 12px; }
 .files .fview img { max-width:100%; border-radius:10px; border:1px solid var(--line); }
+/* documents (docs.js) */
+#col.wide { max-width:1240px; }
+.docs { display:flex; gap:18px; align-items:flex-start; padding-top:8px; }
+.dtree { width:240px; flex:none; position:sticky; top:8px; max-height:calc(100vh - 90px); display:flex; flex-direction:column; gap:8px; }
+.dtree input { height:34px; padding:6px 11px; font-size:13.5px; }
+.dlist { overflow-y:auto; min-height:0; }
+.dgroup { font-size:11.5px; color:var(--muted); padding:10px 8px 3px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; direction:rtl; text-align:left; }
+.ditem { display:flex; align-items:center; gap:6px; width:100%; text-align:left; padding:4px 8px; border-radius:8px; font-size:13.5px; color:var(--ink2); }
+.ditem:hover { background:var(--s1); color:var(--ink); } .ditem.on { background:var(--s2); color:var(--ink); }
+.dmain { flex:1; min-width:0; }
+.dtabs { display:flex; align-items:center; gap:6px; flex-wrap:wrap; padding-bottom:10px; border-bottom:1px solid var(--line); }
+.dtab { display:flex; align-items:center; gap:6px; max-width:220px; padding:3px 4px 3px 12px; border:1px solid var(--line); border-radius:11px; font-size:13.5px; color:var(--ink2); cursor:pointer; }
+.dtab.on { background:var(--s1); border-color:var(--s3); color:var(--ink); }
+.dtab .dx { width:22px; height:22px; border-radius:6px; font-size:15px; }
+.ddot { color:var(--warn); font-size:10px; }
+.dhead { display:flex; align-items:center; gap:10px; padding:10px 0; flex-wrap:wrap; }
+.dhead .crumb { font-size:14px; color:var(--ink2); }
+.seg { display:inline-flex; border:1px solid var(--line); border-radius:99px; padding:2px; }
+.seg button { padding:3px 11px; border-radius:99px; font-size:13px; color:var(--ink2); }
+.seg button.on { background:var(--s2); color:var(--ink); }
+.dstale { display:flex; align-items:center; gap:12px; margin:0 0 10px; padding:8px 8px 8px 14px; border:1px solid var(--warn); border-radius:12px; font-size:13.5px; color:var(--warn); }
+.dempty { padding:30px 0; line-height:1.7; }
+.dsrc { font:13px/1.6 var(--mono); border:1px solid var(--line); border-radius:12px; padding:8px 0; background:var(--bg); }
+.dl { display:flex; } .dl:hover { background:var(--s1); }
+.dl.hl { background:var(--tok-bg); }
+.dl.flash { animation:dflash 2.5s ease-out; }
+@keyframes dflash { from { background:rgba(76,195,138,.28); } to { background:transparent; } }
+.dn { width:3.6em; flex:none; text-align:right; padding-right:14px; color:var(--muted); user-select:none; }
+.dt { flex:1; min-width:0; white-space:pre-wrap; overflow-wrap:anywhere; padding-right:14px; }
+.dt.h { color:var(--tok); font-weight:700; } .dt.q { color:var(--ink2); font-style:italic; } .dt.fence { color:var(--muted); }
+.dt.li { padding-left:1.2em; text-indent:-1.2em; }
+.dt code { color:var(--ok); }
+.dpreview { border:1px solid var(--line); border-radius:12px; padding:16px 22px; }
+.dedit { display:flex; border:1px solid var(--s3); border-radius:12px; background:var(--bg); padding:8px 0; font:13px/1.6 var(--mono); }
+.dgut { width:3.6em; flex:none; text-align:right; padding-right:14px; color:var(--muted); white-space:pre; user-select:none; }
+.dedit textarea { flex:1; border:0; background:transparent; box-shadow:none !important; border-radius:0; padding:0 14px 0 0; font:inherit; line-height:inherit; resize:none; overflow-x:auto; overflow-y:hidden; white-space:pre; min-height:300px; }
+.ddiff { font:12.5px/1.5 var(--mono); border:1px solid var(--line); border-radius:10px; max-height:320px; overflow:auto; margin:0 0 12px; padding:4px 0; }
+.dd { white-space:pre-wrap; overflow-wrap:anywhere; padding:0 10px; }
+.dd span { display:inline-block; width:3em; color:var(--muted); user-select:none; }
+.dd.del { background:rgba(255,99,105,.14); } .dd.add { background:rgba(76,195,138,.16); } .dd.gap { color:var(--muted); }
+a.doclink { text-decoration:underline dotted; }
+@media (max-width:860px) { .docs { flex-direction:column; } .dtree { width:100%; position:static; max-height:220px; } }
+/* remarks in a document (docs.js) */
+.dn { position:relative; }
+.dplus { position:absolute; left:2px; top:1px; width:20px; height:20px; border-radius:50%; background:var(--tok); color:#fff; font:600 14px/20px var(--sans); opacity:0; }
+.dl:hover .dplus, .dplus:focus { opacity:1; }
+@media (hover:none) { .dplus { opacity:.55; } }
+.dl.cm .dn { box-shadow:inset -3px 0 0 var(--warn); }
+.dl.sel { background:var(--tok-bg); }
+.dtag, .dctag { cursor:pointer; }
+.dthr { margin:6px 14px 10px 3.6em; border:1px solid var(--line); border-radius:12px; background:var(--s1); padding:10px 12px; font:14px/1.5 var(--sans); }
+.dthr.new { border-color:var(--tok); }
+.dthr.resolved { opacity:.75; }
+.dthead { font-size:12.5px; color:var(--muted); margin-bottom:6px; }
+.dci { padding:4px 0 8px; border-bottom:1px solid var(--line); margin-bottom:8px; }
+.dcwho { display:flex; align-items:center; gap:8px; font-size:13px; margin-bottom:2px; }
+.dcwho .av, .dawho .av { width:20px; height:20px; font-size:10px; }
+.dci .body p { margin:0 0 .4em; }
+.dask { margin:6px 0 0 14px; padding:6px 10px; border-left:2px solid var(--s3); }
+.dask.live { border-left-color:var(--tok); }
+.dawho { display:flex; align-items:center; gap:8px; font-size:13px; flex-wrap:wrap; }
+.dans { margin-top:4px; font-size:13.5px; } .dans.err { color:var(--bad); }
+.dappr { display:flex; align-items:center; gap:8px; flex-wrap:wrap; margin:6px 0; padding:6px 8px; border:1px solid var(--warn); border-radius:10px; font-size:13px; }
+.dcbox textarea { font:14px/1.5 var(--sans); min-height:56px; resize:vertical; }
+.dcrow { display:flex; align-items:center; gap:6px; margin-top:6px; flex-wrap:wrap; }
+.dcrow select { width:auto; height:30px; padding:2px 8px; font-size:13px; }
+.dcfoot { margin:10px 0 4px; padding:0 14px; }
+.dcfoot .dthr { margin-left:0; }
+.dquote { margin:0 0 8px; padding:2px 0 2px 10px; border-left:3px solid var(--s3); color:var(--muted); white-space:pre-wrap; font:12.5px var(--mono); }
 /* The project computer's screen (openScreen in app.js) */
 dialog.dlg.screen { width:calc(100vw - 24px); height:calc(100vh - 24px); max-width:none; max-height:none; border-radius:12px; overflow:hidden; }
 dialog.dlg.screen[open] { display:flex; flex-direction:column; }

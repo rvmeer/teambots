@@ -1,0 +1,139 @@
+from tests.helpers import setup_project
+
+
+def _write(c, pid, path, text, base=None, force=False):
+    return c.put(f"/api/projects/{pid}/doc", params={"path": path},
+                 json={"text": text, "base_version": base, "force": force})
+
+
+def test_create_read_list_save(login):
+    (a, b), pid, _ = setup_project(login, "a@ict.nl", "b@ict.nl")
+    r = _write(a, pid, "docs/plan.md", "# Plan\n")
+    assert r.status_code == 200, r.text
+    v1 = r.json()["version"]
+    d = b.get(f"/api/projects/{pid}/doc", params={"path": "/workspace/docs/plan.md"}).json()
+    assert d == {"path": "docs/plan.md", "text": "# Plan\n", "version": v1, "readonly": False}
+    assert [f["path"] for f in b.get(f"/api/projects/{pid}/docs").json()] == ["docs/plan.md"]
+    r = _write(b, pid, "docs/plan.md", "# Plan\n\nmeer\n", base=v1)
+    assert r.status_code == 200 and r.json()["version"] != v1
+
+
+def test_conflict_and_force(login):
+    (a,), pid, _ = setup_project(login, "a@ict.nl")
+    v1 = _write(a, pid, "n.md", "een").json()["version"]
+    _write(a, pid, "n.md", "twee", base=v1)
+    r = _write(a, pid, "n.md", "drie", base=v1)
+    assert r.status_code == 409 and r.json()["detail"]["text"] == "twee"
+    assert _write(a, pid, "n.md", "nieuw").status_code == 409  # creating over an existing file
+    assert _write(a, pid, "n.md", "drie", base=v1, force=True).status_code == 200
+    assert a.get(f"/api/projects/{pid}/doc", params={"path": "n.md"}).json()["text"] == "drie"
+
+
+def test_only_md_inside_workspace(login):
+    (a,), pid, _ = setup_project(login, "a@ict.nl")
+    for bad in ("x.txt", "../x.md", "/etc/x.md", ".git/x.md", "a/.git/HEAD.md"):
+        assert _write(a, pid, bad, "x").status_code == 400, bad
+        assert a.get(f"/api/projects/{pid}/doc", params={"path": bad}).status_code in (400, 404), bad
+    assert a.get(f"/api/projects/{pid}/doc", params={"path": "nope.md"}).status_code == 404
+
+
+def test_repo_files_readonly(login):
+    from app.sandbox import get_sandbox
+    import asyncio
+    (a,), pid, _ = setup_project(login, "a@ict.nl")
+    asyncio.run(get_sandbox().write_file(pid, "repos/r/README.md", b"# R\n"))
+    asyncio.run(get_sandbox().write_file(pid, "repos/r/node_modules/x/README.md", b"x"))
+    docs = a.get(f"/api/projects/{pid}/docs").json()
+    assert docs == [{"path": "repos/r/README.md", "size": 4, "readonly": True}]
+    d = a.get(f"/api/projects/{pid}/doc", params={"path": "repos/r/README.md"}).json()
+    assert d["readonly"] is True
+    assert _write(a, pid, "repos/r/README.md", "x", base=d["version"]).status_code == 403
+
+
+def test_non_member_404(login):
+    (a,), pid, _ = setup_project(login, "a@ict.nl")
+    _write(a, pid, "n.md", "x")
+    c = login("c@ict.nl")
+    assert c.get(f"/api/projects/{pid}/docs").status_code == 404
+    assert c.get(f"/api/projects/{pid}/doc", params={"path": "n.md"}).status_code == 404
+    assert _write(c, pid, "n.md", "y", force=True).status_code == 404
+
+
+# ---------------------------------------------------------------- remarks and bots
+from tests.helpers import agent_env, make_bot, messages, tool, wait_for  # noqa: E402,F401
+
+
+def _comment(c, pid, body, **kw):
+    return c.post(f"/api/projects/{pid}/doc-comments",
+                  json={"path": "docs/plan.md", "line_start": 3, "line_end": 3, "quote": "regel drie", "body": body} | kw)
+
+
+def _threads(c, pid):
+    return c.get(f"/api/projects/{pid}/doc-comments", params={"path": "docs/plan.md"}).json()
+
+
+def test_plain_remark_reply_resolve(login):
+    (a, b), pid, _ = setup_project(login, "a@ict.nl", "b@ict.nl")
+    _write(a, pid, "docs/plan.md", "# Plan\n\nregel drie\n")
+    t = _comment(a, pid, "Klopt dit?").json()
+    assert t["line_start"] == 3 and t["quote"] == "regel drie" and t["items"][0]["ask"] is None
+    r = b.post(f"/api/doc-comments/{t['id']}/replies", json={"body": "Ja"}).json()
+    assert [i["body"] for i in r["items"]] == ["Klopt dit?", "Ja"]
+    assert b.patch(f"/api/doc-comments/{t['id']}", json={"status": "resolved"}).json()["status"] == "resolved"
+    got = _threads(a, pid)
+    assert got["chat_id"] is None and got["threads"][0]["status"] == "resolved"
+    assert login("c@ict.nl").get(f"/api/projects/{pid}/doc-comments", params={"path": "docs/plan.md"}).status_code == 404
+    assert _comment(a, pid, " ").status_code == 400
+    assert _comment(a, pid, "x", line_start=0).status_code == 400
+
+
+def test_bot_works_on_remark_in_document_chat_and_undo(login, agent_env):
+    (a,), pid, _ = setup_project(login, "a@ict.nl")
+    v = _write(a, pid, "docs/plan.md", "# Plan\n\nregel drie\n").json()["version"]
+    bot = make_bot(a, pid, auto_approve=True)
+    new = "# Plan\n\nregel 3, korter\n"
+    t = _comment(a, pid, tool("write_file", path="docs/plan.md", content=new), bot_id=bot["id"]).json()
+    ask = t["items"][0]["ask"]
+    assert ask["bot"]["handle"] == "dev" and ask["turn"] and ask["snapshot_id"]
+    chat_id = ask["turn"]["chat_id"]
+    assert wait_for(lambda: a.get(f"/api/projects/{pid}/doc", params={"path": "docs/plan.md"}).json()["text"] == new)
+    done = wait_for(lambda: (x := _threads(a, pid)["threads"][0]["items"][0]["ask"])["answer"] and x)
+    assert done["turn"]["status"] in ("running", "done") and done["answer"]["content"].startswith("RESULT")
+    first = messages(a, chat_id)[0]
+    assert first["content"].startswith("@dev Opmerking bij /workspace/docs/plan.md, regel 3:\n> regel drie")
+    assert first["meta"]["doc_comment"]["thread_id"] == t["id"]
+    chats = a.get(f"/api/projects/{pid}").json()["chats"]
+    assert any(c["id"] == chat_id and c["name"] == "📄 docs/plan.md" for c in chats)
+    # a second question reuses the same chat
+    r = a.post(f"/api/doc-comments/{t['id']}/replies", json={"body": "nog korter", "bot_id": bot["id"]}).json()
+    assert r["items"][1]["ask"]["turn"]["chat_id"] == chat_id
+    wait_for(lambda: all(i["ask"]["turn"]["status"] == "done" for i in _threads(a, pid)["threads"][0]["items"]))
+    # undo restores the file as it was before the bot
+    u = a.post(f"/api/doc-snapshots/{ask['snapshot_id']}/restore").json()
+    assert u["version"] == v
+    assert a.get(f"/api/projects/{pid}/doc", params={"path": "docs/plan.md"}).json()["text"] == "# Plan\n\nregel drie\n"
+
+
+def test_bot_approval_shows_under_remark(login, agent_env):
+    (a,), pid, _ = setup_project(login, "a@ict.nl")
+    _write(a, pid, "docs/plan.md", "x\n")
+    bot = make_bot(a, pid)  # no auto approve: writing asks the person who asked
+    t = _comment(a, pid, tool("write_file", path="docs/plan.md", content="y\n"), bot_id=bot["id"]).json()
+    ap = wait_for(lambda: _threads(a, pid)["threads"][0]["items"][0]["ask"]["approvals"])
+    assert ap[0]["tool"] == "write_file"
+    assert a.post(f"/api/approvals/{ap[0]['id']}", json={"decision": "allow_once"}).status_code == 200
+    assert wait_for(lambda: a.get(f"/api/projects/{pid}/doc", params={"path": "docs/plan.md"}).json()["text"] == "y\n")
+    assert t["id"]
+
+
+def test_bot_cannot_be_asked_for_repo_file_or_other_project(login, agent_env):
+    import asyncio
+    from app.sandbox import get_sandbox
+    (a,), pid, _ = setup_project(login, "a@ict.nl")
+    other = a.post("/api/projects", json={"name": "Q"}).json()["id"]
+    bot_other = make_bot(a, other)
+    _write(a, pid, "docs/plan.md", "x\n")
+    assert _comment(a, pid, "x", bot_id=bot_other["id"]).status_code == 404
+    asyncio.run(get_sandbox().write_file(pid, "repos/r/README.md", b"# R\n"))
+    bot = make_bot(a, pid)
+    assert _comment(a, pid, "x", bot_id=bot["id"], path="repos/r/README.md").status_code == 403
