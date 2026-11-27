@@ -358,6 +358,7 @@ dialog.dlg.screen { width:calc(100vw - 24px); height:calc(100vh - 24px); max-wid
 dialog.dlg.screen[open] { display:flex; flex-direction:column; }
 dialog.dlg.screen .screenbar { display:flex; align-items:center; gap:10px; padding:8px 10px 8px 16px; border-bottom:1px solid var(--line); }
 dialog.dlg.screen .screenbar .title { font-weight:600; }
+dialog.dlg.screen .screenpick { max-width:280px; height:30px; padding:3px 8px; font-size:13px; }
 dialog.dlg.screen .screenwarn { padding:8px 16px; background:rgba(234,179,8,.14); border-bottom:1px solid rgba(234,179,8,.45); font-size:13px; line-height:1.4; }
 dialog.dlg.screen .screenview { flex:1; min-height:0; position:relative; background:#111; display:flex; }
 dialog.dlg.screen .screenview > div:not(.screenmsg) { flex:1; }

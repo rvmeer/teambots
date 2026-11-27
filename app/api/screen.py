@@ -7,6 +7,7 @@ VNC server inside the container (only listening there) with `docker exec`.
 """
 import asyncio
 import logging
+import re
 from urllib.parse import urlsplit
 
 from fastapi import APIRouter, Depends, HTTPException, WebSocket
@@ -25,17 +26,56 @@ class ScreenSet(BaseModel):
     on: bool
 
 
-def _answer(answer: dict) -> dict:
+class ScreenShow(BaseModel):
+    key: str | None = None  # a tab from the status; None: follow the tab that acted last
+
+
+_TAB_KEY = re.compile(r"^bot(\d+)-c(\d+)$")
+
+
+def _check(answer: dict) -> dict:
     if not answer.get("ok"):
         raise HTTPException(502, f"De projectcomputer reageerde niet: {answer.get('error')}")
-    return {"on": bool(answer.get("screen"))}
+    return answer
+
+
+def _answer(answer: dict) -> dict:
+    return {"on": bool(_check(answer).get("screen"))}
+
+
+def _tabs(session: Session, project_id: int, tabs: dict) -> list[dict]:
+    """The bots' tabs (key bot<id>-c<chat>, app/browser.py tab_key) with their chat and bot, for choosing what the
+    screen shows. Tabs of chats outside this project or deleted ones are left out."""
+    out = []
+    for key, url in (tabs or {}).items():
+        m = _TAB_KEY.match(key)
+        if not m:
+            continue
+        bot, chat = session.get(db.Bot, int(m[1])), session.get(db.Chat, int(m[2]))
+        if bot is None or chat is None or chat.deleted_at is not None or chat.project_id != project_id:
+            continue
+        out.append({"key": key, "url": url, "chat_id": chat.id, "chat": chat.name, "bot": bot.name})
+    return sorted(out, key=lambda t: (t["chat"].lower(), t["bot"].lower()))
 
 
 @router.get("/projects/{project_id}/screen")
 async def screen_status(project_id: int, user: db.User = Depends(current_user),
                         session: Session = Depends(db.get_session)):
     access.member_project(session, user, project_id)
-    return _answer(await browser.screen_status(get_sandbox(), project_id))
+    answer = _check(await browser.screen_status(get_sandbox(), project_id))
+    return {"on": bool(answer.get("screen")), "shown": answer.get("shown"),
+            "tabs": _tabs(session, project_id, answer.get("tabs"))}
+
+
+@router.post("/projects/{project_id}/screen/show")
+async def show_on_screen(project_id: int, body: ScreenShow, user: db.User = Depends(current_user),
+                         session: Session = Depends(db.get_session)):
+    """Choose which chat's tab the screen shows, so bots working in other chats do not take it over."""
+    access.member_project(session, user, project_id)
+    if body.key is not None and not _TAB_KEY.match(body.key):
+        raise HTTPException(400, "Onbekend tabblad")
+    answer = _check(await browser.call(get_sandbox(), project_id, {"op": "show", "show": body.key}, 30))
+    return {"shown": answer.get("shown")}
 
 
 @router.get("/projects/{project_id}/computer")

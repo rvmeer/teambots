@@ -22,6 +22,7 @@ class FakeSandbox:
 
     def __init__(self):
         self.requests, self.on, self.files = [], False, {}
+        self.tabs, self.shown = {}, None
         self.viewer = []  # bytes the viewer sent upstream
 
     async def run(self, project_id, argv, stdin, env, timeout):
@@ -33,7 +34,10 @@ class FakeSandbox:
             self.on = req["on"]
             answer = {"screen": self.on}
         elif op == "status":
-            answer = {"screen": self.on}
+            answer = {"screen": self.on, "shown": self.shown, "tabs": self.tabs}
+        elif op == "show":
+            self.shown = req.get("show")
+            answer = {"shown": self.shown}
         elif op in ("screenshot", "drawio"):
             self.files[req.get("out") or req["path"]] = PNG
             answer = {"path": req.get("out") or req["path"], "url": req.get("url"), "title": "T"}
@@ -158,9 +162,9 @@ def test_screen_tool_turns_it_on_and_tells_the_project():
 def test_members_turn_the_screen_on_and_off(login, fake):
     (a, outsider), pid, _ = setup_project(login, "a@ict.nl", "x@ict.nl")
     outsider.post(f"/api/projects/{pid}/leave")
-    assert a.get(f"/api/projects/{pid}/screen").json() == {"on": False}
+    assert a.get(f"/api/projects/{pid}/screen").json() == {"on": False, "shown": None, "tabs": []}
     assert a.post(f"/api/projects/{pid}/screen", json={"on": True}).json() == {"on": True}
-    assert a.get(f"/api/projects/{pid}/screen").json() == {"on": True}
+    assert a.get(f"/api/projects/{pid}/screen").json()["on"] is True
     assert a.post(f"/api/projects/{pid}/screen", json={"on": False}).json() == {"on": False}
     other = login("y@ict.nl")
     assert other.get(f"/api/projects/{pid}/screen").status_code in (403, 404)
@@ -272,3 +276,25 @@ def test_outdated_computers_move_over_only_when_no_bot_is_busy(login):
         s.get(db.Turn, tid).status = "done"
         s.commit()
     assert run(idle.refresh_outdated_projects(Sb())) == [pid] and stopped == [pid]
+
+
+def test_people_choose_which_chats_tab_the_screen_shows(login, fake):
+    from app import db
+    from sqlmodel import Session
+    (a,), pid, chat = setup_project(login, "a@ict.nl")
+    with Session(db.get_engine()) as s:
+        bot = db.Bot(project_id=pid, name="Code", handle="code")
+        s.add(bot)
+        s.commit()
+        bid = bot.id
+    key = f"bot{bid}-c{chat}"
+    fake.on = True
+    fake.tabs = {key: "http://localhost:3000/", "default": "about:blank", f"bot{bid}-c999999": "https://x/"}
+    st = a.get(f"/api/projects/{pid}/screen").json()
+    assert st["shown"] is None and [t["key"] for t in st["tabs"]] == [key]
+    assert st["tabs"][0]["bot"] == "Code" and st["tabs"][0]["chat_id"] == chat
+    assert a.post(f"/api/projects/{pid}/screen/show", json={"key": key}).json() == {"shown": key}
+    assert a.get(f"/api/projects/{pid}/screen").json()["shown"] == key
+    assert a.post(f"/api/projects/{pid}/screen/show", json={"key": None}).json() == {"shown": None}
+    assert a.post(f"/api/projects/{pid}/screen/show", json={"key": "../x"}).status_code == 400
+    assert login("y@ict.nl").post(f"/api/projects/{pid}/screen/show", json={"key": key}).status_code in (403, 404)
