@@ -6,6 +6,7 @@ const S = {
   me: null, config: {}, projects: [], project: null, bots: [], chatId: null, messages: [], turns: [],
   view: 'empty', models: null, es: null, showArchived: false,
   workOpen: {}, // turn id -> whether its "Stappen" are open, once someone clicked them
+  stepOpen: {}, // step message id -> scroll positions of its Invoer/Uitvoer, while it is unfolded
 };
 
 // ---------------------------------------------------------------- keyboard on phones
@@ -773,6 +774,15 @@ function renderStep(m) {
   const [inp, outp] = el.querySelectorAll('pre');
   inp.textContent = JSON.stringify(m.meta.args, null, 2);
   outp.textContent = out;
+  // renderMessages rebuilds the chat on every new step: keep unfolded steps open and where they were scrolled.
+  const kept = S.stepOpen[m.id];
+  if (kept) {
+    el.open = true;
+    requestAnimationFrame(() => { inp.scrollTop = kept[0]; outp.scrollTop = kept[1]; });
+  }
+  el.ontoggle = () => { if (el.open) S.stepOpen[m.id] = S.stepOpen[m.id] || [0, 0]; else delete S.stepOpen[m.id]; };
+  inp.onscroll = () => { if (S.stepOpen[m.id]) S.stepOpen[m.id][0] = inp.scrollTop; };
+  outp.onscroll = () => { if (S.stepOpen[m.id]) S.stepOpen[m.id][1] = outp.scrollTop; };
   return el;
 }
 
