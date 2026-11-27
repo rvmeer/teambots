@@ -10,7 +10,7 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
 from . import agent, auth, config, db, github_auth, telemetry
-from .api import admin, bots, chats, events, files, models, projects, scm, tree
+from .api import admin, bots, chats, discovery, events, files, models, projects, scm, tree, v1
 
 STATIC = Path(__file__).parent / "static"
 log = logging.getLogger(__name__)
@@ -78,8 +78,10 @@ def create_app() -> FastAPI:
     agent.abandon_unfinished_turns()
     app.include_router(auth.router)
     app.include_router(github_auth.router)
-    for module in (projects, admin, events, models, bots, chats, files, scm, tree):
+    for module in (projects, admin, events, models, bots, chats, files, scm, tree, v1):
         app.include_router(module.router)
+    app.include_router(v1.pages)
+    discovery.install(app)
 
     def stop_archived(project_id: int) -> None:
         """Archive runs in a worker thread; the stop runs on the app's loop."""

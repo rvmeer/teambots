@@ -48,6 +48,24 @@ Full documentation (architecture, specs, decisions, operations): [docs/README.md
 
   What a bot may do on GitHub is always the smallest of three things: the repo is in the app's installation, the app's permissions allow the action, and the GitHub account of the person who addresses the bot has those rights on the repo itself (owner, collaborator, organisation base permission, team or role). Someone with read access can clone through a bot but not push. A project link stores only the account and the chosen repos, no installation or token; the project settings warn when a linked repo is no longer reachable with your own account. People see which GitHub account they linked ("Gekoppeld als @login"); a 401 from GitHub shows the "Koppel GitHub" card again, and a 403 or 404 tells the bot which condition is missing. Organisations with **SAML SSO** only count when the token is authorised for them: link GitHub with an active SSO session for that organisation, otherwise its repos behave as if there is no access (404).
 
+## Read-only API for assistants
+
+`app/api/v1.py`: JSON for an assistant (or a status overview) that wants the state of a project in one call instead of reading chat by chat. Only `GET`; approving, posting and changing stay in the app. Sign-in is the same Microsoft login (the `tb_session` cookie); a personal read-only token is not there yet.
+
+| URL | What |
+|---|---|
+| `GET /api/v1/projects` | your projects (id, name) |
+| `GET /api/v1/projects/{projectId}/status` | `open_actions` (a bot's open question to a person, a bot busy with a task) and `pending_approvals` |
+| `GET /api/v1/me/notifications[?include_read=true]` | messages that name you and approval cards for you, over all projects; unread unless asked |
+| `GET /api/v1/me/approvals` | approvals that wait for you, over all projects |
+| `GET /api/v1/projects/{projectId}/{actions\|approvals\|notifications}/{id}` | one item, also after it is closed (`status`) |
+
+Ids are stable: a prefix and the database id (`q-12` open question, `turn-34` bot task, `apr-5` approval, `n-78` notification, `p-3` project), so they do not change when a text changes. Every item, in every endpoint, has the same fields: `id`, `type` (question, bot_task, approval, mention), `status` (open or closed) with `outcome` (how it closed), `title`, `summary`, `project`, `project_id`, `channel` (the chat), `chat_id`, `message_id`, `since`, `from`/`from_type`, `bot`, `tool`, `waiting_on`/`waiting_on_type` (person or bot)/`waiting_on_handle`, `url` and `api_url`; a field that does not apply is `null`. `url` is a web page on the same path without `/api/v1` that opens the chat the item comes from (through the login when signed out). Every response has `generated_at`; all times are ISO 8601 in UTC (`2026-11-25T12:00:00Z`).
+
+Agents find the API on their own (`app/api/discovery.py`, all public, the API itself still needs the login): an OpenAPI 3 spec of `/api/v1` at `/api/v1/openapi.json` (with the response models and the cookie login), `/llms.txt`, an RFC 9727 API catalog at `/.well-known/api-catalog`, a `robots.txt` that allows only those and points to them, a `Link` header (`service-desc`, `service-doc`, `api-catalog`) on the home page and every `/api/v1` response, and the same links in the HTML head.
+
+`TB_ENABLE_DOCS=1` adds a Swagger UI at `/api/v1/docs` on that same spec; it is off by default. It shows only `/api/v1`, never the app's other routes, and "Try it out" can only send GET. Signed in, it runs with your own session; signed out, every call gives 401. The page loads Swagger UI's script and style from the jsDelivr CDN. The spec itself stays on for agents either way.
+
 ## Running locally
 
 ```bash

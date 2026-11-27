@@ -52,12 +52,17 @@ def _auto_mention(p: db.Project) -> dict:
     return {"enabled": p.auto_mention and available, "available": available}
 
 
-@router.get("/projects")
-def list_projects(user: db.User = Depends(current_user), session: Session = Depends(db.get_session)):
-    found = session.exec(select(db.Project, db.Membership.role).join(
+def member_projects(session: Session, user: db.User) -> list[tuple[db.Project, str]]:
+    """The projects this person is an active member of (not archived), by name, with their role."""
+    return session.exec(select(db.Project, db.Membership.role).join(
         db.Membership, db.Membership.project_id == db.Project.id).where(
         db.Membership.user_id == user.id, db.Membership.removed_at == None,  # noqa: E711
         db.Project.archived_at == None).order_by(db.Project.name)).all()  # noqa: E711
+
+
+@router.get("/projects")
+def list_projects(user: db.User = Depends(current_user), session: Session = Depends(db.get_session)):
+    found = member_projects(session, user)
     rows, roles = [p for p, _ in found], {p.id: role for p, role in found}
     chats = session.exec(select(db.Chat.id, db.Chat.project_id).where(
         db.Chat.project_id.in_([p.id for p in rows]), db.Chat.deleted_at == None)).all()  # noqa: E711
