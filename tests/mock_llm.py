@@ -41,7 +41,7 @@ async def completions(deployment: str, request: Request, api_key: str = Header(d
     elif last["role"] == "tool":
         msg = {"role": "assistant", "content": f"RESULT: {last['content']}"}
     elif "TOOL:" in text and body.get("tools"):
-        call = json.loads(text.split("TOOL:", 1)[1].strip())
+        call = json.JSONDecoder().raw_decode(text.split("TOOL:", 1)[1].strip())[0]
         msg = {"role": "assistant", "content": None, "tool_calls": [{
             "id": "call_" + uuid.uuid4().hex[:12], "type": "function",
             "function": {"name": call["name"], "arguments": json.dumps(call.get("arguments", {}))}}]}
@@ -73,7 +73,7 @@ async def messages(request: Request, api_key: str = Header(default="", alias="x-
     elif results:
         content = [{"type": "text", "text": f"RESULT: {results[-1]['content']}"}]
     elif "TOOL:" in text and body.get("tools"):
-        call = json.loads(text.split("TOOL:", 1)[1].strip())
+        call = json.JSONDecoder().raw_decode(text.split("TOOL:", 1)[1].strip())[0]
         content = [{"type": "thinking", "thinking": "", "signature": "sig-mock"},
                    {"type": "tool_use", "id": "toolu_" + uuid.uuid4().hex[:12], "name": call["name"],
                     "input": call.get("arguments", {})}]
@@ -105,7 +105,7 @@ async def responses(request: Request, api_key: str = Header(default="", alias="a
             reply = f"IMAGE: {header[5:].split(';')[0]} {len(base64.b64decode(data))}"
             out = [{"type": "message", "role": "assistant", "content": [{"type": "output_text", "text": reply}]}]
         elif "TOOL:" in text and body.get("tools"):
-            call = json.loads(text.split("TOOL:", 1)[1].strip())
+            call = json.JSONDecoder().raw_decode(text.split("TOOL:", 1)[1].strip())[0]
             out = [{"type": "reasoning", "id": "rs_1", "summary": [], "encrypted_content": "enc-mock"},
                    {"type": "function_call", "id": "fc_1", "call_id": "call_" + uuid.uuid4().hex[:12],
                     "name": call["name"], "arguments": json.dumps(call.get("arguments", {}))}]

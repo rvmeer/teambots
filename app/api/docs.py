@@ -10,9 +10,9 @@ import json
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
-from sqlmodel import Session
+from sqlmodel import Session, select
 
-from .. import access, db, events
+from .. import access, agent, db, events
 from ..auth import current_user
 from ..sandbox import get_sandbox
 from ..sandbox.base import clean_path
@@ -137,3 +137,222 @@ async def save_doc(project_id: int, path: str, body: DocIn, user: db.User = Depe
     version = version_of(data)
     events.publish(project_id, {"type": "doc", "path": p, "version": version})
     return {"path": p, "version": version, "readonly": False}
+
+
+# ---------------------------------------------------------------- remarks, and bots that work on them
+# A remark sits on lines of a document. "Vraag aan @bot" takes a snapshot of the file, then posts the remark as a
+# message with @bot in the document's own chat; the bot edits the file with its own tools and its answer, its
+# approval requests and the undo show up under the remark in the editor.
+
+class CommentIn(BaseModel):
+    body: str
+    bot_id: int | None = None
+    # only for a new thread
+    path: str | None = None
+    line_start: int = 0
+    line_end: int = 0
+    quote: str = ""
+
+
+class StatusIn(BaseModel):
+    status: str
+
+
+def _user_ref(session: Session, user_id: int | None) -> dict:
+    u = session.get(db.User, user_id) if user_id else None
+    return {"type": "user", "id": user_id, "name": (u.name or u.email) if u else "?"}
+
+
+def _item_out(session: Session, c: db.DocComment) -> dict:
+    out = {"id": c.id, "body": c.body, "author": _user_ref(session, c.author_user_id),
+           "created_at": c.created_at.isoformat(), "ask": None}
+    if c.bot_id:
+        bot = session.get(db.Bot, c.bot_id)
+        turn = session.get(db.Turn, c.turn_id) if c.turn_id else None
+        answer = None
+        approvals = []
+        if turn is not None:
+            m = session.exec(select(db.Message).where(db.Message.turn_id == turn.id, db.Message.kind.in_(("text", "error")),
+                                                      db.Message.author_bot_id == c.bot_id)
+                             .order_by(db.Message.id.desc())).first()
+            answer = {"content": m.content, "kind": m.kind} if m else None
+            approvals = [{"id": a.id, "tool": a.tool, "args": a.args or {}} for a in session.exec(
+                select(db.Approval).where(db.Approval.turn_id == turn.id, db.Approval.status == "pending")).all()]
+        out["ask"] = {"bot": {"id": c.bot_id, "name": bot.name if bot else "?", "handle": bot.handle if bot else "?"},
+                      "turn": {"id": turn.id, "status": turn.status, "chat_id": turn.chat_id,
+                               "requested_by": turn.requested_by} if turn else None,
+                      "answer": answer, "approvals": approvals, "snapshot_id": c.snapshot_id}
+    return out
+
+
+def _thread_out(session: Session, root: db.DocComment) -> dict:
+    items = [root] + list(session.exec(select(db.DocComment).where(db.DocComment.thread_id == root.id)
+                                       .order_by(db.DocComment.id)).all())
+    return {"id": root.id, "path": root.path, "line_start": root.line_start, "line_end": root.line_end,
+            "quote": root.quote, "status": root.status, "items": [_item_out(session, c) for c in items]}
+
+
+def _root(session: Session, user: db.User, thread_id: int) -> db.DocComment:
+    c = session.get(db.DocComment, thread_id)
+    if c is None or c.thread_id is not None:
+        raise HTTPException(404, "Opmerking niet gevonden")
+    access.member_project(session, user, c.project_id)
+    return c
+
+
+def _doc_chat(session: Session, project_id: int, path: str, user: db.User) -> db.Chat:
+    """The document's own chat, made on the first question to a bot (again when it was archived or deleted)."""
+    link = session.exec(select(db.DocChat).where(db.DocChat.project_id == project_id, db.DocChat.path == path)).first()
+    chat = session.get(db.Chat, link.chat_id) if link else None
+    if chat is not None and chat.deleted_at is None and chat.archived_at is None:
+        return chat
+    chat = db.Chat(project_id=project_id, name=f"📄 {path}", created_by=user.id)
+    session.add(chat)
+    session.commit()
+    session.refresh(chat)
+    if link is None:
+        link = db.DocChat(project_id=project_id, path=path, chat_id=chat.id)
+    link.chat_id = chat.id
+    session.add(link)
+    session.commit()
+    events.publish(project_id, {"type": "chats"})
+    return chat
+
+
+def _prompt(session: Session, root: db.DocComment, item: db.DocComment, bot: db.Bot, user: db.User) -> str:
+    lines = f"regel {root.line_start}" if root.line_start == root.line_end else f"regels {root.line_start}–{root.line_end}"
+    quote = "\n".join(f"> {line}" for line in (root.quote or "").splitlines()) or "> (lege regel)"
+    earlier = [c for c in [root] + list(session.exec(select(db.DocComment).where(
+        db.DocComment.thread_id == root.id, db.DocComment.id != item.id).order_by(db.DocComment.id)).all()) if c.id != item.id]
+    history = ""
+    if earlier:
+        history = "\n\nEerder in deze opmerking:\n" + "\n".join(
+            f"- {_user_ref(session, c.author_user_id)['name']}: {c.body}" for c in earlier)
+    return (f"@{bot.handle} Opmerking bij /workspace/{root.path}, {lines}:\n{quote}{history}\n\n"
+            f"Verwerk de opmerking hieronder direct in /workspace/{root.path}: lees het bestand vlak voor je wijziging "
+            f"opnieuw, pas alleen dit bestand aan en laat de rest zoals het is. Antwoord daarna in 1-2 zinnen wat je "
+            f"hebt veranderd.\n\n{user.name or user.email}: {item.body}")
+
+
+async def _ask_bot(session: Session, project: db.Project, root: db.DocComment, item: db.DocComment,
+                   bot_id: int, user: db.User) -> None:
+    bot = session.get(db.Bot, bot_id)
+    if bot is None or bot.deleted_at is not None or bot.project_id != project.id:
+        raise HTTPException(404, "Bot niet gevonden")
+    if readonly(root.path):
+        raise HTTPException(403, "Bestanden in /workspace/repos zijn hier alleen te lezen; bewerk ze in een worktree")
+    data = await _read(project.id, root.path)
+    snap = db.DocSnapshot(project_id=project.id, path=root.path, text=_text(data), version=version_of(data))
+    session.add(snap)
+    session.commit()
+    session.refresh(snap)
+    chat = _doc_chat(session, project.id, root.path, user)
+    message = agent.add_message(session, project.id, chat_id=chat.id, author_user_id=user.id, kind="text",
+                                content=_prompt(session, root, item, bot, user),
+                                meta={"doc_comment": {"path": root.path, "thread_id": root.id}})
+    agent.record_mentions(session, project.id, message)
+    turns = agent.on_human_message(session, project, message)
+    turn = next((t for t in turns if t.bot_id == bot.id), None)
+    item.bot_id, item.snapshot_id, item.turn_id = bot.id, snap.id, turn.id if turn else None
+    session.add(item)
+    session.commit()
+
+
+def _publish_comments(project_id: int, path: str) -> None:
+    events.publish(project_id, {"type": "doc_comments", "path": path})
+
+
+@router.get("/projects/{project_id}/doc-comments")
+def list_comments(project_id: int, path: str, user: db.User = Depends(current_user),
+                  session: Session = Depends(db.get_session)):
+    access.member_project(session, user, project_id)
+    p = doc_path(path)
+    roots = session.exec(select(db.DocComment).where(db.DocComment.project_id == project_id, db.DocComment.path == p,
+                                                     db.DocComment.thread_id == None)  # noqa: E711
+                         .order_by(db.DocComment.id)).all()
+    link = session.exec(select(db.DocChat).where(db.DocChat.project_id == project_id, db.DocChat.path == p)).first()
+    return {"threads": [_thread_out(session, r) for r in roots], "chat_id": link.chat_id if link else None}
+
+
+@router.post("/projects/{project_id}/doc-comments")
+async def add_comment(project_id: int, body: CommentIn, user: db.User = Depends(current_user),
+                      session: Session = Depends(db.get_session)):
+    project = access.member_project(session, user, project_id)
+    p = doc_path(body.path or "")
+    if not body.body.strip():
+        raise HTTPException(400, "Lege opmerking")
+    if body.line_start < 1 or body.line_end < body.line_start:
+        raise HTTPException(400, "Ongeldige regels")
+    root = db.DocComment(project_id=project_id, path=p, line_start=body.line_start, line_end=body.line_end,
+                         quote=body.quote[:4000], body=body.body.strip(), author_user_id=user.id)
+    session.add(root)
+    session.commit()
+    session.refresh(root)
+    try:
+        if body.bot_id:
+            await _ask_bot(session, project, root, root, body.bot_id, user)
+    finally:
+        _publish_comments(project_id, p)
+    return _thread_out(session, root)
+
+
+@router.post("/doc-comments/{thread_id}/replies")
+async def reply(thread_id: int, body: CommentIn, user: db.User = Depends(current_user),
+                session: Session = Depends(db.get_session)):
+    root = _root(session, user, thread_id)
+    project = session.get(db.Project, root.project_id)
+    if not body.body.strip():
+        raise HTTPException(400, "Lege opmerking")
+    item = db.DocComment(project_id=root.project_id, path=root.path, thread_id=root.id, body=body.body.strip(),
+                         author_user_id=user.id)
+    session.add(item)
+    if root.status != "open":
+        root.status = "open"
+        session.add(root)
+    session.commit()
+    session.refresh(item)
+    try:
+        if body.bot_id:
+            await _ask_bot(session, project, root, item, body.bot_id, user)
+    finally:
+        _publish_comments(root.project_id, root.path)
+    return _thread_out(session, root)
+
+
+@router.patch("/doc-comments/{thread_id}")
+def set_status(thread_id: int, body: StatusIn, user: db.User = Depends(current_user),
+               session: Session = Depends(db.get_session)):
+    root = _root(session, user, thread_id)
+    if body.status not in ("open", "resolved"):
+        raise HTTPException(400, "Ongeldige status")
+    root.status = body.status
+    session.add(root)
+    session.commit()
+    _publish_comments(root.project_id, root.path)
+    return _thread_out(session, root)
+
+
+@router.post("/doc-snapshots/{snapshot_id}/restore")
+async def restore(snapshot_id: int, user: db.User = Depends(current_user), session: Session = Depends(db.get_session)):
+    """Undo a bot's work on a remark: the file goes back to how it was just before. What it is now is kept as a
+    snapshot too, so the undo can be undone."""
+    snap = session.get(db.DocSnapshot, snapshot_id)
+    if snap is None:
+        raise HTTPException(404, "Versie niet gevonden")
+    access.member_project(session, user, snap.project_id)
+    if readonly(snap.path):
+        raise HTTPException(403, "Alleen lezen")
+    sandbox = get_sandbox()
+    try:
+        current = await sandbox.read_file(snap.project_id, snap.path)
+    except FileNotFoundError:
+        current = None
+    if current is not None:
+        session.add(db.DocSnapshot(project_id=snap.project_id, path=snap.path, text=current.decode("utf-8", "replace"),
+                                   version=version_of(current)))
+        session.commit()
+    data = snap.text.encode("utf-8")
+    await sandbox.write_file(snap.project_id, snap.path, data)
+    version = version_of(data)
+    events.publish(snap.project_id, {"type": "doc", "path": snap.path, "version": version})
+    return {"path": snap.path, "version": version}

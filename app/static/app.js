@@ -393,6 +393,7 @@ function setDraft(chatId, text) {
 
 function onEvent(e) {
   if (e.type === 'turn') trackBusy(e.turn);
+  docOnEvent(e); // documents and their remarks (docs.js)
   if (e.type === 'message' && e.chat_id === S.chatId) {
     if (!S.messages.some((m) => m.id === e.message.id)) {
       const near = nearBottom();

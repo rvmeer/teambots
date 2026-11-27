@@ -39,6 +39,7 @@ async function openDoc(path, line = null) {
   if (!S.project) return;
   docsLoadTabs();
   if (!D.files[path]) await docFetch(path);
+  guard(docLoadComments)(path);
   if (!D.tabs.includes(path)) D.tabs.push(path);
   D.cur = path; docsSaveTabs();
   if (line) { Object.assign(D.files[path], { line, scroll: true }); if (D.files[path].mode === 'preview') D.files[path].mode = 'source'; }
@@ -97,7 +98,9 @@ function renderDocs() {
   const parts = D.cur.split('/');
   const crumb = parts.map((x, i) => (i === parts.length - 1 ? `<b>${esc(x)}</b>` : esc(x))).join(' <span class="muted">/</span> ');
   const mode = f.mode;
+  const nOpen = C[D.cur] ? C[D.cur].threads.filter((t) => t.status === 'open').length : 0;
   body.append(h(`<div class="dhead"><span class="crumb grow">${crumb}</span>
+    ${nOpen ? `<button class="tag dctag" title="Toon de opmerkingen in de bron">${nOpen} ${nOpen === 1 ? 'opmerking' : 'opmerkingen'}</button>` : ''}
     ${f.readonly ? '<span class="tag" title="Bestanden in /workspace/repos bewerk je straks via een worktree">Alleen lezen</span>' : ''}
     <div class="seg">
       <button data-m="source" class="${mode === 'source' ? 'on' : ''}" title="Bron met regelnummers">Bron</button>
@@ -115,6 +118,7 @@ function renderDocs() {
     });
     body.append(bar);
   }
+  const ct = body.querySelector('.dctag'); if (ct) ct.onclick = () => { f.mode = 'source'; renderDocs(); };
   body.querySelectorAll('.seg button').forEach((b) => { b.onclick = () => { f.mode = b.dataset.m; renderDocs(); }; });
   $('#dmore').onclick = (ev) => {
     ev.stopPropagation();
@@ -175,9 +179,11 @@ function renderDocSource(f) {
     else if (/^\s*>/.test(l)) cls = 'q';
     else if (/^\s*```/.test(l)) cls = 'fence';
     const html = esc(l).replace(/\*\*(?=\S)(.*?\S)\*\*/g, '<b>**$1**</b>').replace(/`([^`]+)`/g, '<code>`$1`</code>');
-    return `<div class="dl" data-line="${i + 1}"><span class="dn">${i + 1}</span><span class="dt ${cls}">${html || ' '}</span></div>`;
+    return `<div class="dl" data-line="${i + 1}"><span class="dn"><button class="dplus" title="Opmerking bij deze regel (Shift-klik: tot hier)">+</button>${i + 1}</span><span class="dt ${cls}">${html || ' '}</span></div>`;
   });
   const el = h(`<div class="dsrc">${rows.join('')}</div>`);
+  if (f.flash && Date.now() < f.flashUntil) for (const l of f.flash) { const r = el.querySelector(`.dl[data-line="${l}"]`); if (r) r.classList.add('flash'); }
+  docDecorate(el, f, lines);
   if (!f.readonly) el.ondblclick = (ev) => {
     const row = ev.target.closest('.dl');
     f.mode = 'edit'; renderDocs();
@@ -321,15 +327,11 @@ async function docRefresh(path, version = null) {
     return;
   }
   const changed = docDiff(f.text, d.text);
-  Object.assign(f, { text: d.text, version: d.version, readonly: d.readonly, stale: false });
+  const flash = [];  // the lines that changed light up for a moment
+  if (changed) { let line = 0; for (const [t] of changed) { if (t !== '-') line++; if (t === '+') flash.push(line); } }
+  Object.assign(f, { text: d.text, version: d.version, readonly: d.readonly, stale: false, flash, flashUntil: Date.now() + 3000 });
   if (path !== D.cur || S.view !== 'docs') return;
-  const scroll = $('#view').scrollTop;
-  renderDocs();
-  $('#view').scrollTop = scroll;
-  if (changed && f.mode === 'source') {  // light up the lines that changed for a moment
-    let line = 0;
-    for (const [t] of changed) { if (t !== '-') line++; if (t === '+') { const el = document.querySelector(`.dl[data-line="${line}"]`); if (el) el.classList.add('flash'); } }
-  }
+  docRerender();
 }
 
 function docEvent(e) {
@@ -355,3 +357,216 @@ document.addEventListener('click', (ev) => {
   ev.preventDefault();
   guard(() => openDoc(a.dataset.doc, a.dataset.line ? +a.dataset.line : null))();
 });
+
+// ---------------------------------------------------------------- remarks for colleagues and bots
+// Click + next to a line (Shift-click another + for a range) and write a remark. "Vraag aan @bot" lets the bot work
+// it into the file right away, in the document's own chat; its answer, approval requests and an undo show under the
+// remark. A remark follows its quoted text when lines move; when that text is gone it is listed as outdated.
+const C = {};  // path -> { threads, chat_id }
+const CD = { sel: null, drafts: {}, showResolved: false, timers: {} };
+const BOT_KEY = 'tb-doc-bot';
+const TURN_STATE = { queued: 'wacht', running: 'bezig', done: 'klaar', stopped: 'gestopt', error: 'fout' };
+
+async function docLoadComments(path) {
+  const pid = S.project.id;
+  const data = await api(`/api/projects/${pid}/doc-comments?path=${encodeURIComponent(path)}`);
+  if (!S.project || S.project.id !== pid) return;
+  C[path] = data;
+  if (path === D.cur && S.view === 'docs' && D.files[path] && D.files[path].mode === 'source') docRerender();
+}
+
+function docCommentsSoon(path) {
+  clearTimeout(CD.timers[path]);
+  CD.timers[path] = setTimeout(() => guard(docLoadComments)(path), 250);
+}
+
+// Re-render without losing the scroll position or the remark being typed.
+function docRerender() {
+  const v = $('#view'); const top = v ? v.scrollTop : 0;
+  const a = document.activeElement;
+  const key = a && a.dataset && a.dataset.cbox; const pos = key ? a.selectionStart : 0;
+  renderDocs();
+  if (v) v.scrollTop = top;
+  if (key) {
+    const t = document.querySelector(`textarea[data-cbox="${key}"]`);
+    if (t) { t.focus({ preventScroll: true }); try { t.setSelectionRange(pos, pos); } catch (e) { /* fine */ } }
+  }
+}
+
+function docAnchor(t, lines) {
+  const q = (t.quote || '').split('\n');
+  if (!t.quote) return t.line_end <= lines.length ? { start: t.line_start, end: t.line_end } : null;
+  let best = null;
+  for (let i = 0; i + q.length <= lines.length; i++) {
+    let same = true;
+    for (let k = 0; k < q.length && same; k++) same = lines[i + k] === q[k];
+    if (same && (best === null || Math.abs(i + 1 - t.line_start) < Math.abs(best - t.line_start))) best = i + 1;
+  }
+  return best === null ? null : { start: best, end: best + q.length - 1 };
+}
+
+function afterThreads(row) {
+  let after = row;
+  while (after.nextElementSibling && after.nextElementSibling.classList.contains('dthr')) after = after.nextElementSibling;
+  return after;
+}
+
+function docDecorate(el, f, lines) {
+  const path = D.cur;
+  const data = C[path];
+  const threads = (data && data.threads) || [];
+  const row = (l) => el.querySelector(`.dl[data-line="${l}"]`);
+  const outdated = []; const resolved = [];
+  for (const t of threads) {
+    if (t.status === 'resolved') { resolved.push(t); continue; }
+    const a = docAnchor(t, lines);
+    if (!a) { outdated.push(t); continue; }
+    for (let l = a.start; l <= a.end; l++) { const r = row(l); if (r) r.classList.add('cm'); }
+    const r = row(a.end);
+    if (r) afterThreads(r).after(docThreadEl(t, f, a));
+  }
+  const sel = CD.sel && CD.sel.path === path ? CD.sel : null;
+  if (sel && sel.end <= lines.length) {
+    for (let l = sel.start; l <= sel.end; l++) { const r = row(l); if (r) r.classList.add('sel'); }
+    afterThreads(row(sel.end)).after(h(`<div class="dthr new"></div>`));
+    const box = el.querySelector('.dthr.new');
+    box.append(h(`<div class="dthead">${sel.start === sel.end ? `Regel ${sel.start}` : `Regels ${sel.start}–${sel.end}`}</div>`),
+      docComposer(f, { key: 'new', cancel: () => { CD.sel = null; docRerender(); },
+        send: (body, botId) => api(`/api/projects/${S.project.id}/doc-comments`, { method: 'POST', body: {
+          path, line_start: sel.start, line_end: sel.end, quote: lines.slice(sel.start - 1, sel.end).join('\n'), body, bot_id: botId } })
+          .then(() => { CD.sel = null; }) }));
+  }
+  const foot = h(`<div class="dcfoot"></div>`);
+  if (outdated.length) {
+    foot.append(h(`<div class="dthead">Verouderd: de tekst waar deze opmerkingen bij hoorden staat er niet meer</div>`));
+    for (const t of outdated) foot.append(docThreadEl(t, f, null));
+  }
+  if (resolved.length) {
+    const tog = h(`<button class="btn sm">${CD.showResolved ? 'Verberg' : 'Toon'} afgeronde opmerkingen (${resolved.length})</button>`);
+    tog.onclick = () => { CD.showResolved = !CD.showResolved; docRerender(); };
+    foot.append(tog);
+    if (CD.showResolved) for (const t of resolved) foot.append(docThreadEl(t, f, null));
+  }
+  if (foot.childElementCount) el.append(foot);
+  el.addEventListener('click', (ev) => {
+    const plus = ev.target.closest('.dplus');
+    if (!plus) return;
+    ev.stopPropagation();
+    const l = +plus.closest('.dl').dataset.line;
+    if (ev.shiftKey && CD.sel && CD.sel.path === path) CD.sel = { path, start: Math.min(CD.sel.start, l), end: Math.max(CD.sel.end, l) };
+    else CD.sel = { path, start: l, end: l };
+    docRerender();
+    const t = document.querySelector('textarea[data-cbox="new"]'); if (t) t.focus({ preventScroll: true });
+  });
+}
+
+function docComposer(f, { key, send, cancel = null, resolve = null }) {
+  const bots = (S.bots || []).filter((b) => !b.deleted_at);
+  let last = null; try { last = Number(localStorage.getItem(BOT_KEY)) || null; } catch (e) { /* private mode */ }
+  const canAsk = bots.length && !f.readonly;
+  const pick = bots.find((b) => b.id === last) || bots[0];
+  const el = h(`<div class="dcbox"><textarea data-cbox="${key}" rows="2" placeholder="${canAsk ? 'Opmerking… Ctrl+Enter vraagt het aan de bot' : 'Opmerking…'}"></textarea>
+    <div class="dcrow">${canAsk ? `<select class="dcbot" title="Welke bot">${bots.map((b) => `<option value="${b.id}" ${b === pick ? 'selected' : ''}>@${esc(b.handle)}</option>`).join('')}</select>
+      <button class="btn sm primary" data-ask>Vraag aan bot</button>` : ''}
+      <button class="btn sm" data-plain>${key === 'new' ? 'Opmerking' : 'Reageren'}</button>
+      <span class="grow"></span>${resolve ? '<button class="btn sm" data-resolve>Afronden</button>' : ''}${cancel ? '<button class="btn sm" data-cancel>Annuleren</button>' : ''}</div></div>`);
+  const ta = el.querySelector('textarea');
+  ta.value = CD.drafts[key] || '';
+  ta.oninput = () => { CD.drafts[key] = ta.value; };
+  const go = (ask) => guard(async () => {
+    const body = ta.value.trim();
+    if (!body) { ta.focus(); return; }
+    let botId = null;
+    if (ask) { botId = Number(el.querySelector('.dcbot').value); try { localStorage.setItem(BOT_KEY, botId); } catch (e) { /* private mode */ } }
+    el.querySelectorAll('button').forEach((b) => { b.disabled = true; });
+    try { await send(body, botId); } finally { el.querySelectorAll('button').forEach((b) => { b.disabled = false; }); }
+    delete CD.drafts[key]; ta.blur();
+    await docLoadComments(D.cur);
+  })();
+  const ask = el.querySelector('[data-ask]');
+  if (ask) ask.onclick = () => go(true);
+  el.querySelector('[data-plain]').onclick = () => go(false);
+  ta.onkeydown = (ev) => {
+    if (ev.key === 'Enter' && (ev.ctrlKey || ev.metaKey)) { ev.preventDefault(); go(!!canAsk); }
+    if (ev.key === 'Escape' && cancel) cancel();
+  };
+  if (cancel) el.querySelector('[data-cancel]').onclick = cancel;
+  if (resolve) el.querySelector('[data-resolve]').onclick = resolve;
+  return el;
+}
+
+function docAskEl(ask) {
+  const t = ask.turn;
+  const live = t && isLive(t);
+  const state = t ? TURN_STATE[t.status] || t.status : 'niet gestart';
+  const el = h(`<div class="dask ${live ? 'live' : ''}"><div class="dawho"><span class="av bot">${initials(ask.bot.name)}</span>
+    <b>@${esc(ask.bot.handle)}</b> <span class="muted">${live ? '<span class="busy"></span> ' : ''}${esc(state)}</span><span class="grow"></span></div></div>`);
+  const who = el.querySelector('.dawho');
+  if (t) {
+    const chat = h(`<button class="btn sm" title="Open de documentchat met alle stappen">Chat</button>`);
+    chat.onclick = guard(() => openChat(t.chat_id));
+    who.append(chat);
+  }
+  if (ask.snapshot_id && t && !live) {
+    const undo = h(`<button class="btn sm" title="Zet het bestand terug zoals het was vóór deze vraag">Ongedaan maken</button>`);
+    undo.onclick = guard(async () => {
+      if (!confirm('Het bestand terugzetten zoals het was vóór deze vraag aan de bot? Latere wijzigingen gaan dan ook weg.')) return;
+      await api(`/api/doc-snapshots/${ask.snapshot_id}/restore`, { method: 'POST' });
+      toast('Teruggezet'); await docRefresh(D.cur);
+    });
+    who.append(undo);
+  }
+  for (const a of ask.approvals || []) {
+    const what = a.args.path || a.args.command || a.args.file_path || '';
+    const mine = t && S.me && t.requested_by === S.me.id;
+    const card = h(`<div class="dappr"><span>Wil <b>${esc(a.tool)}</b>${what ? ` <code>${esc(String(what).slice(0, 160))}</code>` : ''}</span>
+      ${mine ? '<button class="btn sm primary" data-d="allow_once">Toestaan</button><button class="btn sm" data-d="allow_always" title="Voor deze bot in deze documentchat">Altijd</button><button class="btn sm danger" data-d="deny">Weigeren</button>'
+    : '<span class="muted">wacht op goedkeuring van wie het vroeg</span>'}</div>`);
+    card.querySelectorAll('[data-d]').forEach((b) => {
+      b.onclick = guard(async () => { await api(`/api/approvals/${a.id}`, { method: 'POST', body: { decision: b.dataset.d } }); await docLoadComments(D.cur); });
+    });
+    el.append(card);
+  }
+  if (ask.answer) el.append(h(`<div class="body dans ${ask.answer.kind === 'error' ? 'err' : ''}">${md(ask.answer.content)}</div>`));
+  return el;
+}
+
+function docThreadEl(t, f, anchor) {
+  const where = anchor ? (anchor.start === anchor.end ? `Regel ${anchor.start}` : `Regels ${anchor.start}–${anchor.end}`)
+    : `Was regel ${t.line_start}${t.line_end !== t.line_start ? `–${t.line_end}` : ''}`;
+  const el = h(`<div class="dthr ${t.status}" data-thread="${t.id}"><div class="dthead">${where}${t.status === 'resolved' ? ' · afgerond' : ''}</div></div>`);
+  if (!anchor && t.quote) el.append(h(`<blockquote class="dquote">${esc(t.quote)}</blockquote>`));
+  for (const i of t.items) {
+    const it = h(`<div class="dci"><div class="dcwho"><span class="av">${initials(i.author.name)}</span><b>${esc(i.author.name)}</b>
+      <time class="muted">${timeOf(i.created_at)}</time></div><div class="body">${md(i.body)}</div></div>`);
+    if (i.ask) it.append(docAskEl(i.ask));
+    el.append(it);
+  }
+  const setStatus = (status) => guard(async () => {
+    await api(`/api/doc-comments/${t.id}`, { method: 'PATCH', body: { status } }); await docLoadComments(D.cur);
+  });
+  if (t.status === 'resolved') {
+    const re = h(`<div class="dcrow"><button class="btn sm">Heropenen</button></div>`);
+    re.querySelector('button').onclick = setStatus('open');
+    el.append(re);
+  } else {
+    el.append(docComposer(f, { key: `t${t.id}`, resolve: setStatus('resolved'),
+      send: (body, botId) => api(`/api/doc-comments/${t.id}/replies`, { method: 'POST', body: { body, bot_id: botId } }) }));
+  }
+  return el;
+}
+
+// Live: remarks change, or the bot in a document's chat moves on (approvals, answer, done: reload the file).
+function docOnEvent(e) {
+  if (!S.project || D.pid !== S.project.id) return;
+  if (e.type === 'doc_comments') { if (C[e.path]) docCommentsSoon(e.path); return; }
+  if (!['turn', 'message', 'message_update'].includes(e.type)) return;
+  for (const [path, data] of Object.entries(C)) {
+    if (!data) continue;
+    const mine = data.chat_id === e.chat_id
+      || data.threads.some((t) => t.items.some((i) => i.ask && i.ask.turn && i.ask.turn.chat_id === e.chat_id));
+    if (!mine) continue;
+    docCommentsSoon(path);
+    if (e.type === 'turn' && !isLive(e.turn)) guard(docRefresh)(path);
+  }
+}

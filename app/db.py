@@ -195,6 +195,45 @@ class PushAllow(SQLModel, table=True):
     created_at: datetime = Field(default_factory=now)
 
 
+
+class DocComment(SQLModel, table=True):
+    """A remark on lines of a .md file in the editor. The first row of a thread has thread_id None and holds the
+    anchor (lines and the quoted text, so it can follow the text when the file changes) and the status; replies
+    point to it. A row that asked a bot carries the bot, its turn and the snapshot taken just before."""
+    id: Optional[int] = Field(default=None, primary_key=True)
+    project_id: int = Field(foreign_key="project.id", index=True)
+    path: str = Field(index=True)
+    thread_id: Optional[int] = Field(default=None, index=True)
+    line_start: int = 0
+    line_end: int = 0
+    quote: str = ""
+    body: str = ""
+    author_user_id: int = Field(foreign_key="user.id")
+    bot_id: Optional[int] = Field(default=None, foreign_key="bot.id")
+    turn_id: Optional[int] = Field(default=None, foreign_key="turn.id")
+    snapshot_id: Optional[int] = None
+    status: str = "open"  # open | resolved (first row of a thread only)
+    created_at: datetime = Field(default_factory=now)
+
+
+class DocSnapshot(SQLModel, table=True):
+    """A .md file as it was just before a bot worked on a remark, for "Ongedaan maken"."""
+    id: Optional[int] = Field(default=None, primary_key=True)
+    project_id: int = Field(foreign_key="project.id", index=True)
+    path: str
+    text: str
+    version: str
+    created_at: datetime = Field(default_factory=now)
+
+
+class DocChat(SQLModel, table=True):
+    """The chat where bots work on the remarks of one document (created on the first question to a bot)."""
+    id: Optional[int] = Field(default=None, primary_key=True)
+    project_id: int = Field(foreign_key="project.id", index=True)
+    path: str
+    chat_id: int = Field(foreign_key="chat.id")
+
+
 _engine = None
 
 
