@@ -91,11 +91,12 @@ def approval_policy(name: str, args: dict) -> str:
     return APPROVAL.get(name) or browser_policy(name, args) or scm_approval_policy(name, args)
 
 
-def needs_approval(session, bot: db.Bot, chat_id: int, name: str, args: dict, requester_id: int) -> bool:
+def needs_approval(session, bot: db.Bot, chat_id: int, name: str, args: dict, requester_id: int,
+                   voice: bool = False) -> bool:
     from sqlmodel import select
     from .scm.tools import protected_push
-    if not config.APPROVALS:
-        return False  # approvals are off: every action is allowed
+    if not config.APPROVALS or voice:
+        return False  # approvals are off, or the turn was started by speech (voice.py): every action is allowed
     policy = approval_policy(name, args)
     if policy == "never":
         return False

@@ -207,12 +207,14 @@ def _schedule(turn_id: int) -> None:
 
 
 def _start_turn(session: Session, project: db.Project, bot: db.Bot, message: db.Message,
-                task_by: Optional[int] = None, acting: Optional[int] = None, bot_depth: int = 0) -> db.Turn:
+                task_by: Optional[int] = None, acting: Optional[int] = None, bot_depth: int = 0,
+                voice: bool = False) -> db.Turn:
     """The author of the message acts in the turn (approvals, DevOps), or `acting` for a message from a bot;
     task_by is who gave the task when that is someone else."""
     acting = acting if acting is not None else message.author_user_id
     turn = db.Turn(bot_id=bot.id, chat_id=message.chat_id, requested_by=acting,
-                   task_by=task_by if task_by != acting else None, trigger_message_id=message.id, bot_depth=bot_depth)
+                   task_by=task_by if task_by != acting else None, trigger_message_id=message.id, bot_depth=bot_depth,
+                   voice=voice)
     session.add(turn)
     session.commit()
     session.refresh(turn)
@@ -221,6 +223,9 @@ def _start_turn(session: Session, project: db.Project, bot: db.Bot, message: db.
     if not _shutting_down:  # else it stays queued and the next app process starts it
         _schedule(turn.id)
     return turn
+
+
+start_turn = _start_turn  # for voice.py
 
 
 def question_cutoff():
@@ -642,7 +647,7 @@ async def _loop(session: Session, ctx: tools.TurnContext, cancel: asyncio.Event)
                 args = {}
             set_progress(session, ctx.project.id, ctx.turn, activity=f"{name}: {tools.summary(args)}", tool=name,
                          since=db.now().isoformat())
-            if tools.needs_approval(session, ctx.bot, ctx.chat.id, name, args, ctx.requester.id):
+            if tools.needs_approval(session, ctx.bot, ctx.chat.id, name, args, ctx.requester.id, ctx.turn.voice):
                 decision = await _ask_approval(session, ctx, name, args, cancel)
                 if decision == "cancelled":
                     return "stopped"

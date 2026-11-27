@@ -18,7 +18,7 @@ Ontwerpen uit de chats die nog niet op `main` staan. Wordt er een gebouwd, dan v
 | Scherm voor bots: headless browser + screenshot, `drawio_render`, later computer use en noVNC op aanvraag; internet mag, met banner | in de maak | #44 computer display | — |
 | Kennisbank: `/workspace/knowledge` als git-repo zonder remote; Claude Code memory en skills via symlinks; review-hooks om te leren van gesprekken | ontwerp | #46 Skills | — |
 | Documenten-pagina, vervolg na fase 1 (fase 1 en opmerkingen per regel staan sinds 27-11 op `main`, PR 97747; zie [bestanden-en-diagrammen.md](bestanden-en-diagrammen.md)); "deliverables" geschrapt door Koen | vervolgfasen | #38 md review tool | `docs/superpowers/specs/2026-11-26-md-editor-design.md` |
-| Spraak: test van Grok Voice 3.0 en gpt-realtime-2.1 (Azure Voice Live) op latency, prijs en Nederlands; wacht op keys (`XAI_API_KEY`, Azure OpenAI) | onderzoek | #35 voice 2 voice | roadmap 333075 |
+| Spraak: GPT-Live voor de bots, beta per project door admin (zie [spraak.md](spraak.md)); getest: gpt-realtime-2.1(-mini) en gpt-live-1 (`/workspace/voice-test`), Grok wacht op `XAI_API_KEY` | beta | #35 voice 2 voice | roadmap 333075 |
 | Coding-opdracht hervatten na goedkeuring (`claude --resume`) | idee | #37 | [besluit 019](../decisions/019-compute-loskoppelen.md) |
 
 Niet over TeamBots: chat #20 *agency* gaat over de uitrol van DigitalNXT Agency (on-prem alternatieven, `BlobStore` met obstore). Dat hoort in de documentatie van die repo.

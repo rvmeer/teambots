@@ -364,3 +364,9 @@ dialog.dlg.screen .screenview { flex:1; min-height:0; position:relative; backgro
 dialog.dlg.screen .screenview > div:not(.screenmsg) { flex:1; }
 dialog.dlg.screen .screenmsg { margin:auto; max-width:460px; padding:24px; text-align:center; line-height:1.5; }
 .screendot { width:8px; height:8px; border-radius:50%; background:#22c55e; flex:none; }
+/* Voice (beta): the bar above the composer while talking to a bot */
+#voicebar { display:flex; align-items:center; gap:8px; padding:8px 12px; margin-bottom:8px; border:1px solid var(--line); border-radius:12px; background:var(--s2); font-size:13px; }
+#voicebar .dot { width:8px; height:8px; border-radius:99px; background:var(--bad); animation:vpulse 1.2s ease-in-out infinite; }
+#voicebar .cap { overflow:hidden; white-space:nowrap; text-overflow:ellipsis; min-width:0; }
+.cbtn.mic.on { color:var(--bad); border-color:var(--bad); }
+@keyframes vpulse { 50% { opacity:.3; } }

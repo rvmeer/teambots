@@ -7,6 +7,7 @@
 | `TB_TENANT_ID`, `TB_CLIENT_ID` | Entra app registration |
 | `TB_KEYVAULT_URL` | Key Vault holding `teambots-admins`, `teambots-secret-key`, `teambots-entra-client-secret`, `teambots-mcp-key-pepper` |
 | `TB_FOUNDRY_ENDPOINT`, `TB_FOUNDRY_RESOURCE_ID` | AI Foundry for chat and for the list of deployments |
+| `TB_VOICE_ENDPOINT`, `TB_VOICE_MODEL` | Spraak (beta, [spraak.md](../specs/spraak.md)): Azure OpenAI-endpoint met een GPT-Live-deployment (standaard de Foundry-resource en `gpt-live-1`). Key in Key Vault-secret `teambots-voice-key`, anders managed identity. Een admin zet het per project aan |
 | `TB_ROUTER_MODEL` | Microsoft-Decision deployment in the same Foundry resource for the automatic @mention (deploy default `router-decision`; empty: off). Per project an owner switches it on |
 | `TB_ROUTER_THRESHOLD_HUMAN`, `TB_ROUTER_THRESHOLD_BOT`, `TB_ROUTER_MARGIN`, `TB_ROUTER_TIMEOUT` | When a guess becomes a mention: 0.75 for a person, 0.85 for a bot, at least 0.2 ahead of number two, within 3 s. Calibrate with `python -m app.eval_router` |
 | `TB_SANDBOX` | `docker` (production, via sandboxd) or `local` (development) |

@@ -44,7 +44,8 @@ def _scm(p: db.Project) -> dict | None:
 def project_out(session: Session, p: db.Project, user: db.User) -> dict:
     return {"id": p.id, "name": p.name, "description": p.description, "agents_md": p.agents_md,
             "role": "owner" if access.is_owner(session, user, p.id) else "member", "scm": _scm(p),
-            "coding": coding.coding_out(p), "auto_mention": _auto_mention(p), "chats": chats_out(session, p, user)}
+            "coding": coding.coding_out(p), "auto_mention": _auto_mention(p),
+            "voice": {"enabled": p.voice_beta}, "chats": chats_out(session, p, user)}
 
 
 def _auto_mention(p: db.Project) -> dict:
