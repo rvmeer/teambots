@@ -1806,32 +1806,28 @@ async function renderComputer() {
 }
 
 // Secrets for the bots (app/api/project_secrets.py), written to /workspace/.secrets/<name>.env on the project computer.
-// Members see names and keys; owners add, change and delete them inline. A value never comes back from the server:
+// Every member sees names and keys and adds, changes and deletes them inline. A value never comes back from the server:
 // an empty value field keeps the value a key has now.
 async function renderSecrets() {
-  const p = S.project; const owner = p.role === 'owner';
+  const p = S.project;
   const list = await api(`/api/projects/${p.id}/secrets`);
   const box = $('#secrets'); if (!box || S.project !== p) return;
-  box.replaceChildren(h(`<small class="muted secnote">Voor API-sleutels en wachtwoorden die bots nodig hebben, zonder ze in de chat te zetten. Bots lezen ze uit het bestand; een waarde die in hun uitvoer opduikt wordt gemaskeerd. Waarden zijn na opslaan niet meer te zien.${owner ? '' : ' Alleen een eigenaar kan geheimen toevoegen of wijzigen.'}</small>`));
+  box.replaceChildren(h(`<small class="muted secnote">Voor API-sleutels en wachtwoorden die bots nodig hebben, zonder ze in de chat te zetten. Bots lezen ze uit het bestand; een waarde die in hun uitvoer opduikt wordt gemaskeerd. Waarden zijn na opslaan niet meer te zien.</small>`));
   if (!list.length) box.append(h('<div class="none">Nog geen geheimen.</div>'));
   for (const sec of list) {
     const row = h(`<div class="li"><div class="tx"><code>${esc(sec.name)}</code> <small>${sec.keys.map(esc).join(', ')} · ${esc(sec.path)}<br>gezet door ${esc(sec.updated_by || '?')}, ${esc(new Date(sec.updated_at).toLocaleString('nl-NL'))}</small></div>
-      ${owner ? '<div class="li-act"><button class="btn sm" data-e>Wijzigen</button><button class="btn sm danger" data-d>Verwijderen</button></div>' : ''}</div>`);
-    if (owner) {
-      row.querySelector('[data-e]').onclick = () => secretEditor(row, sec);
-      row.querySelector('[data-d]').onclick = guard(async () => {
-        if (!confirm(`Geheim ${sec.name} verwijderen? Bots die het gebruiken werken dan niet meer.`)) return;
-        await api(`/api/projects/${p.id}/secrets/${encodeURIComponent(sec.name)}`, { method: 'DELETE' });
-        toast('Verwijderd'); await renderSecrets();
-      });
-    }
+      <div class="li-act"><button class="btn sm" data-e>Wijzigen</button><button class="btn sm danger" data-d>Verwijderen</button></div></div>`);
+    row.querySelector('[data-e]').onclick = () => secretEditor(row, sec);
+    row.querySelector('[data-d]').onclick = guard(async () => {
+      if (!confirm(`Geheim ${sec.name} verwijderen? Bots die het gebruiken werken dan niet meer.`)) return;
+      await api(`/api/projects/${p.id}/secrets/${encodeURIComponent(sec.name)}`, { method: 'DELETE' });
+      toast('Verwijderd'); await renderSecrets();
+    });
     box.append(row);
   }
-  if (owner) {
-    const add = h('<div class="rowbtns"><button class="btn" type="button">Nieuw geheim</button></div>');
-    add.firstElementChild.onclick = () => secretEditor(add, null);
-    box.append(add);
-  }
+  const add = h('<div class="rowbtns"><button class="btn" type="button">Nieuw geheim</button></div>');
+  add.firstElementChild.onclick = () => secretEditor(add, null);
+  box.append(add);
 }
 
 // The inline editor replaces the row (or the "Nieuw geheim" button) it was opened from; Annuleren puts it back.

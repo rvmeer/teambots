@@ -1,4 +1,4 @@
-"""Project secrets (app/project_secrets.py): members see names and keys, owners set and delete. Values never go back."""
+"""Project secrets (app/project_secrets.py): every member sees names and keys and sets or deletes them. Values never go back."""
 import logging
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -45,7 +45,7 @@ def list_secrets(project_id: int, user: db.User = Depends(current_user), session
 @router.put("/projects/{project_id}/secrets/{name}")
 async def put_secret(project_id: int, name: str, body: SecretIn, user: db.User = Depends(current_user),
                      session: Session = Depends(db.get_session)):
-    p = access.owner_project(session, user, project_id)
+    p = access.member_project(session, user, project_id)
     if not ps.NAME.match(name):
         raise HTTPException(400, "Naam: kleine letters, cijfers, - en _ (max 40)")
     s = _find(session, p.id, name)
@@ -89,7 +89,7 @@ async def put_secret(project_id: int, name: str, body: SecretIn, user: db.User =
 @router.delete("/projects/{project_id}/secrets/{name}")
 async def delete_secret(project_id: int, name: str, user: db.User = Depends(current_user),
                         session: Session = Depends(db.get_session)):
-    p = access.owner_project(session, user, project_id)
+    p = access.member_project(session, user, project_id)
     s = _find(session, p.id, name)
     if s is None:
         raise HTTPException(404, "Geheim niet gevonden")

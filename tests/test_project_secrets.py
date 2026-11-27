@@ -32,11 +32,13 @@ def test_owner_sets_secret_file_is_private_and_list_has_no_values(login):
         assert "abcd" not in str(rows)
 
 
-def test_member_can_not_set_or_delete(login):
+def test_every_member_sets_and_deletes_outsider_can_not(login):
     (a, b), pid, _ = setup_project(login, "a@ict.nl", "b@ict.nl")
-    assert _put(b, pid, "x", ("K", "v")).status_code == 403
-    _put(a, pid, "x", ("K", "v"))
-    assert b.delete(f"/api/projects/{pid}/secrets/x").status_code == 403
+    outsider = login("c@ict.nl")
+    assert _put(b, pid, "x", ("K", "value-1")).status_code == 200
+    assert _put(outsider, pid, "x", ("K", "value-2")).status_code == 404
+    assert outsider.get(f"/api/projects/{pid}/secrets").status_code == 404
+    assert b.delete(f"/api/projects/{pid}/secrets/x").status_code == 200
 
 
 def test_empty_value_keeps_old_one_and_dropped_key_goes(login):

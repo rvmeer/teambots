@@ -7,7 +7,7 @@
 Bots hebben soms een API-sleutel of wachtwoord nodig (Gmail, een voice-API). Er was geen veilige plek om die te geven: alles in de chat, `/workspace/uploads` en de kennisbank kan het hele project lezen, en alleen iemand met shell-toegang tot de machine kon een bestand neerzetten.
 
 ## Besluit
-- Onder **Instellingen > Geheimen** zet een eigenaar een geheim: een naam en `KEY=value`-regels, inline bewerkt in de lijst (geen dialoog).
+- Onder **Instellingen > Geheimen** zet elk lid een geheim: een naam en `KEY=value`-regels, inline bewerkt in de lijst (geen dialoog).
 - De app schrijft `/workspace/.secrets/<naam>.env` op de projectcomputer (map 700, bestand 600, atomisch, geen symlinks gevolgd) en bewaart de waarden versleuteld (Fernet, `teambots-secret-key`) in de database.
 - Een waarde komt nooit meer terug uit de app: leden zien naam, sleutels, pad, wie en wanneer. Een leeg waardeveld bij wijzigen houdt de huidige waarde.
 - Elke bekende waarde (vanaf 6 tekens) wordt gemaskeerd als `[geheim]` in berichten, stappen en voortgang van bots, en in tool-uitvoer voordat het model van een chatbot die ziet.
@@ -16,5 +16,5 @@ Bots hebben soms een API-sleutel of wachtwoord nodig (Gmail, een voice-API). Er 
 ## Gevolgen
 - Elke bot in het project kan het bestand lezen; dat is de bedoeling. Het geheim is afgeschermd van de chat en git, niet van de bots van het project.
 - Een coding-bot (Claude Code) ziet tool-uitvoer wel ongemaskeerd in zijn eigen sessie; alleen wat in de chat komt is gemaskeerd.
-- Alleen eigenaren zetten en verwijderen geheimen; ruimer maken kan later.
+- Elk lid zet, wijzigt en verwijdert geheimen (Koen); wie wat wanneer zette staat in de lijst.
 - Later mogelijk: een bot vraagt zelf om een geheim met een invoerkaart in de chat (`request_secret`).
