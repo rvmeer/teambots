@@ -51,7 +51,7 @@ def _wake(event: asyncio.Event) -> None:
         same_loop = False
     if same_loop:
         event.set()
-    else:
+    elif not event.tb_loop.is_closed():  # a loop that is gone has nobody left to wake
         event.tb_loop.call_soon_threadsafe(event.set)
 
 WORKING_RULES = """You are {name}, an AI teammate in the project "{project}" of TeamBots. People and bots talk in \
@@ -62,7 +62,8 @@ How you work:
 - Reply in the language of the person who addressed you. Keep replies short and concrete.
 - Prefer acting over asking: use your tools to look things up and do the work, then report what you did.
 - Naming another bot with @handle (in your reply or with post_chat) starts that bot; it works for the same person. \
-Only write @bot when you want that bot to act. With post_chat you can place a message in another chat of this \
+Only write @bot when you want that bot to act; when you only write about a bot (who made something, what it said), \
+use its name without @. With post_chat you can place a message in another chat of this \
 project, for example a summary.
 - Your terminal and files are on the project's shared computer (folder /workspace); other bots of this project use \
 the same computer. Uploaded files are in /workspace/uploads.
@@ -173,6 +174,38 @@ def _notify(session: Session, project_id: int, message: db.Message, user_ids: li
         events.publish(project_id, {"type": "mention", "chat_id": message.chat_id, "user_id": user_id})
 
 
+# Set when the app shuts down (a deploy): running turns then stay "running" and coding runs keep their claude, so
+# the next app process resumes them (resume_unfinished_turns) instead of dropping them.
+_shutting_down = False
+# A turn interrupted by this many restarts is given up, with a message in the chat.
+MAX_RESUMES = 3
+
+
+def begin_shutdown() -> None:
+    global _shutting_down
+    _shutting_down = True
+
+
+def accept_turns() -> None:
+    global _shutting_down
+    _shutting_down = False
+
+
+def shutting_down() -> bool:
+    return _shutting_down
+
+
+_scheduled: set[int] = set()  # turns this process has started a task for
+
+
+def _schedule(turn_id: int) -> None:
+    _scheduled.add(turn_id)
+    task = asyncio.get_running_loop().create_task(_run_turn(turn_id))
+    _tasks.add(task)
+    task.add_done_callback(_tasks.discard)
+    task.add_done_callback(lambda _: _scheduled.discard(turn_id))
+
+
 def _start_turn(session: Session, project: db.Project, bot: db.Bot, message: db.Message,
                 task_by: Optional[int] = None, acting: Optional[int] = None, bot_depth: int = 0) -> db.Turn:
     """The author of the message acts in the turn (approvals, DevOps), or `acting` for a message from a bot;
@@ -185,10 +218,24 @@ def _start_turn(session: Session, project: db.Project, bot: db.Bot, message: db.
     session.refresh(turn)
     _cancelled[turn.id] = _event()
     _publish_turn(project.id, turn)
-    task = asyncio.get_running_loop().create_task(_run_turn(turn.id))
-    _tasks.add(task)
-    task.add_done_callback(_tasks.discard)
+    if not _shutting_down:  # else it stays queued and the next app process starts it
+        _schedule(turn.id)
     return turn
+
+
+def question_cutoff():
+    """A bot's question asked before this moment is no longer open (QUESTION_HOURS)."""
+    return db.now() - timedelta(hours=QUESTION_HOURS)
+
+
+def question_is_open(q: db.Question) -> bool:
+    return q.answered_at is None and db.naive_utc(q.created_at) >= db.naive_utc(question_cutoff())
+
+
+def open_questions(chat_ids: list[int]):
+    """Query for the questions in these chats that still wait for an answer, oldest first."""
+    return select(db.Question).where(db.Question.chat_id.in_(chat_ids), db.Question.answered_at == None,  # noqa: E711
+                                     db.Question.created_at >= question_cutoff()).order_by(db.Question.id)
 
 
 # A bot that names another bot starts it; a chain of bots starting each other stops after this many steps, so two
@@ -211,10 +258,7 @@ def on_bot_message(session: Session, ctx: "tools.TurnContext", message: db.Messa
 
 def has_open_question(session: Session, chat_id: int, user_id: int) -> bool:
     """A bot asked this person something here that is still open: their next message goes back to that bot."""
-    since = db.now() - timedelta(hours=QUESTION_HOURS)
-    return session.exec(select(db.Question.id).where(
-        db.Question.chat_id == chat_id, db.Question.user_id == user_id, db.Question.answered_at == None,  # noqa: E711
-        db.Question.created_at >= since).limit(1)).first() is not None
+    return session.exec(open_questions([chat_id]).where(db.Question.user_id == user_id).limit(1)).first() is not None
 
 
 def names_anyone(text: str) -> bool:
@@ -242,8 +286,7 @@ def on_human_message(session: Session, project: db.Project, message: db.Message)
     handles = {h.lower() for h in _MENTION.findall(message.content or "")}
     if any(m.handle in handles for _, m in people.team(session, project.id)):
         return []  # addressed to a person, so not an answer; the bot's question stays open
-    since = db.now() - timedelta(hours=QUESTION_HOURS)
-    open_qs = [q for q in open_qs if q.created_at >= since]
+    open_qs = [q for q in open_qs if question_is_open(q)]
     turns = []
     for q in open_qs:
         q.answered_at = db.now()  # one answer closes every open question here
@@ -300,6 +343,12 @@ def _system_prompt(session: Session, bot: db.Bot, project: db.Project, requester
     return "\n\n".join(parts)
 
 
+def via_label(m: db.Message) -> str:
+    """" (via Grok)" for a message posted through the MCP server (meta.via, set by the server, never by the client)."""
+    via = (m.meta or {}).get("via") or {}
+    return f" (via {via.get('client') or 'MCP'})" if via else ""
+
+
 def _history(session: Session, bot: db.Bot, chat_id: int, upto_id: int, budget_tokens: int) -> list[dict]:
     """Recent text messages of the chat up to the trigger, newest kept first when the budget runs out."""
     rows = session.exec(select(db.Message).where(db.Message.chat_id == chat_id, db.Message.kind == "text",
@@ -314,7 +363,7 @@ def _history(session: Session, bot: db.Bot, chat_id: int, upto_id: int, budget_t
             entry = {"role": "user", "content": f"{other.name if other else 'bot'} (bot): {m.content}"}
         else:
             user = session.get(db.User, m.author_user_id)
-            entry = {"role": "user", "content": f"{user.name if user else '?'}: {m.content}"}
+            entry = {"role": "user", "content": f"{user.name if user else '?'}{via_label(m)}: {m.content}"}
         cost = len(entry["content"]) // 4 + 4
         if out and used + cost > budget_tokens:
             break
@@ -382,7 +431,7 @@ def decide(session: Session, approval: db.Approval, decision: str, user: db.User
 
 
 async def stop(session: Session, turn: db.Turn) -> None:
-    if turn.status not in ("queued", "running"):
+    if turn.status not in db.LIVE_TURN:
         return
     cancel = _cancelled.get(turn.id)
     if cancel:
@@ -401,7 +450,7 @@ async def stop_project_turns(project_id: int) -> None:
     """Archiving a project ends its queued and running turns."""
     with Session(db.get_engine()) as session:
         turns = session.exec(select(db.Turn).join(db.Chat, db.Chat.id == db.Turn.chat_id).where(
-            db.Chat.project_id == project_id, db.Turn.status.in_(["queued", "running"]))).all()
+            db.Chat.project_id == project_id, db.Turn.status.in_(db.LIVE_TURN))).all()
         for turn in turns:
             await stop(session, turn)
 
@@ -410,7 +459,7 @@ async def stop_chat_turns(chat_id: int) -> None:
     """Deleting or archiving a chat ends its queued and running turns."""
     with Session(db.get_engine()) as session:
         turns = session.exec(select(db.Turn).where(
-            db.Turn.chat_id == chat_id, db.Turn.status.in_(["queued", "running"]))).all()
+            db.Turn.chat_id == chat_id, db.Turn.status.in_(db.LIVE_TURN))).all()
         for turn in turns:
             await stop(session, turn)
 
@@ -527,7 +576,10 @@ async def _run_started(session: Session, turn: db.Turn, bot: db.Bot, chat: db.Ch
                        requester: db.User, cancel: asyncio.Event) -> None:
     turn_id = turn.id
     turn.status, turn.waiting_for = "running", ""
-    turn.progress = {"started": db.now().isoformat(), "steps": 0}  # after a wait for a slot, not before
+    if turn.resumes and (turn.progress or {}).get("started"):  # resumed after a restart: same clock and steps
+        turn.progress = {**turn.progress, "note": "⟳ TeamBots is herstart; gaat verder"}
+    else:
+        turn.progress = {"started": db.now().isoformat(), "steps": 0}  # after a wait for a slot, not before
     session.add(turn)
     session.commit()
     project.last_used_at = db.now()
@@ -552,6 +604,8 @@ async def _run_started(session: Session, turn: db.Turn, bot: db.Bot, chat: db.Ch
 async def _loop(session: Session, ctx: tools.TurnContext, cancel: asyncio.Event) -> str:
     params = llm.model_params(ctx.bot.model)
     system = _system_prompt(session, ctx.bot, ctx.project, ctx.requester, ctx.task_owner)
+    if ctx.turn.resumes:
+        system += "\n\n" + resume_note(session, ctx.turn)
     budget = params.context_tokens - REPLY_RESERVE_TOKENS - len(system) // 4
     messages = [{"role": "system", "content": system}] + _history(
         session, ctx.bot, ctx.chat.id, ctx.turn.trigger_message_id, budget)
@@ -586,7 +640,7 @@ async def _loop(session: Session, ctx: tools.TurnContext, cancel: asyncio.Event)
                 args = json.loads(call["function"].get("arguments") or "{}")
             except json.JSONDecodeError:
                 args = {}
-            set_progress(session, ctx.project.id, ctx.turn, activity=f"{name}: {_summary(args)}", tool=name,
+            set_progress(session, ctx.project.id, ctx.turn, activity=f"{name}: {tools.summary(args)}", tool=name,
                          since=db.now().isoformat())
             if tools.needs_approval(session, ctx.bot, ctx.chat.id, name, args, ctx.requester.id):
                 decision = await _ask_approval(session, ctx, name, args, cancel)
@@ -601,7 +655,7 @@ async def _loop(session: Session, ctx: tools.TurnContext, cancel: asyncio.Event)
             if cancel.is_set():
                 return "stopped"
             add_message(session, ctx.project.id, chat_id=ctx.chat.id, author_bot_id=ctx.bot.id, turn_id=ctx.turn.id,
-                        kind="step", content=f"{name}: {_summary(args)}",
+                        kind="step", content=f"{name}: {tools.summary(args)}",
                         meta={"tool": name, "args": args, "output": str(result)})
             set_progress(session, ctx.project.id, ctx.turn, steps=(ctx.turn.progress or {}).get("steps", 0) + 1)
             messages.append({"role": "tool", "tool_call_id": call["id"], "content": str(result)})
@@ -617,17 +671,48 @@ async def _loop(session: Session, ctx: tools.TurnContext, cancel: asyncio.Event)
     return "done"
 
 
-def _summary(args: dict) -> str:
-    first = next(iter(args.values()), "") if args else ""
-    text = first if isinstance(first, str) else json.dumps(first)
-    return text if len(text) <= 120 else text[:117] + "..."
+def resume_note(session: Session, turn: db.Turn) -> str:
+    """For a turn that runs again after a restart: what it already did, so it checks instead of doing it twice."""
+    steps = session.exec(select(db.Message).where(db.Message.turn_id == turn.id, db.Message.kind == "step")
+                         .order_by(db.Message.id)).all()
+    lines = [f"- {m.content[:200]}" + (f" → {str((m.meta or {}).get('output', ''))[:200]}"
+                                        if (m.meta or {}).get("output") else "") for m in steps[-30:]]
+    return ("Your work on this task was interrupted by a restart of TeamBots and now continues. "
+            + ("Steps you already took (in this order):\n" + "\n".join(lines) + "\n" if lines else
+               "You had not taken any steps yet. ")
+            + "Check what is already done before you act, do not do things twice, and then finish the task.")
 
 
 def abandon_unfinished_turns() -> None:
-    """At startup: turns that were queued or running when the app stopped can never finish."""
+    """At startup, before anything runs: approval cards still open can never be answered (the call that waited
+    for them is gone). Turns themselves are resumed by resume_unfinished_turns."""
     with Session(db.get_engine()) as session:
-        for t in session.exec(select(db.Turn).where(db.Turn.status.in_(["queued", "running"]))).all():
-            t.status, t.finished_at = "error", db.now()
-            session.add(t)
-        session.commit()
         _expire_approvals(session)
+
+
+def resume_unfinished_turns() -> int:
+    """At startup, on the event loop: start again the turns that were queued or running when the previous app
+    process stopped. A running turn continues (a chat bot from the chat and the steps it took, a coding bot by
+    taking over its claude when that still runs). After MAX_RESUMES restarts a turn is given up, with a message.
+    Returns how many turns were resumed."""
+    n = 0
+    with Session(db.get_engine()) as session:
+        for t in session.exec(select(db.Turn).where(db.Turn.status.in_(db.LIVE_TURN))
+                              .order_by(db.Turn.id)).all():
+            if t.id in _scheduled:  # started by this process (tests open the app more than once)
+                continue
+            chat = session.get(db.Chat, t.chat_id)
+            if t.status == "running":
+                if t.resumes >= MAX_RESUMES:
+                    _finish(session, t, "error")
+                    add_message(session, chat.project_id, chat_id=t.chat_id, author_bot_id=t.bot_id, turn_id=t.id,
+                                kind="error", content="Onderbroken door herstarts van TeamBots; vraag het opnieuw.")
+                    continue
+                t.resumes, t.status = t.resumes + 1, "queued"
+                session.add(t)
+                session.commit()
+            _cancelled.setdefault(t.id, _event())
+            _publish_turn(chat.project_id, t)
+            _schedule(t.id)
+            n += 1
+    return n

@@ -36,24 +36,34 @@ def can_delete(session: Session, c: db.Chat, user: db.User) -> bool:
     return c.created_by == user.id or access.is_owner(session, user, c.project_id)
 
 
+def mention_filter(user: db.User, chat_ids: list[int], unread_only: bool = True) -> list:
+    """The conditions for this person's mentions in these chats (unread only, unless asked)."""
+    conds = [db.Mention.user_id == user.id, db.Mention.chat_id.in_(chat_ids)]
+    return conds + [db.Mention.read_at == None] if unread_only else conds  # noqa: E711
+
+
 def unread_mentions(session: Session, user: db.User, chat_ids: list[int]) -> dict[int, int]:
     """Per chat: how many messages naming this person they have not seen yet."""
     if not chat_ids:
         return {}
-    rows = session.exec(select(db.Mention.chat_id, func.count()).where(
-        db.Mention.user_id == user.id, db.Mention.read_at == None,  # noqa: E711
-        db.Mention.chat_id.in_(chat_ids)).group_by(db.Mention.chat_id)).all()
+    rows = session.exec(select(db.Mention.chat_id, func.count()).where(*mention_filter(user, chat_ids))
+                        .group_by(db.Mention.chat_id)).all()
     return dict(rows)
+
+
+def live_turn_rows(session: Session, chat_ids: list[int]) -> list[db.Turn]:
+    """The bot turns in these chats that are queued or running, oldest first."""
+    if not chat_ids:
+        return []
+    return session.exec(select(db.Turn).where(db.Turn.chat_id.in_(chat_ids), db.Turn.status.in_(db.LIVE_TURN))
+                        .order_by(db.Turn.id)).all()
 
 
 def live_turns(session: Session, chat_ids: list[int]) -> dict[int, list[int]]:
     """Per chat: the bot turns that are queued or running, so the sidebar can show that a bot is busy there."""
-    if not chat_ids:
-        return {}
     out: dict[int, list[int]] = {}
-    for turn_id, chat_id in session.exec(select(db.Turn.id, db.Turn.chat_id).where(
-            db.Turn.chat_id.in_(chat_ids), db.Turn.status.in_(["queued", "running"]))).all():
-        out.setdefault(chat_id, []).append(turn_id)
+    for t in live_turn_rows(session, chat_ids):
+        out.setdefault(t.chat_id, []).append(t.id)
     return out
 
 
@@ -191,11 +201,19 @@ def list_messages(chat_id: int, before: int | None = None, limit: int = 50, user
 async def post_message(chat_id: int, body: MessageIn, user: db.User = Depends(current_user),
                        session: Session = Depends(db.get_session)):
     c, p = access.member_chat(session, user, chat_id)
+    m = await post_text(session, user, c, p, body.content)
+    return agent.message_out(session, m)
+
+
+async def post_text(session: Session, user: db.User, c: db.Chat, p: db.Project, content: str,
+                    extra_meta: dict | None = None) -> db.Message:
+    """A person's text message, as from the composer: auto-mention, then the bots it names (or that asked them)
+    start. Also used by the MCP tool chat_post, which adds meta.via. Must run on the event loop."""
     if c.archived_at is not None:
         raise HTTPException(409, "Deze chat is gearchiveerd")
-    if not body.content.strip():
+    if not content.strip():
         raise HTTPException(400, "Leeg bericht")
-    content, meta = body.content, {}
+    meta: dict = {}
     if p.auto_mention and not agent.names_anyone(content) and not agent.has_open_question(session, c.id, user.id):
         hit, options = await mention_router.suggest(session, p, c.id, user, content)
         if hit is not None:
@@ -205,9 +223,9 @@ async def post_message(chat_id: int, body: MessageIn, user: db.User = Depends(cu
             meta = {"mention_options": [{"handle": o.handle, "confidence": o.confidence, "bot": o.is_bot}
                                         for o in options]}
     m = agent.add_message(session, p.id, chat_id=c.id, author_user_id=user.id, kind="text", content=content,
-                          meta=meta)
+                          meta={**meta, **(extra_meta or {})})
     agent.on_human_message(session, p, m)
-    return agent.message_out(session, m)
+    return m
 
 
 @router.post("/messages/{message_id}/mention")

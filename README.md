@@ -4,6 +4,8 @@ TeamBots lets a small team work together with AI bots in shared projects. Each p
 
 The design is in `docs/superpowers/specs/2026-11-20-teambots-azure-design.md`, the build plan in `docs/superpowers/plans/`. A comparison with OpenShell (as a possible sandbox layer) is in `docs/vergelijking-teambots-openshell.md`.
 
+Full documentation (architecture, specs, decisions, operations): [docs/README.md](docs/README.md).
+
 ## What it does
 
 - **Sign-in** with Entra ID (ICT tenant). Admins are a comma-separated list in Key Vault (`teambots-admins`).
@@ -45,6 +47,54 @@ The design is in `docs/superpowers/specs/2026-11-20-teambots-azure-design.md`, t
   The secrets belong to the app, not to an organisation: the client secret is the app's own secret, not a key that grants access to an organisation. Which organisations take part is decided on GitHub, by installing the app; a new organisation needs no change in Key Vault, and people who already linked GitHub do not link again. "Any account" lets any organisation that has the link install the app (it is not listed in the Marketplace); that alone gives nothing, because only TeamBots users can link a project, and the three conditions below still apply.
 
   What a bot may do on GitHub is always the smallest of three things: the repo is in the app's installation, the app's permissions allow the action, and the GitHub account of the person who addresses the bot has those rights on the repo itself (owner, collaborator, organisation base permission, team or role). Someone with read access can clone through a bot but not push. A project link stores only the account and the chosen repos, no installation or token; the project settings warn when a linked repo is no longer reachable with your own account. People see which GitHub account they linked ("Gekoppeld als @login"); a 401 from GitHub shows the "Koppel GitHub" card again, and a 403 or 404 tells the bot which condition is missing. Organisations with **SAML SSO** only count when the token is authorised for them: link GitHub with an active SSO session for that organisation, otherwise its repos behave as if there is no access (404).
+
+## Read-only API for assistants
+
+`app/api/v1.py`: JSON for an assistant (or a status overview) that wants the state of a project in one call instead of reading chat by chat. Only `GET`; approving, posting and changing stay in the app. Sign-in is the same Microsoft login (the `tb_session` cookie); a personal read-only token is not there yet.
+
+| URL | What |
+|---|---|
+| `GET /api/v1/projects` | your projects (id, name) |
+| `GET /api/v1/projects/{projectId}/status` | `open_actions` (a bot's open question to a person, a bot busy with a task) and `pending_approvals` |
+| `GET /api/v1/me/notifications[?include_read=true]` | messages that name you and approval cards for you, over all projects; unread unless asked |
+| `GET /api/v1/me/approvals` | approvals that wait for you, over all projects |
+| `GET /api/v1/projects/{projectId}/{actions\|approvals\|notifications}/{id}` | one item, also after it is closed (`status`) |
+| `GET /api/v1/projects/{projectId}/chats[?include_archived=true]` | chats with last message time and busy bots |
+| `GET /api/v1/projects/{projectId}/chats/{chatId}/messages[?before_id=&limit=]` | text messages, oldest first, page back with `before_id` |
+| `GET /api/v1/projects/{projectId}/search?q=` | search the messages of all chats (case-insensitive), newest first |
+| `GET /api/v1/me/open-items[?project_id=]` | what waits for you: questions, approvals, unread mentions, bot tasks for you |
+| `GET /api/v1/projects/{projectId}/tasks[?status=open\|recent\|all]` | bot tasks (turns) |
+| `GET /api/v1/projects/{projectId}/pull-requests[?repo=&pr_id=&status=]` | pull requests of the linked repos, read with your own Azure DevOps or GitHub token |
+
+Ids are stable: a prefix and the database id (`q-12` open question, `turn-34` bot task, `apr-5` approval, `n-78` notification, `p-3` project), so they do not change when a text changes. Every item, in every endpoint, has the same fields: `id`, `type` (question, bot_task, approval, mention), `status` (open or closed) with `outcome` (how it closed), `title`, `summary`, `project`, `project_id`, `channel` (the chat), `chat_id`, `message_id`, `since`, `from`/`from_type`, `bot`, `tool`, `waiting_on`/`waiting_on_type` (person or bot)/`waiting_on_handle`, `url` and `api_url`; a field that does not apply is `null`. `url` is a web page on the same path without `/api/v1` that opens the chat the item comes from (through the login when signed out). Every response has `generated_at`; all times are ISO 8601 in UTC (`2026-11-25T12:00:00Z`).
+
+Agents find the API on their own (`app/api/discovery.py`, all public, the API itself still needs the login): an OpenAPI 3 spec of `/api/v1` at `/api/v1/openapi.json` (with the response models and the cookie login), `/llms.txt`, an RFC 9727 API catalog at `/.well-known/api-catalog`, a `robots.txt` that allows only those and points to them, a `Link` header (`service-desc`, `service-doc`, `api-catalog`) on the home page and every `/api/v1` response, and the same links in the HTML head.
+
+`TB_ENABLE_DOCS=1` adds a Swagger UI at `/api/v1/docs` on that same spec; it is off by default. It shows only `/api/v1`, never the app's other routes, and "Try it out" can only send GET. Signed in, it runs with your own session; signed out, every call gives 401. The page loads Swagger UI's script and style from the jsDelivr CDN. The spec itself stays on for agents either way.
+
+## MCP server (Grok and other assistants)
+
+`app/mcp/`: a remote MCP server at `/mcp` (streamable HTTP, MCP 2025-06-18 and 2025-03-26, stateless: one JSON answer per POST, no SSE, no session id), a thin layer over the read-only API above. Read tools: `projects_list`, `project_status`, `chats_list`, `chat_read`, `chats_search`, `my_open_items`, `tasks_list`, `pr_status`; each calls the same function as its `/api/v1` endpoint, as the person who owns the key, so it sees exactly what they see in the app. Write tool (scope `write`): `chat_post` posts a message in a chat as that person, through the same code as the composer (`api/chats.post_text`: auto-mention, `@bot` starts it, a reply without `@` answers the bot that asked). The server labels it in `Message.meta.via` (`source`, `credential`, `client` = the OAuth client's or key's name); the client can not set or change that. Bots see the author as `Koen (via Grok)`, `chat_read` returns `via`. It can not approve, delete or change settings. `TB_MCP_WRITES_PER_MINUTE` (default 10) per key or grant.
+
+- **API keys** (`app/mcp/keys.py`): `POST /api/me/api-keys` `{"name", "scope": "read"|"write", "expires_days": 1-365 (default 90)}` returns `tbk_...` once; `GET /api/me/api-keys` lists them (prefix, scope, expiry, last use, status); `DELETE /api/me/api-keys/{id}` revokes. Only an HMAC-SHA256 with a pepper from Key Vault is stored. Managing keys needs the normal sign-in; a key can not manage keys. At most 20 active keys per person.
+- **Calling**: `Authorization: Bearer tbk_...` (or `X-API-Key`). No, an unknown, revoked or expired key: 401 with `WWW-Authenticate: Bearer`.
+- **Origin**: a request with an `Origin` header must come from the app's own origin or `TB_MCP_ALLOWED_ORIGINS` (comma-separated), else 403. Requests without Origin (servers, apps) pass.
+- **Rate limits**: `TB_MCP_RATE_PER_MINUTE` per key (default 60); `TB_MCP_AUTH_FAILURES_PER_MINUTE` per IP for requests without a valid key (default 10). 429 with `Retry-After`.
+- **Per tool**: the key's scope must cover the tool's (write includes read; every tool now needs read, a read key does not even see write tools), and project membership is checked on every call.
+- **No secrets out**: tools return chosen fields only, and every string goes through `app/mcp/redact.py` (tokens, keys, JWTs, `password=...`, private keys, credentials in URLs) before it leaves.
+- **Audit**: every request that reaches the key check is a row in `mcpaudit` (time, key, person, IP, method, tool, arguments without secrets, outcome, detail, duration), also the refused ones.
+- **Off** without the Key Vault secret `teambots-mcp-key-pepper` (at least 32 characters; env `TB_SECRET_TEAMBOTS_MCP_KEY_PEPPER`): `/mcp` answers 503 and no keys can be made. Changing the pepper invalidates every key.
+
+**OAuth** (`app/mcp/oauth.py`), for clients that connect as a person without a pasted key, such as Grok's custom connectors. TeamBots is the authorization server for `/mcp` only; who you are comes from the normal Microsoft login.
+
+- Discovery: `/mcp` without a valid token answers 401 with `WWW-Authenticate: Bearer resource_metadata="…/.well-known/oauth-protected-resource/mcp"` (RFC 9728); `/.well-known/oauth-authorization-server` (RFC 8414) lists the endpoints.
+- `POST /oauth/register` (RFC 7591): public clients only (`token_endpoint_auth_method` `none`). Redirect URIs must be https on a host in `TB_OAUTH_REDIRECT_ALLOWLIST` (default `grok.com,x.ai,localhost`; subdomains count) or http(s) on localhost/127.0.0.1 when `localhost` is in that list. Never approved: gone after 24 hours. 10 per IP per minute.
+- `GET /oauth/authorize`: authorization code with PKCE S256 only, exact redirect URI, `resource` (when given) must be this `/mcp`. Signed out, through `/auth/login` first. A consent page rendered by the server (not in `app/static`) shows the client, the host it sends you back to and the scope; Toestaan/Weigeren posts back with a signed, 10-minute form.
+- `POST /oauth/token`: code → access token `tbo_…` (1 hour) + refresh token `tbr_…` (30 days). A refresh rotates both; an old refresh token or a code used again revokes the whole grant. 30 per IP per minute.
+- `POST /oauth/revoke` (RFC 7009). `GET`/`DELETE /api/me/oauth-grants[/{id}]` (normal login only): the apps that have access, and revoking them.
+- Scopes `read` and `write` (write includes read; the consent page says what write allows). A client gets what it asks for; no scope means read. Tokens are stored as HMAC with the same pepper as the keys. An OAuth token passes the same checks in `/mcp` as an API key (scope per tool, membership, rate limit, audit with `oauth_grant_id`, redaction).
+
+Try it with MCP Inspector: `npx @modelcontextprotocol/inspector --cli https://<host>/mcp --transport http --header "Authorization: Bearer tbk_..." --method tools/list`.
 
 ## Running locally
 
@@ -100,7 +150,7 @@ A branch policy on `main` requires the same tests on every pull request (build v
 
 A change in `infra/` stops the pipeline's deploy: run `./scripts/deploy.sh` locally as an Owner first. That run records the deployed `infra/` in the tag `teambots-infra-tree` on the resource group; the pipeline compares against it.
 
-Logs, traces and metrics go to Application Insights `appi-teambots` (see [docs/observability.md](docs/observability.md)).
+Logs, traces and metrics go to Application Insights `appi-teambots` (see [docs/observability.md](docs/operations/observability.md)).
 
 Manage the VM with `az vm run-command invoke -g rg-teambots -n vm-teambots --command-id RunShellScript --scripts "..."`. SSH is closed in the NSG. For real SSH, temporarily add a rule for your own IP; the key is in `.deploy/`.
 
@@ -110,7 +160,8 @@ Manage the VM with `az vm run-command invoke -g rg-teambots -n vm-teambots --com
 | --- | --- |
 | `TB_PUBLIC_URL` | Public address; the redirect URI is `{TB_PUBLIC_URL}/auth/callback` |
 | `TB_TENANT_ID`, `TB_CLIENT_ID` | Entra app registration |
-| `TB_KEYVAULT_URL` | Key Vault holding `teambots-admins`, `teambots-secret-key`, `teambots-entra-client-secret` |
+| `TB_KEYVAULT_URL` | Key Vault holding `teambots-admins`, `teambots-secret-key`, `teambots-entra-client-secret`, `teambots-mcp-key-pepper` (MCP server; without it `/mcp` is off) |
+| `TB_MCP_ALLOWED_ORIGINS`, `TB_MCP_RATE_PER_MINUTE`, `TB_MCP_AUTH_FAILURES_PER_MINUTE`, `TB_MCP_WRITES_PER_MINUTE`, `TB_OAUTH_REDIRECT_ALLOWLIST` | MCP server: browser origins besides the app's own, calls per key per minute (60), calls without a valid key per IP per minute (10), chat_post calls per key or grant per minute (10), hosts OAuth clients may redirect to (`grok.com,x.ai,localhost`) |
 | `TB_FOUNDRY_ENDPOINT`, `TB_FOUNDRY_RESOURCE_ID` | AI Foundry for chat and for the list of deployments |
 | `TB_ROUTER_MODEL` | Microsoft-Decision deployment in the same Foundry resource for the automatic @mention (deploy default `router-decision`; empty: off). Per project an owner switches it on |
 | `TB_ROUTER_THRESHOLD_HUMAN`, `TB_ROUTER_THRESHOLD_BOT`, `TB_ROUTER_MARGIN`, `TB_ROUTER_TIMEOUT` | When a guess becomes a mention: 0.75 for a person, 0.85 for a bot, at least 0.2 ahead of number two, within 3 s. Calibrate with `python -m app.eval_router` |

@@ -1,0 +1,40 @@
+# App en UI
+
+Wat de webapp zelf doet, los van chats en bots. Stand `main` 26-11-2026.
+
+## Installeren als app (PWA)
+- Android (Chrome): menu → *App installeren*. iOS (Safari): deelknop → *Zet op beginscherm*.
+- `manifest.webmanifest`: naam, start-URL `/`, `display: standalone`, donkere achtergrond, iconen 192/512 px, maskable icoon (Android), `apple-touch-icon.png` (iOS).
+- `sw.js`: geen cache; offline alleen een pagina "Geen verbinding". Ruimte rond notch en home-indicator via CSS.
+- Besluit: [017](../decisions/017-pwa-zonder-offline-cache.md).
+
+## Bezig-bolletje
+- In de zijbalk staat een groen, langzaam pulserend bolletje (2,4 s per puls) bij elke chat waarin een bot bezig is of in de wachtrij staat. Alle leden zien het, ook als de chat dicht is.
+- De chat-API geeft per chat de lopende beurten; het bolletje gaat aan en uit via de bestaande live-meldingen (SSE).
+- Met "minder beweging" aan pulseert het niet. PR 97452.
+
+## Deploy-overlay
+- Antwoordt de app niet, dan verschijnt "TeamBots wordt bijgewerkt" en herlaadt de pagina daarna in dezelfde chat. Details in [besluit 018](../decisions/018-deploy-overlay.md).
+
+## Links naar de workspace
+| In een bericht | Wordt |
+|---|---|
+| `![tekst](/workspace/pad.png)` | Afbeelding (PNG, JPG, GIF, WebP), alleen voor leden |
+| `[naam](/workspace/pad.drawio)` | Opent de draw.io-editor |
+| `[naam](/workspace/pad.md)` of ander bestand | 📄-link, opent het bestand op de pagina **Bestanden** |
+| `[naam](/workspace/map/)` | Opent de map op de pagina Bestanden |
+
+Code: `inline()` in `app/static/app.js`. PR 97709.
+
+## Bestanden-pagina
+- Bladert door de hele `/workspace` van het project, standaard in de worktree van de open chat (`work/chat-<id>/<repo>`). Read-only.
+- Routes volgen het WebDAV-model (map = lijst met naam, type, grootte, tijd; bestand = GET), zodat er later een WebDAV-endpoint op kan. Paden worden dubbel gecontroleerd: `clean_path` weigert absolute paden en `..`; in de projectcomputer worden symlinks opgelost en alles buiten de workspace geweigerd.
+- Code: `app/api/tree.py`, `app/api/files.py`. Zie ook [bestanden-en-diagrammen.md](bestanden-en-diagrammen.md).
+
+## Plakken, emoji en zijbalk (chat #34, PR 97677 en 97724)
+- Geplakte of bijgevoegde afbeeldingen staan als **thumbnails** boven de tekst in de composer; bij versturen komen hun `![..](/workspace/..)`-verwijzingen na de tekst.
+- Emoticons worden emoji, ook al **tijdens het typen** (`;-)` → 😉 na een spatie of leesteken); alleen als los woord, niet in URL's of code.
+- De **zijbalk is te verbreden/versmallen** door de rand te slepen; de breedte wordt onthouden in de browser (`localStorage` `tb-sidew`).
+
+## Mobiel (chat #43)
+- De layout gebruikt `100dvh` en `visualViewport`, zodat het menu en de composer zichtbaar blijven als het toetsenbord opent of de adresbalk inklapt.

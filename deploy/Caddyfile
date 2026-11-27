@@ -26,7 +26,7 @@
 		@down expression `{err.status_code} in [502, 503, 504]`
 		@downApi {
 			expression `{err.status_code} in [502, 503, 504]`
-			path /api/* /auth/* /healthz
+			path /api/* /auth/* /mcp /healthz
 		}
 		header @down {
 			X-TeamBots-Down 1

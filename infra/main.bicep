@@ -11,10 +11,6 @@ param sshPublicKey string
 param deployerObjectId string
 param foundryResourceGroup string = 'tandi-openai-rg'
 param foundryAccountName string = 'tandi-openai'
-@description('Days Log Analytics keeps the app\'s logs, traces and metrics.')
-param logRetentionDays int = 30
-@description('Daily ingestion cap of the Log Analytics workspace in GB; ingestion stops for the day when reached.')
-param logDailyCapGb int = 1
 
 var suffix = take(uniqueString(resourceGroup().id), 8)
 var vmName = 'vm-teambots'
@@ -22,7 +18,6 @@ var roles = {
   acrPull: '7f951dda-4ed3-4680-a7ca-43fe172d538d'
   kvSecretsUser: '4633458b-17de-408a-b874-0445c86b69e6'
   kvSecretsOfficer: 'b86a8fe4-44ce-4948-aee5-eccb2c155cd7'
-  monitoringMetricsPublisher: '3913510d-42f4-4e42-8a64-420c390055eb'
 }
 
 resource nsg 'Microsoft.Network/networkSecurityGroups@2024-05-01' = {
@@ -152,36 +147,6 @@ module foundryRoles 'foundry-roles.bicep' = {
   params: { accountName: foundryAccountName, principalId: vm.identity.principalId }
 }
 
-// Observability: the app sends traces, logs and metrics with OpenTelemetry (app/telemetry.py) to Application
-// Insights, stored in this Log Analytics workspace. Only Entra auth (the VM's managed identity), no ingestion key.
-resource logs 'Microsoft.OperationalInsights/workspaces@2023-09-01' = {
-  name: 'log-teambots'
-  location: location
-  properties: {
-    sku: { name: 'PerGB2018' }
-    retentionInDays: logRetentionDays
-    workspaceCapping: { dailyQuotaGb: logDailyCapGb }
-  }
-}
-
-resource appInsights 'Microsoft.Insights/components@2020-02-02' = {
-  name: 'appi-teambots'
-  location: location
-  kind: 'web'
-  properties: {
-    Application_Type: 'web'
-    WorkspaceResourceId: logs.id
-    IngestionMode: 'LogAnalytics'
-    DisableLocalAuth: true
-  }
-}
-
-resource vmTelemetry 'Microsoft.Authorization/roleAssignments@2022-04-01' = {
-  name: guid(appInsights.id, vm.id, roles.monitoringMetricsPublisher)
-  scope: appInsights
-  properties: { roleDefinitionId: subscriptionResourceId('Microsoft.Authorization/roleDefinitions', roles.monitoringMetricsPublisher), principalId: vm.identity.principalId, principalType: 'ServicePrincipal' }
-}
-
 // Daily backup of the VM, kept 7 days.
 resource vault 'Microsoft.RecoveryServices/vaults@2024-04-01' = {
   name: 'rsv-teambots'
@@ -217,6 +182,4 @@ output acrLoginServer string = acr.properties.loginServer
 output keyVaultName string = kv.name
 output keyVaultUrl string = kv.properties.vaultUri
 output vmName string = vm.name
-// Not a secret: with DisableLocalAuth the key in it cannot ingest anything without an Entra token.
-output appInsightsConnectionString string = appInsights.properties.ConnectionString
 output foundryResourceId string = foundryRoles.outputs.accountId

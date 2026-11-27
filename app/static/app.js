@@ -256,6 +256,12 @@ function wsDiagram(_, label, path) {
   try { p = decodeURI(p); } catch (e) { /* keep as typed */ }
   return `<button type="button" class="drawlink" data-drawio="${esc(p)}" title="Bewerken in draw.io: ${esc(p)}">✏️ ${label}</button>`;
 }
+// [name](/workspace/...) for any other file opens it in the Bestanden page (showFileIn), read-only.
+function wsFile(_, label, path) {
+  let p = path.replace(/&amp;/g, '&');
+  try { p = decodeURI(p); } catch (e) { /* keep as typed */ }
+  return `<a href="#" class="wslink" data-wsfile="${esc(p)}" title="Openen: ${esc(p)}">📄 ${label}</a>`;
+}
 // Text emoticons like :-) become emoji, only as a separate word (not inside URLs or code).
 const EMOTICONS = { ':-)': '🙂', ':)': '🙂', ';-)': '😉', ';)': '😉', ':-D': '😄', ':D': '😄', 'xD': '😆', 'XD': '😆',
   ':-(': '🙁', ':(': '🙁', ":'(": '😢', ':-P': '😛', ':P': '😛', ':-p': '😛', ':p': '😛', ':-O': '😮', ':O': '😮', ':-o': '😮', ':o': '😮',
@@ -267,6 +273,7 @@ function inline(s) {
     .replace(/`([^`]+)`/g, (_, c) => { codes.push(`<code>${c}</code>`); return `\u0000${codes.length - 1}\u0000`; })
     .replace(/!\[([^\]]*)\]\((\/workspace\/[^)\s]+)\)/g, wsImage)
     .replace(/\[([^\]]+)\]\((\/workspace\/[^)\s]+\.drawio)\)/gi, wsDiagram)
+    .replace(/\[([^\]]+)\]\((\/workspace\/[^)\s]+)\)/g, wsFile)
     .replace(/\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)/g, '<a href="$2" target="_blank" rel="noopener">$1</a>')
     .replace(/(^|[^\w"=\/>])(https?:\/\/[^\s<)]+[^\s<).,;:!?'"])/g, '$1<a href="$2" target="_blank" rel="noopener">$2</a>')
     .replace(/\*\*(?=\S)([\s\S]*?\S)\*\*/g, '<strong>$1</strong>')
@@ -911,7 +918,19 @@ function renderComposer() {
     const pos = ta.selectionStart; const before = ta.value.slice(0, pos).replace(/@([a-z0-9-]*)$/i, `@${b.handle} `);
     ta.value = before + ta.value.slice(pos); ta.selectionStart = ta.selectionEnd = before.length; closeMenu(); grow(); ta.focus();
   };
-  ta.oninput = () => { grow(); sel = 0; showMenu(); };
+  // Typing a space or punctuation right after an emoticon like ;-) turns it into its emoji, as in chat apps.
+  // Not inside `code`; Ctrl+Z undoes it where the browser supports execCommand.
+  const emojify = (ev) => {
+    if (!ev || ev.inputType !== 'insertText' || !/^[\s.,!?]$/.test(ev.data || '')) return;
+    const end = ta.selectionStart - 1; const before = ta.value.slice(0, end);
+    if ((before.match(/`/g) || []).length % 2) return;
+    const m = /(^|\s)(\S+)$/.exec(before); if (!m) return;
+    const emoji = EMOTICONS[m[2].replace(/</g, '&lt;')]; if (!emoji) return;
+    ta.setSelectionRange(end - m[2].length, end);
+    if (!document.execCommand || !document.execCommand('insertText', false, emoji)) ta.setRangeText(emoji, end - m[2].length, end, 'end');
+    ta.selectionStart = ta.selectionEnd = end - m[2].length + emoji.length + 1;
+  };
+  ta.oninput = (ev) => { emojify(ev); grow(); sel = 0; showMenu(); };
   ta.onkeydown = (ev) => {
     if (menu && ['ArrowDown', 'ArrowUp'].includes(ev.key)) { ev.preventDefault(); sel = (sel + (ev.key === 'ArrowDown' ? 1 : -1) + matches.length) % matches.length; showMenu(); return; }
     if (menu && (ev.key === 'Enter' || ev.key === 'Tab')) { ev.preventDefault(); pick(matches[sel]); return; }
@@ -1116,6 +1135,17 @@ async function openScreen() {
 document.addEventListener('click', (ev) => {
   const b = ev.target.closest && ev.target.closest('[data-drawio]');
   if (b) { ev.preventDefault(); openDiagram(b.dataset.drawio); }
+});
+// A [name](/workspace/...) link in the chat: show that file in the Bestanden page, in its own folder.
+document.addEventListener('click', (ev) => {
+  const a = ev.target.closest && ev.target.closest('[data-wsfile]');
+  if (!a || !S.project) return;
+  ev.preventDefault();
+  const raw = a.dataset.wsfile.replace(/^\/workspace\//, '');
+  const rel = raw.replace(/\/+$/, '') || '.';
+  if (raw.endsWith('/') || rel === '.') { FILES.path = rel; FILES.open = null; } // a folder
+  else { FILES.path = rel.includes('/') ? rel.slice(0, rel.lastIndexOf('/')) : '.'; FILES.open = rel; }
+  guard(showFiles)();
 });
 
 async function openDiagram(path, { create = false } = {}) {
