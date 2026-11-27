@@ -912,7 +912,19 @@ function renderComposer() {
     const pos = ta.selectionStart; const before = ta.value.slice(0, pos).replace(/@([a-z0-9-]*)$/i, `@${b.handle} `);
     ta.value = before + ta.value.slice(pos); ta.selectionStart = ta.selectionEnd = before.length; closeMenu(); grow(); ta.focus();
   };
-  ta.oninput = () => { grow(); sel = 0; showMenu(); };
+  // Typing a space or punctuation right after an emoticon like ;-) turns it into its emoji, as in chat apps.
+  // Not inside `code`; Ctrl+Z undoes it where the browser supports execCommand.
+  const emojify = (ev) => {
+    if (!ev || ev.inputType !== 'insertText' || !/^[\s.,!?]$/.test(ev.data || '')) return;
+    const end = ta.selectionStart - 1; const before = ta.value.slice(0, end);
+    if ((before.match(/`/g) || []).length % 2) return;
+    const m = /(^|\s)(\S+)$/.exec(before); if (!m) return;
+    const emoji = EMOTICONS[m[2].replace(/</g, '&lt;')]; if (!emoji) return;
+    ta.setSelectionRange(end - m[2].length, end);
+    if (!document.execCommand || !document.execCommand('insertText', false, emoji)) ta.setRangeText(emoji, end - m[2].length, end, 'end');
+    ta.selectionStart = ta.selectionEnd = end - m[2].length + emoji.length + 1;
+  };
+  ta.oninput = (ev) => { emojify(ev); grow(); sel = 0; showMenu(); };
   ta.onkeydown = (ev) => {
     if (menu && ['ArrowDown', 'ArrowUp'].includes(ev.key)) { ev.preventDefault(); sel = (sel + (ev.key === 'ArrowDown' ? 1 : -1) + matches.length) % matches.length; showMenu(); return; }
     if (menu && (ev.key === 'Enter' || ev.key === 'Tab')) { ev.preventDefault(); pick(matches[sel]); return; }
