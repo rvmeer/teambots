@@ -12,4 +12,6 @@ RUN pip install --no-cache-dir -r requirements.txt
 COPY app ./app
 ENV TB_DATA_DIR=/data TB_SANDBOX=docker PYTHONUNBUFFERED=1
 EXPOSE 8080
-CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8080", "--proxy-headers", "--forwarded-allow-ips", "*"]
+# Open event streams never end by themselves: stop waiting for them after a few seconds so the app's shutdown
+# (which leaves running turns for the next process) runs well within compose's stop_grace_period.
+CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8080", "--proxy-headers", "--forwarded-allow-ips", "*", "--timeout-graceful-shutdown", "5"]

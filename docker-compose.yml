@@ -5,7 +5,8 @@
 # Project containers (tb-p<id>) run on the tb-sandbox network, which deploy/sandbox-net.sh isolates.
 services:
   sandboxd:
-    image: ${ACR}/teambots-app:${TAG}
+    # Own tag (scripts/deploy.sh): only recreated when sandboxd's code changed, so a release does not restart it.
+    image: ${ACR}/teambots-app:${SANDBOXD_TAG:-${TAG}}
     command: ["sh", "-c", "rm -f /run/teambots/sandboxd.sock && exec uvicorn app.sandboxd:app --uds /run/teambots/sandboxd.sock"]
     environment:
       TB_SANDBOX_IMAGE: ${ACR}/teambots-sandbox:${SANDBOX_TAG}
@@ -29,6 +30,8 @@ services:
       sandboxd:
         condition: service_healthy
     env_file: /etc/teambots/app.env
+    # On a release the app stops on SIGTERM: running turns are left for the new app process, which resumes them.
+    stop_grace_period: 30s
     environment:
       TB_DATA_DIR: /data
       TB_SANDBOX: docker
