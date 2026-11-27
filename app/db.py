@@ -219,12 +219,56 @@ class ApiKey(SQLModel, table=True):
     created_at: datetime = Field(default_factory=now)
 
 
+class OAuthClient(SQLModel, table=True):
+    """An app that registered itself for OAuth on /mcp (RFC 7591), e.g. Grok. Public client: no secret, PKCE."""
+    id: Optional[int] = Field(default=None, primary_key=True)
+    client_id: str = Field(index=True, unique=True)
+    name: str = ""
+    redirect_uris: list = Field(default_factory=list, sa_column=Column(JSON))
+    ip: str = ""
+    created_at: datetime = Field(default_factory=now)
+    approved_at: Optional[datetime] = None  # first consent; a client never approved is gone after a day
+
+
+class OAuthCode(SQLModel, table=True):
+    """An authorization code: one use, ten minutes, bound to client, redirect URI, PKCE challenge and resource."""
+    id: Optional[int] = Field(default=None, primary_key=True)
+    code_hash: str = Field(index=True, unique=True)
+    client_id: str
+    user_id: int = Field(foreign_key="user.id")
+    redirect_uri: str
+    code_challenge: str
+    scope: str = "read"
+    resource: str = ""
+    expires_at: datetime
+    used_at: Optional[datetime] = None
+    grant_id: Optional[int] = None  # the grant it became, revoked when someone tries the code again
+
+
+class OAuthGrant(SQLModel, table=True):
+    """A person's consent for one client: the current access and refresh token (HMAC only), rotated on refresh."""
+    id: Optional[int] = Field(default=None, primary_key=True)
+    user_id: int = Field(foreign_key="user.id", index=True)
+    client_id: str = Field(index=True)
+    scope: str = "read"
+    resource: str = ""
+    access_hash: str = Field(index=True)
+    access_expires_at: datetime
+    refresh_hash: str = Field(index=True)
+    previous_refresh_hash: str = Field(default="", index=True)  # a used refresh token; seen again = stolen
+    refresh_expires_at: datetime
+    created_at: datetime = Field(default_factory=now)
+    last_used_at: Optional[datetime] = None
+    revoked_at: Optional[datetime] = None
+
+
 class McpAudit(SQLModel, table=True):
     """One row per MCP request that reached the server: who (key, person), what (method, tool, arguments without
     secrets) and how it ended. Rejected requests (no or a bad key, rate limit, Origin) are kept too."""
     id: Optional[int] = Field(default=None, primary_key=True)
     created_at: datetime = Field(default_factory=now, index=True)
     api_key_id: Optional[int] = Field(default=None, index=True)
+    oauth_grant_id: Optional[int] = None
     user_id: Optional[int] = None
     ip: str = ""
     method: str = ""
@@ -273,7 +317,8 @@ _ADDED_COLUMNS = {"membership": {"handle": "VARCHAR NOT NULL DEFAULT ''",
                   "turn": {"progress": "JSON", "waiting_for": "VARCHAR NOT NULL DEFAULT ''", "task_by": "INTEGER",
                            "bot_depth": "INTEGER NOT NULL DEFAULT 0", "resumes": "INTEGER NOT NULL DEFAULT 0",
                            "bridge_key": "VARCHAR NOT NULL DEFAULT ''", "cc_offset": "INTEGER NOT NULL DEFAULT 0"},
-                  "usertoken": {"account": "VARCHAR NOT NULL DEFAULT ''"}}
+                  "usertoken": {"account": "VARCHAR NOT NULL DEFAULT ''"},
+                  "mcpaudit": {"oauth_grant_id": "INTEGER"}}
 
 
 def init_db() -> None:

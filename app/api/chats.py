@@ -201,11 +201,19 @@ def list_messages(chat_id: int, before: int | None = None, limit: int = 50, user
 async def post_message(chat_id: int, body: MessageIn, user: db.User = Depends(current_user),
                        session: Session = Depends(db.get_session)):
     c, p = access.member_chat(session, user, chat_id)
+    m = await post_text(session, user, c, p, body.content)
+    return agent.message_out(session, m)
+
+
+async def post_text(session: Session, user: db.User, c: db.Chat, p: db.Project, content: str,
+                    extra_meta: dict | None = None) -> db.Message:
+    """A person's text message, as from the composer: auto-mention, then the bots it names (or that asked them)
+    start. Also used by the MCP tool chat_post, which adds meta.via. Must run on the event loop."""
     if c.archived_at is not None:
         raise HTTPException(409, "Deze chat is gearchiveerd")
-    if not body.content.strip():
+    if not content.strip():
         raise HTTPException(400, "Leeg bericht")
-    content, meta = body.content, {}
+    meta: dict = {}
     if p.auto_mention and not agent.names_anyone(content) and not agent.has_open_question(session, c.id, user.id):
         hit, options = await mention_router.suggest(session, p, c.id, user, content)
         if hit is not None:
@@ -215,9 +223,9 @@ async def post_message(chat_id: int, body: MessageIn, user: db.User = Depends(cu
             meta = {"mention_options": [{"handle": o.handle, "confidence": o.confidence, "bot": o.is_bot}
                                         for o in options]}
     m = agent.add_message(session, p.id, chat_id=c.id, author_user_id=user.id, kind="text", content=content,
-                          meta=meta)
+                          meta={**meta, **(extra_meta or {})})
     agent.on_human_message(session, p, m)
-    return agent.message_out(session, m)
+    return m
 
 
 @router.post("/messages/{message_id}/mention")

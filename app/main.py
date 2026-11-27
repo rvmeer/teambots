@@ -11,7 +11,7 @@ from fastapi.staticfiles import StaticFiles
 
 from . import agent, auth, config, db, github_auth, telemetry
 from .api import admin, bots, chats, discovery, events, files, models, projects, scm, tree, v1
-from .mcp import keys as mcp_keys, server as mcp_server
+from .mcp import keys as mcp_keys, oauth as mcp_oauth, server as mcp_server
 
 STATIC = Path(__file__).parent / "static"
 log = logging.getLogger(__name__)
@@ -90,6 +90,7 @@ def create_app() -> FastAPI:
     app.include_router(v1.pages)
     app.include_router(mcp_keys.router)
     app.include_router(mcp_server.router)
+    app.include_router(mcp_oauth.router)
     discovery.install(app)
 
     def stop_archived(project_id: int) -> None:

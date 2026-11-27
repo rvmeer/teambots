@@ -74,7 +74,7 @@ Agents find the API on their own (`app/api/discovery.py`, all public, the API it
 
 ## MCP server (Grok and other assistants)
 
-`app/mcp/`: a remote MCP server at `/mcp` (streamable HTTP, MCP 2025-06-18 and 2025-03-26, stateless: one JSON answer per POST, no SSE, no session id), a thin layer over the read-only API above. Tools, all read-only: `projects_list`, `project_status`, `chats_list`, `chat_read`, `chats_search`, `my_open_items`, `tasks_list`, `pr_status`. Each calls the same function as its `/api/v1` endpoint, as the person who owns the key, so it sees exactly what they see in the app.
+`app/mcp/`: a remote MCP server at `/mcp` (streamable HTTP, MCP 2025-06-18 and 2025-03-26, stateless: one JSON answer per POST, no SSE, no session id), a thin layer over the read-only API above. Read tools: `projects_list`, `project_status`, `chats_list`, `chat_read`, `chats_search`, `my_open_items`, `tasks_list`, `pr_status`; each calls the same function as its `/api/v1` endpoint, as the person who owns the key, so it sees exactly what they see in the app. Write tool (scope `write`): `chat_post` posts a message in a chat as that person, through the same code as the composer (`api/chats.post_text`: auto-mention, `@bot` starts it, a reply without `@` answers the bot that asked). The server labels it in `Message.meta.via` (`source`, `credential`, `client` = the OAuth client's or key's name); the client can not set or change that. Bots see the author as `Koen (via Grok)`, `chat_read` returns `via`. It can not approve, delete or change settings. `TB_MCP_WRITES_PER_MINUTE` (default 10) per key or grant.
 
 - **API keys** (`app/mcp/keys.py`): `POST /api/me/api-keys` `{"name", "scope": "read"|"write", "expires_days": 1-365 (default 90)}` returns `tbk_...` once; `GET /api/me/api-keys` lists them (prefix, scope, expiry, last use, status); `DELETE /api/me/api-keys/{id}` revokes. Only an HMAC-SHA256 with a pepper from Key Vault is stored. Managing keys needs the normal sign-in; a key can not manage keys. At most 20 active keys per person.
 - **Calling**: `Authorization: Bearer tbk_...` (or `X-API-Key`). No, an unknown, revoked or expired key: 401 with `WWW-Authenticate: Bearer`.
@@ -84,6 +84,15 @@ Agents find the API on their own (`app/api/discovery.py`, all public, the API it
 - **No secrets out**: tools return chosen fields only, and every string goes through `app/mcp/redact.py` (tokens, keys, JWTs, `password=...`, private keys, credentials in URLs) before it leaves.
 - **Audit**: every request that reaches the key check is a row in `mcpaudit` (time, key, person, IP, method, tool, arguments without secrets, outcome, detail, duration), also the refused ones.
 - **Off** without the Key Vault secret `teambots-mcp-key-pepper` (at least 32 characters; env `TB_SECRET_TEAMBOTS_MCP_KEY_PEPPER`): `/mcp` answers 503 and no keys can be made. Changing the pepper invalidates every key.
+
+**OAuth** (`app/mcp/oauth.py`), for clients that connect as a person without a pasted key, such as Grok's custom connectors. TeamBots is the authorization server for `/mcp` only; who you are comes from the normal Microsoft login.
+
+- Discovery: `/mcp` without a valid token answers 401 with `WWW-Authenticate: Bearer resource_metadata="…/.well-known/oauth-protected-resource/mcp"` (RFC 9728); `/.well-known/oauth-authorization-server` (RFC 8414) lists the endpoints.
+- `POST /oauth/register` (RFC 7591): public clients only (`token_endpoint_auth_method` `none`). Redirect URIs must be https on a host in `TB_OAUTH_REDIRECT_ALLOWLIST` (default `grok.com,x.ai,localhost`; subdomains count) or http(s) on localhost/127.0.0.1 when `localhost` is in that list. Never approved: gone after 24 hours. 10 per IP per minute.
+- `GET /oauth/authorize`: authorization code with PKCE S256 only, exact redirect URI, `resource` (when given) must be this `/mcp`. Signed out, through `/auth/login` first. A consent page rendered by the server (not in `app/static`) shows the client, the host it sends you back to and the scope; Toestaan/Weigeren posts back with a signed, 10-minute form.
+- `POST /oauth/token`: code → access token `tbo_…` (1 hour) + refresh token `tbr_…` (30 days). A refresh rotates both; an old refresh token or a code used again revokes the whole grant. 30 per IP per minute.
+- `POST /oauth/revoke` (RFC 7009). `GET`/`DELETE /api/me/oauth-grants[/{id}]` (normal login only): the apps that have access, and revoking them.
+- Scopes `read` and `write` (write includes read; the consent page says what write allows). A client gets what it asks for; no scope means read. Tokens are stored as HMAC with the same pepper as the keys. An OAuth token passes the same checks in `/mcp` as an API key (scope per tool, membership, rate limit, audit with `oauth_grant_id`, redaction).
 
 Try it with MCP Inspector: `npx @modelcontextprotocol/inspector --cli https://<host>/mcp --transport http --header "Authorization: Bearer tbk_..." --method tools/list`.
 
@@ -152,7 +161,7 @@ Manage the VM with `az vm run-command invoke -g rg-teambots -n vm-teambots --com
 | `TB_PUBLIC_URL` | Public address; the redirect URI is `{TB_PUBLIC_URL}/auth/callback` |
 | `TB_TENANT_ID`, `TB_CLIENT_ID` | Entra app registration |
 | `TB_KEYVAULT_URL` | Key Vault holding `teambots-admins`, `teambots-secret-key`, `teambots-entra-client-secret`, `teambots-mcp-key-pepper` (MCP server; without it `/mcp` is off) |
-| `TB_MCP_ALLOWED_ORIGINS`, `TB_MCP_RATE_PER_MINUTE`, `TB_MCP_AUTH_FAILURES_PER_MINUTE` | MCP server: browser origins besides the app's own, calls per key per minute (60), calls without a valid key per IP per minute (10) |
+| `TB_MCP_ALLOWED_ORIGINS`, `TB_MCP_RATE_PER_MINUTE`, `TB_MCP_AUTH_FAILURES_PER_MINUTE`, `TB_MCP_WRITES_PER_MINUTE`, `TB_OAUTH_REDIRECT_ALLOWLIST` | MCP server: browser origins besides the app's own, calls per key per minute (60), calls without a valid key per IP per minute (10), chat_post calls per key or grant per minute (10), hosts OAuth clients may redirect to (`grok.com,x.ai,localhost`) |
 | `TB_FOUNDRY_ENDPOINT`, `TB_FOUNDRY_RESOURCE_ID` | AI Foundry for chat and for the list of deployments |
 | `TB_ROUTER_MODEL` | Microsoft-Decision deployment in the same Foundry resource for the automatic @mention (deploy default `router-decision`; empty: off). Per project an owner switches it on |
 | `TB_ROUTER_THRESHOLD_HUMAN`, `TB_ROUTER_THRESHOLD_BOT`, `TB_ROUTER_MARGIN`, `TB_ROUTER_TIMEOUT` | When a guess becomes a mention: 0.75 for a person, 0.85 for a bot, at least 0.2 ahead of number two, within 3 s. Calibrate with `python -m app.eval_router` |
