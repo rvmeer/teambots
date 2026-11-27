@@ -18,12 +18,12 @@ RUN chmod 755 /usr/local/bin/tb-worktree
 # The project's browser and screen (see the script and app/browser.py): Chromium through Playwright in its own
 # venv, so bots' own pip installs cannot break it, and Xvfb + x11vnc for the screen people can watch, started
 # only on request. The draw.io viewer renders .drawio files offline; same version as the editor
-# (docker-compose.yml, drawio).
+# (docker-compose.yml, drawio). libatomic1: Playwright's own node needs it, also to install the deps.
 ARG DRAWIO_VERSION=v32.7.7
 ARG DRAWIO_VIEWER_SHA256=96a2186cdecaf94c51d414871029ec0a6a39e8e189c400f06bd99e49eb52bbc9
 ENV PLAYWRIGHT_BROWSERS_PATH=/opt/ms-playwright
 RUN apt-get update && apt-get install -y --no-install-recommends xvfb x11vnc fonts-dejavu fonts-liberation \
-        fonts-noto-color-emoji \
+        fonts-noto-color-emoji libatomic1 \
     && python3 -m venv /opt/tb-browser && /opt/tb-browser/bin/pip install --no-cache-dir playwright==1.65.2 \
     && /opt/tb-browser/bin/playwright install --with-deps chromium \
     && curl -fsSL -o /opt/tb-browser/viewer-static.min.js \
