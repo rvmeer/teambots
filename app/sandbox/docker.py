@@ -184,3 +184,9 @@ class DockerSandbox:
 
     async def delete_file(self, project_id, path) -> None:
         await self._post("/delete", {"project_id": project_id, "path": path})
+
+    def screen(self, project_id: int):
+        """A websocket to the project screen's VNC stream (sandboxd /vnc), as an async context manager."""
+        import websockets
+        return websockets.unix_connect(self.socket_path, f"ws://sandboxd/vnc/{int(project_id)}", max_size=None,
+                                       compression=None)

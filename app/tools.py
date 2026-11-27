@@ -79,14 +79,16 @@ APPROVAL = {"run_command": "default", "write_file": "default", "read_file": "nev
 
 
 def definitions(bot: db.Bot, project: db.Project) -> list[dict]:
+    from .browser import BROWSER_DEFINITIONS
     from .chat_tools import CHAT_DEFINITIONS
     from .scm.tools import scm_definitions
-    return BASE_TOOLS + CHAT_DEFINITIONS + scm_definitions(bot, project)
+    return BASE_TOOLS + BROWSER_DEFINITIONS + CHAT_DEFINITIONS + scm_definitions(bot, project)
 
 
 def approval_policy(name: str, args: dict) -> str:
+    from .browser import approval_policy as browser_policy
     from .scm.tools import scm_approval_policy
-    return APPROVAL.get(name) or scm_approval_policy(name, args)
+    return APPROVAL.get(name) or browser_policy(name, args) or scm_approval_policy(name, args)
 
 
 def needs_approval(session, bot: db.Bot, chat_id: int, name: str, args: dict, requester_id: int) -> bool:
@@ -163,6 +165,10 @@ async def _execute(ctx: TurnContext, name: str, args: dict) -> str | ToolImage:
         if name == "list_files":
             entries = await ctx.sandbox.list_files(pid, args.get("path") or ".")
             return json.dumps([{"path": e.path, "size": e.size, "dir": e.is_dir} for e in entries]) or "[]"
+        from .browser import execute_browser
+        result = await execute_browser(ctx, name, args)
+        if result is not None:
+            return result
         from .chat_tools import execute_chat
         result = execute_chat(ctx, name, args)
         if result is not None:
