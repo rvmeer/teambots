@@ -80,12 +80,32 @@ def test_a_sure_answer_for_a_person_is_a_mention(login, decision):
 def test_an_unsure_or_invalid_answer_adds_no_mention_but_may_offer_options(login, decision, answer, offered):
     ralf, koen, pid, chat = _project(login)
     make_bot(ralf, pid, "Dev")
+    decision["answer"] = _answer("_algemeen", 0.99)
+    ralf.post(f"/api/chats/{chat}/messages", json={"content": "goedemorgen"})  # not the first message
     decision["answer"] = answer
     m = ralf.post(f"/api/chats/{chat}/messages", json={"content": "wat vinden we hiervan?"}).json()
     assert m["content"] == "wat vinden we hiervan?" and "auto_mention" not in m["meta"]
     assert [o["handle"] for o in m["meta"].get("mention_options", [])] == offered
     assert _unread(koen, pid)[chat] == 0
     assert _decision_requests()
+
+
+def test_the_first_message_of_a_chat_always_offers_recipients(login, decision):
+    ralf, koen, pid, chat = _project(login)
+    make_bot(ralf, pid, "Dev")
+    decision["answer"] = _answer("_algemeen", 0.9, koen=0.06, dev=0.04)  # no conversation yet: "everyone"
+    m = ralf.post(f"/api/chats/{chat}/messages", json={"content": "wat vinden we hiervan?"}).json()
+    assert m["content"] == "wat vinden we hiervan?" and "auto_mention" not in m["meta"]
+    assert [o["handle"] for o in m["meta"]["mention_options"]] == ["koen", "dev"]
+    assert _unread(koen, pid)[chat] == 0
+
+
+def test_the_first_message_offers_bots_first_when_the_model_fails(login, decision):
+    ralf, koen, pid, chat = _project(login)
+    make_bot(ralf, pid, "Dev")
+    decision.update(answer=_answer("koen", 0.99), delay=3)
+    m = ralf.post(f"/api/chats/{chat}/messages", json={"content": "eerste"}).json()
+    assert [(o["handle"], o["bot"]) for o in m["meta"]["mention_options"]] == [("dev", True), ("koen", False)]
 
 
 def test_in_doubt_the_author_picks_and_the_bot_starts(login, decision):
