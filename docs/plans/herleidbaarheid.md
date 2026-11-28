@@ -1,6 +1,6 @@
 # Plan: herleidbaarheid van chat → beurt → toolcalls → commits → PR → uitkomst
 
-Status: keuzes gemaakt door Koen (28-11-2026), akkoord van Ralf gevraagd. **Stap 1 gebouwd** (zie [besluit 025](../decisions/025-herleidbaarheid.md)); stap 2–4 nog niet.
+Status: keuzes gemaakt door Koen (28-11-2026), akkoord van Ralf gevraagd. **Stap 1 gebouwd** (zie [besluit 026](../decisions/026-herleidbaarheid.md)); stap 2–4 nog niet.
 
 ## Keuzes (Koen, 28-11-2026)
 1. **Prompts worden bewaard**: de volledige LLM-request en -response per modelaanroep, niet alleen hashes.
@@ -60,7 +60,7 @@ Doel: later kunnen terugvinden **waarom** iets goed of fout ging. Vanuit een PR 
 - Inhoud blijft in de eigen database, niet in App Insights (besluit 015 blijft staan).
 - Prompts, args en output door `project_secrets.mask` (waarden uit Instellingen → Geheimen maskeren) vóór opslaan.
 - Zichtbaar voor projectleden, zoals de chat. Bewaartermijn: metadata altijd; prompts, toolcall-args/output en transcripts **7 dagen**. Een dagelijkse opruimtaak leegt de inhoud na `content_expires_at` en laat hashes en metadata staan.
-- Nieuw besluit `docs/decisions/025-herleidbaarheid.md` (024 is al projectgeheimen).
+- Nieuw besluit `docs/decisions/026-herleidbaarheid.md` (024 is al projectgeheimen).
 
 ### 5. Fasering
 1. ✅ Datamodel + `LlmCall`/`PromptBlob` + `ToolCall` + `parent_turn_id` + model/hashes (chat- en codingbots) + opruimtaak na 7 dagen.

@@ -29,6 +29,9 @@ MAX_STEPS = int(os.environ.get("TB_MAX_STEPS", "40"))
 TRACE_DAYS = int(os.environ.get("TB_TRACE_DAYS", "7"))
 DEVOPS_ORG = os.environ.get("TB_DEVOPS_ORG", "ictnv")
 TIMEZONE = os.environ.get("TB_TIMEZONE", "Europe/Amsterdam")
+# Planned tasks (schedules.py): at least this many minutes between two runs, and at most this many active per project.
+SCHEDULE_MIN_MINUTES = int(os.environ.get("TB_SCHEDULE_MIN_MINUTES", "15"))
+SCHEDULE_MAX_PER_PROJECT = int(os.environ.get("TB_SCHEDULE_MAX_PER_PROJECT", "20"))
 # Password-less login by email for tests and local development. Never set this on a server.
 DEV_LOGIN = _flag("TB_DEV_LOGIN")
 # Swagger UI for the read-only API at /api/v1/docs (api/discovery.py), off unless set to "1". It shows only

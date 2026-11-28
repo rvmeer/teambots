@@ -1,4 +1,4 @@
-# Besluit 025: herleidbaarheid van beurten, met prompts, 7 dagen bewaard
+# Besluit 026: herleidbaarheid van beurten, met prompts, 7 dagen bewaard
 
 - **Status:** genomen (Koen, 28-11, chat herleidbaarheid); akkoord van Ralf gevraagd. Stap 1 van 4 gebouwd.
 - **Code:** `app/trace.py`, `app/db.py` (`LlmCall`, `PromptBlob`, `ToolCall`, velden op `Turn`), `app/llm.py`, `app/bridge.py`, `app/agent.py`, `app/coding.py`, `app/main.py` (opruimen)
