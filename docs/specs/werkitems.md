@@ -1,0 +1,28 @@
+# Werkitems en issues bij chats
+
+Een chat kan gekoppeld zijn aan een Azure DevOps-werkitem of een GitHub-issue; de status van het item volgt dan de pull requests. Ontwerpkeuzes: [besluit 025](../decisions/025-chats-en-werkitems.md).
+
+## Koppelen
+- **Chatmenu ⋯ → Werkitems…** (GitHub: Issues…): lijst met gekoppelde items (status, PR's, fout) en een veld om te koppelen: `AB#123`, `123`, of de link; op GitHub `repo#12`, `#12` (bij één repo) of de link. Ontkoppelen kan daar ook. Elk lid mag het; niet in een gearchiveerde chat.
+- **Nieuwe chat → Of vanuit een werkitem**: opent de chat die al aan dat item hangt, of maakt een chat met de naam `AB#123 <titel>` en koppelt die.
+- **Bots** met repo-toegang hebben de tool `link_work_item` (geen goedkeuring: leest alleen, met het token van de aanspreker).
+- Het item wordt bij het koppelen gelezen met het token van wie koppelt; wat je niet kunt zien, kun je niet koppelen.
+- In de chatkop staat per item een chip `AB#123 · Committed` (groen als klaar, oranje bij een fout; tooltip met titel, PR's en fout). Koppelen en statuswijzigingen verschijnen als grijze melding in de chat (berichtsoort `notice`; bots zien die niet).
+
+## Status bijwerken
+Elke 10 minuten (`workitems.sync_loop`) voor alle items die nog niet klaar zijn, met het token van wie koppelde:
+- **Azure DevOps**: het item met relaties, de laatste 100 PR's van het project, de staten van het werkitemtype. PR's tellen als ze aan het item gekoppeld zijn (ArtifactLink) of `AB#<id>` noemen in titel, beschrijving of branch.
+  - Open PR en item in categorie *Proposed* → eerste staat in *InProgress*.
+  - Geen open PR en minstens één gemerged → eerste staat in *Completed* (Done). Dan niet meer gevolgd.
+  - Item zelf al in *Completed* of *Removed* → niet meer gevolgd.
+  - Bij een wijziging: `System.History` krijgt "TeamBots: status naar X, PR n gemerged. Chat: <link>".
+- **GitHub**: het issue en per gekoppelde repo de laatste 100 PR's; PR's in dezelfde repo met `#n`, of `repo#n`. Geen open PR en minstens één gemerged → comment en issue dicht (`state_reason: completed`). GitHub kent geen "in behandeling".
+- Fouten (token verlopen, geen rechten, overgang geweigerd) komen op de koppeling (`sync_error`) en het item blijft gevolgd.
+
+## Instructies voor bots
+Bots met repo-toegang krijgen een sectie *Work items of this chat* (of de tip om `link_work_item` te gebruiken als de chat over één feature of bug gaat): `AB#<id>` in commits en PR-beschrijving en `workItemRefs` bij het maken van de PR; op GitHub `Closes #<n>`. De status zetten ze niet zelf.
+
+## API
+- `POST /api/chats/{id}/work-items` `{ref}` → het item; `DELETE /api/chats/{id}/work-items/{item_id}`.
+- `POST /api/projects/{id}/work-item-chat` `{ref}` → de (nieuwe) chat.
+- `GET /api/projects/{id}/chats` geeft per chat `work_items` (`label, title, state, url, done, prs, error`).

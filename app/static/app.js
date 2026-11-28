@@ -795,6 +795,7 @@ function renderTop() {
   const titles = { chat: chat ? `# ${chat.name}${chat.archived ? ' (gearchiveerd)' : ''}` : '', files: 'Bestanden', docs: 'Documenten', settings: 'Instellingen', admin: 'Beheer', overview: 'Overzicht', empty: '' };
   top.innerHTML = `<button class="ib" id="menuBtn" title="Menu">☰</button>
     <span class="title">${esc(titles[S.view] || '')}</span>
+    ${S.view === 'chat' && chat ? workItemChips(chat) : ''}
     <span class="sub grow">${S.view === 'overview' ? esc(S.overviewName || '') : S.project && S.view !== 'admin' ? esc(S.project.name) : ''}</span>
     ${S.view === 'chat' && chat ? '<button class="ib" id="chatMenu" title="Chat-opties">⋯</button>' : ''}`;
   $('#menuBtn').onclick = () => ($('#app').classList.contains('sideopen') ? closeSide() : openSide());
@@ -802,9 +803,39 @@ function renderTop() {
   if (cm) cm.onclick = (ev) => { ev.stopPropagation(); chatMenu(cm, chat); };
 }
 
+// A chat's linked work items or issues: state at a glance, a click opens the item.
+const PR_STATUS = { active: 'open', completed: 'gemerged', abandoned: 'afgebroken' };
+const prText = (x) => `PR ${x.id} ${PR_STATUS[x.status] || x.status}`;
+function workItemChips(chat) {
+  return (chat.work_items || []).map((w) => `<a class="tag wi ${w.done ? 'ok' : ''} ${w.error ? 'warn' : ''}" href="${esc(w.url)}" target="_blank" rel="noopener"
+    title="${esc(`${w.label} ${w.title}\nStatus: ${w.state}${w.prs.length ? `\n${w.prs.map(prText).join(', ')}` : ''}${w.error ? `\nBijwerken mislukt: ${w.error}` : ''}`)}">${esc(w.label)} · ${esc(w.state)}</a>`).join('');
+}
+
+function workItemsDialog(chat) {
+  const scm = S.project.scm;
+  const hint = scm.provider === 'github' ? 'repo#12 of de link naar het issue' : 'AB#123, 123 of de link naar het werkitem';
+  const list = (chat.work_items || []).map((w) => `<div class="li"><div class="tx"><a href="${esc(w.url)}" target="_blank" rel="noopener">${esc(w.label)}</a> ${esc(w.title)}<small>${esc(w.state)}${w.prs.length ? ' · ' + esc(w.prs.map(prText).join(', ')) : ''}${w.error ? ` · <span class="warn">${esc(w.error)}</span>` : ''}</small></div><button type="button" class="btn sm" data-unlink="${w.id}">Ontkoppelen</button></div>`).join('');
+  const d = dialog(`Werkitems van # ${chat.name}`, `${list ? `<div class="list">${list}</div>` : ''}
+    <label class="field"><span>Koppel ${scm.provider === 'github' ? 'een issue' : 'een werkitem'}</span><input name="ref" placeholder="${esc(hint)}" ${chat.archived ? 'disabled' : ''}></label>
+    <p class="muted">De status volgt de pull requests: in behandeling zodra een PR ernaar verwijst${scm.provider === 'github' ? ' (<code>Closes #12</code>)' : ' (<code>AB#123</code>)'}, klaar na de merge. Niet elke chat heeft een item nodig.</p>`, {
+    ok: 'Koppelen',
+    onOk: chat.archived ? null : async (dl) => {
+      const ref = dl.querySelector('[name=ref]').value.trim();
+      if (!ref) return;
+      await api(`/api/chats/${chat.id}/work-items`, { method: 'POST', body: { ref } });
+      await refreshProject();
+    },
+  });
+  if (d) d.querySelectorAll('[data-unlink]').forEach((b) => { b.onclick = guard(async () => {
+    await api(`/api/chats/${chat.id}/work-items/${b.dataset.unlink}`, { method: 'DELETE' });
+    b.closest('.li').remove(); await refreshProject();
+  }); });
+}
+
 function chatMenu(anchor, chat) {
   popMenu(anchor, [
     ['Hernoemen', () => renameChatDialog(chat)],
+    ...(S.project.scm ? [[S.project.scm.provider === 'github' ? 'Issues…' : 'Werkitems…', () => workItemsDialog(chat)]] : []),
     chat.archived ? ['Terughalen', () => unarchiveChat(chat)] : ['Archiveren', () => archiveChatDialog(chat)],
     ...(chat.can_delete ? [['Verwijderen', () => deleteChatDialog(chat)]] : []),
   ]);
@@ -882,6 +913,13 @@ function renderMessages() {
   const live = new Set(S.turns.filter(isLive).map((t) => t.id));
   let work = null; let workTurn = null;
   for (const m of S.messages) {
+    if (m.kind === 'notice') {
+      work = null; workTurn = null;
+      const n = h(`<div class="notice"><span class="muted">${timeOf(m.created_at)}</span> <span class="tx"></span></div>`);
+      n.querySelector('.tx').innerHTML = md(m.content);
+      col.append(n);
+      continue;
+    }
     if (m.kind === 'step' || m.kind === 'approval' || m.kind === 'relogin' || m.kind === 'secret_request') {
       if (workTurn !== m.turn_id || !work) {
         const wrap = h(`<div class="msg bot"><div class="who"><span class="av bot">${initials(m.author.name)}</span>${esc(m.author.name)}<time>${timeOf(m.created_at)}</time></div><div class="body"></div></div>`);
@@ -1293,10 +1331,19 @@ function newProjectDialog() {
 }
 
 function newChatDialog() {
-  dialog('Nieuwe chat', `<label class="field"><span>Naam</span><input name="name" required autofocus></label>`, {
+  const scm = S.project.scm;
+  const what = scm && scm.provider === 'github' ? 'issue' : 'werkitem';
+  dialog('Nieuwe chat', `<label class="field"><span>Naam</span><input name="name" autofocus></label>
+    ${scm ? `<label class="field"><span>Of vanuit een ${what}</span><input name="ref" placeholder="${what === 'issue' ? 'repo#12 of link' : 'AB#123 of link'}">
+      <small>Opent de chat die al bij dit ${what} hoort, of maakt er een met de titel ervan en koppelt ze.</small></label>` : ''}`, {
     ok: 'Aanmaken',
     onOk: async (d) => {
-      const c = await api(`/api/projects/${S.project.id}/chats`, { method: 'POST', body: { name: d.querySelector('[name=name]').value } });
+      const ref = scm ? d.querySelector('[name=ref]').value.trim() : '';
+      const name = d.querySelector('[name=name]').value.trim();
+      if (!ref && !name) throw new Error('Geef een naam of een ' + what);
+      const c = ref
+        ? await api(`/api/projects/${S.project.id}/work-item-chat`, { method: 'POST', body: { ref } })
+        : await api(`/api/projects/${S.project.id}/chats`, { method: 'POST', body: { name } });
       await refreshProject(); await openChat(c.id);
     },
   });
