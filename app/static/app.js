@@ -1090,7 +1090,7 @@ function mentionPicker(m) {
     return b ? b.name : p ? (p.name || p.email) : o.handle;
   };
   const box = h(`<div class="askbox pick"><span class="t">Je noemde niemand, dus niemand reageert. Bedoelde je:</span>
-    ${opts.map((o) => `<button class="btn sm ${o === opts[0] ? 'primary' : ''}" data-h="${esc(o.handle)}" title="${Math.round(o.confidence * 100)}% volgens het model">@${esc(o.handle)} <small>${esc(name(o))}${o.bot ? ' (bot)' : ''}</small></button>`).join('')}
+    ${opts.map((o) => `<button class="btn sm ${o === opts[0] ? 'primary' : ''}" data-h="${esc(o.handle)}" title="${o.confidence ? `${Math.round(o.confidence * 100)}% volgens het model` : 'Nog geen gesprek om op af te gaan'}">@${esc(o.handle)} <small>${esc(name(o))}${o.bot ? ' (bot)' : ''}</small></button>`).join('')}
     <button class="btn sm" data-h="">Niemand</button></div>`);
   for (const b of box.querySelectorAll('button')) {
     b.onclick = guard(async () => {
