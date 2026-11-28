@@ -510,6 +510,7 @@ const here = () => location.pathname + location.search;
 function urlOf() {
   const q = new URLSearchParams();
   if (S.view === 'admin') q.set('view', 'admin');
+  else if (S.view === 'overview') { q.set('project', S.overviewId); q.set('view', 'overview'); }
   else if (S.project) {
     q.set('project', S.project.id);
     if (S.view === 'chat' && S.chatId) q.set('chat', S.chatId);
@@ -526,8 +527,8 @@ function urlOf() {
 
 function pageTitle() {
   const chat = S.view === 'chat' && S.project && chatById(S.chatId);
-  const what = chat ? `# ${chat.name}` : { files: 'Bestanden', docs: D.cur ? D.cur.split('/').pop() : 'Documenten', settings: 'Instellingen', admin: 'Beheer' }[S.view];
-  return [what, S.view !== 'admin' && S.project && S.project.name, 'TeamBots'].filter(Boolean).join(' · ');
+  const what = chat ? `# ${chat.name}` : { files: 'Bestanden', docs: D.cur ? D.cur.split('/').pop() : 'Documenten', settings: 'Instellingen', admin: 'Beheer', overview: 'Overzicht' }[S.view];
+  return [what, S.view === 'overview' ? S.overviewName : S.view !== 'admin' && S.project && S.project.name, 'TeamBots'].filter(Boolean).join(' · ');
 }
 
 function syncUrl() {
@@ -576,6 +577,7 @@ async function applyUrl(qs) {
   try {
     const view = qs.get('view');
     if (view === 'admin' && S.me.is_admin) { await showAdmin(); return; }
+    if (view === 'overview' && Number(qs.get('project'))) { await showOverview(Number(qs.get('project'))); return; }
     const known = (id) => id && S.projects.some((p) => p.id === id);
     let pid = Number(qs.get('project')) || null;
     if (pid && !known(pid)) { toast('Dit project bestaat niet (meer) of je bent er geen lid van', true); pid = null; }
@@ -751,6 +753,11 @@ function renderSide() {
     const screen = h(`<div class="item"><span class="lead">▣</span><span class="grow">Scherm</span>${S.screenOn ? '<span class="screendot" title="Het scherm staat aan"></span>' : ''}</div>`);
     screen.onclick = () => { closeSide(true); openScreen(); };
     sc.append(docs, files, screen, settings);
+    if (S.project.role === 'owner') {
+      const ov = h(`<div class="item ${S.view === 'overview' && S.overviewId === S.project.id ? 'on' : ''}"><span class="lead">∑</span><span class="grow">Overzicht</span></div>`);
+      ov.onclick = guard(() => { closeSide(true); return showOverview(S.project.id); });
+      sc.append(ov);
+    }
   }
   if (S.me.is_admin) {
     const adm = h(`<div class="item ${S.view === 'admin' ? 'on' : ''}" style="margin-top:14px"><span class="lead">★</span><span class="grow">Beheer</span></div>`);
@@ -785,10 +792,10 @@ function closeSide(navigating = false) {
 function renderTop() {
   const top = $('#top');
   const chat = S.project && S.project.chats.find((c) => c.id === S.chatId);
-  const titles = { chat: chat ? `# ${chat.name}${chat.archived ? ' (gearchiveerd)' : ''}` : '', files: 'Bestanden', docs: 'Documenten', settings: 'Instellingen', admin: 'Beheer', empty: '' };
+  const titles = { chat: chat ? `# ${chat.name}${chat.archived ? ' (gearchiveerd)' : ''}` : '', files: 'Bestanden', docs: 'Documenten', settings: 'Instellingen', admin: 'Beheer', overview: 'Overzicht', empty: '' };
   top.innerHTML = `<button class="ib" id="menuBtn" title="Menu">☰</button>
     <span class="title">${esc(titles[S.view] || '')}</span>
-    <span class="sub grow">${S.project && S.view !== 'admin' ? esc(S.project.name) : ''}</span>
+    <span class="sub grow">${S.view === 'overview' ? esc(S.overviewName || '') : S.project && S.view !== 'admin' ? esc(S.project.name) : ''}</span>
     ${S.view === 'chat' && chat ? '<button class="ib" id="chatMenu" title="Chat-opties">⋯</button>' : ''}`;
   $('#menuBtn').onclick = () => ($('#app').classList.contains('sideopen') ? closeSide() : openSide());
   const cm = $('#chatMenu');
@@ -836,7 +843,7 @@ function renderView() {
   if (S.view === 'docs') return; // filled by showDocs (docs.js)
   if (S.view === 'chat') { renderMessages(); renderComposer(); return; }
   if (S.view === 'files') return; // filled by showFiles
-  if (S.view === 'admin') return; // filled by showAdmin
+  if (S.view === 'admin' || S.view === 'overview') return; // filled by showAdmin / showOverview
   if (S.view === 'settings') { renderSettings(); return; }
   col.innerHTML = `<div class="empty"><img class="logo" src="/static/icon.svg" alt="" style="width:52px;height:52px">
     <h1>${S.projects.length ? 'Kies een project' : 'Welkom bij TeamBots'}</h1>
@@ -2115,9 +2122,11 @@ async function showAdmin() {
     const row = h(`<div class="li"><div class="tx">${esc(r.name)} ${r.archived ? '<span class="tag warn">gearchiveerd</span>' : ''}<small>${r.owners.length ? `eigenaar${r.owners.length === 1 ? '' : 's'}: ${r.owners.map(esc).join(', ')}` : 'geen eigenaar'} · ${r.member_count} ${r.member_count === 1 ? 'lid' : 'leden'}</small></div>
       <div class="li-act"><select class="mem" title="Geheugen van de projectcomputer">${[2, 4, 8].map((g) => `<option value="${g}" ${r.memory_gb === g ? 'selected' : ''}>${g} GB</option>`).join('')}</select>
       <label class="check" style="margin:0;align-items:center;font-size:13px" title="Beta: praten met de bots via GPT-Live"><input type="checkbox" data-v ${r.voice_beta ? 'checked' : ''}><span>Spraak (beta)</span></label>
+      <button class="btn sm" data-o>Overzicht</button>
       <button class="btn sm" data-m>Leden</button>
       <button class="btn sm ${r.archived ? '' : 'danger'}" data-a>${r.archived ? 'Terugzetten' : 'Archiveren'}</button></div></div>`);
     row.querySelector('[data-m]').onclick = guard(() => adminMembers(r));
+    row.querySelector('[data-o]').onclick = guard(() => showOverview(r.id));
     row.querySelector('[data-v]').onchange = guard(async (ev) => {
       await api(`/api/admin/projects/${r.id}`, { method: 'PATCH', body: { voice_beta: ev.target.checked } });
       r.voice_beta = ev.target.checked;
@@ -2174,3 +2183,72 @@ async function start() {
 }
 
 start();
+
+// ---------------------------------------------------------------- project overview (owners and admins)
+// Members, bots, model costs (since usage was recorded), and from DevOps/GitHub with the viewer's own token: repos,
+// pipeline runs with a link to their log, open work items/issues. The provider part loads after the rest.
+const usd = (n) => (n >= 100 ? `$${n.toFixed(0)}` : n >= 1 ? `$${n.toFixed(2)}` : n > 0 ? `$${n.toFixed(4)}` : '$0');
+const kTok = (n) => (n >= 1e6 ? `${(n / 1e6).toFixed(1)}M` : n >= 1e3 ? `${(n / 1e3).toFixed(0)}k` : String(n));
+const costLine = (c) => `${c.calls} ${c.calls === 1 ? 'aanroep' : 'aanroepen'} · ${kTok(c.input_tokens)} tokens in / ${kTok(c.output_tokens)} uit${c.unpriced_calls ? ` · ${c.unpriced_calls} zonder bekende prijs` : ''}`;
+const runTag = (r) => {
+  const res = r.result || r.status;
+  const cls = ['succeeded', 'success'].includes(res) ? 'ok'
+    : ['failed', 'failure', 'canceled', 'cancelled', 'partiallySucceeded', 'timed_out'].includes(res) ? 'warn' : '';
+  return `<span class="tag ${cls}">${esc(res || '?')}</span>`;
+};
+const extLink = (url, text) => (url ? `<a href="${esc(url)}" target="_blank" rel="noopener">${text}</a>` : text);
+
+async function showOverview(pid) {
+  const o = await api(`/api/projects/${pid}/overview`);
+  // An owner's own project: open it too, so the sidebar shows it (an admin may look at a project without being a member).
+  if (S.projects.some((x) => x.id === pid) && (!S.project || S.project.id !== pid)) await openProject(pid, null, { chat: false });
+  navStart(); S.view = 'overview'; S.overviewId = pid; S.overviewName = o.project.name; render();
+  const p = o.project; const c = o.costs;
+  $('#col').innerHTML = `<div class="page"><h1>${esc(p.name)} ${p.archived ? '<span class="tag warn">gearchiveerd</span>' : ''}</h1>
+    <p class="muted">${p.description ? esc(p.description) + '<br>' : ''}Aangemaakt ${esc(fmtDate(p.created_at))}${p.last_used_at ? ` · laatst gebruikt ${esc(fmtDate(p.last_used_at))}` : ''} · projectcomputer ${p.memory_gb} GB</p>
+    <p class="muted" id="ovScmLink"></p>
+    <h2>Kosten (modelgebruik)</h2><div id="ovCost"></div>
+    <h2>Gebruikers (${o.members.length})</h2><div id="ovMembers"></div>
+    <h2>Bots (${o.bots.filter((b) => !b.deleted).length})</h2><div id="ovBots"></div>
+    <h2>Repo's</h2><div id="ovRepos" class="none">Laden ...</div>
+    <h2>Deployments (pipeline-runs)</h2><div id="ovRuns" class="none">Laden ...</div>
+    <h2>Open issues en werkitems</h2><div id="ovIssues" class="none">Laden ...</div></div>`;
+  const cost = $('#ovCost');
+  if (!c.total.calls) cost.append(h(`<div class="none">Nog geen modelgebruik vastgelegd; de kosten worden bijgehouden vanaf deze versie.</div>`));
+  else {
+    for (const [label, v] of [['Deze maand', c.this_month], ['Vorige maand', c.last_month], [`Totaal sinds ${fmtDate(c.since)}`, c.total]]) {
+      cost.append(h(`<div class="li"><div class="tx">${esc(label)}<small>${costLine(v)}</small></div><b>${usd(v.cost_usd)}</b></div>`));
+    }
+    if (c.per_model.length > 1) cost.append(h(`<div class="li"><div class="tx">Per model<small>${c.per_model.map((m) => `${esc(m.model)}: ${m.unpriced_calls === m.calls ? 'prijs onbekend' : usd(m.cost_usd)}`).join(' · ')}</small></div></div>`));
+    if (c.per_month.length > 1) cost.append(h(`<div class="li"><div class="tx">Per maand<small>${c.per_month.map((m) => `${esc(m.month)}: ${usd(m.cost_usd)}`).join(' · ')}</small></div></div>`));
+    cost.append(h(`<p class="muted" style="font-size:12.5px">Schatting in USD tegen de lijstprijs per model; de factuur van de AI Foundry is leidend. Coding bots: het totaal dat Claude Code per run meldt.</p>`));
+  }
+  const mem = $('#ovMembers');
+  for (const m of o.members) mem.append(h(`<div class="li"><span class="av">${initials(m.name || m.email)}</span><div class="tx">${esc(m.name || m.email)}${m.role === 'owner' ? ' <span class="tag">eigenaar</span>' : ''}<small>${m.handle ? '@' + esc(m.handle) + ' · ' : ''}${esc(m.email)}</small></div></div>`));
+  const bots = $('#ovBots');
+  if (!o.bots.length) bots.append(h(`<div class="none">Geen bots.</div>`));
+  for (const b of o.bots) {
+    bots.append(h(`<div class="li"><div class="tx">${esc(b.name)} <span class="muted">@${esc(b.handle)}</span>${b.deleted ? ' <span class="tag">verwijderd</span>' : ''}<small>${b.kind === 'coding' ? 'coding bot' : 'chatbot'} · ${esc(b.model || '?')} · ${b.turns} ${b.turns === 1 ? 'beurt' : 'beurten'}${b.last_turn_at ? `, laatst ${esc(fmtDate(b.last_turn_at))}` : ''}</small></div><b>${usd(b.cost_usd)}</b></div>`));
+  }
+  const parts = ['ovRepos', 'ovRuns', 'ovIssues'];
+  if (!p.scm_provider) {
+    for (const id of parts) $('#' + id).textContent = 'Dit project is niet gekoppeld aan Azure DevOps of GitHub (Instellingen, Repo\'s).';
+    return;
+  }
+  let scm;
+  try { scm = await api(`/api/projects/${pid}/overview/scm`); } catch (e) {
+    for (const id of parts) { const el = $('#' + id); if (el) el.textContent = e.message; }
+    return;
+  }
+  if (S.view !== 'overview' || S.overviewId !== pid) return; // navigated away meanwhile
+  const fill = (id, part, empty, row) => {
+    const box = $('#' + id); box.className = ''; box.replaceChildren();
+    if (part.error) box.append(h(`<div class="none">${esc(part.error)}</div>`));
+    else if (!part.items.length) box.append(h(`<div class="none">${empty}</div>`));
+    for (const it of part.items) box.append(h(row(it)));
+  };
+  $('#ovScmLink').innerHTML = extLink(scm.url, `${scm.provider === 'github' ? 'GitHub' : 'Azure DevOps'}: ${esc(scm.org)}${scm.provider === 'github' ? '' : ' / ' + esc(scm.project)}`);
+  fill('ovRepos', scm.repos, 'Geen repo\'s.', (r) => `<div class="li"><div class="tx">${extLink(r.url, esc(r.name))}<small>${r.default_branch ? 'standaard: ' + esc(r.default_branch) : ''}</small></div></div>`);
+  fill('ovRuns', scm.runs, 'Nog geen pipeline-runs.', (r) => `<div class="li"><div class="tx">${extLink(r.url, esc(r.pipeline) + (r.number ? ' ' + esc(r.number) : ''))} ${runTag(r)}<small>${esc(r.branch || '')}${r.by ? ' · ' + esc(r.by) : ''}${r.started_at ? ' · ' + esc(fmtDate(r.started_at)) : ''}</small></div><div class="li-act">${extLink(r.log_url, 'Log')}</div></div>`);
+  fill('ovIssues', scm.issues, 'Geen open issues.', (i) => `<div class="li"><div class="tx">${extLink(i.url, esc(i.title))}<small>${esc(i.type)} · ${esc(i.state)}${i.assigned_to ? ' · ' + esc(i.assigned_to) : ''}${i.updated_at ? ' · ' + esc(fmtDate(i.updated_at)) : ''}</small></div></div>`);
+}

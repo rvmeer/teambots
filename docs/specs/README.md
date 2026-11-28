@@ -10,6 +10,7 @@ Wat TeamBots doet, per feature: gedrag, regels en waar het in de code zit. Ontwe
 | [coding-bots.md](coding-bots.md) | Claude Code, bridge, parallelle runs, worktrees |
 | [repos.md](repos.md) | Azure DevOps en GitHub, `ScmProvider`, git-worker |
 | [bestanden-en-diagrammen.md](bestanden-en-diagrammen.md) | Uploads, bestanden-pagina, draw.io-editor, Documenten (md-editor met opmerkingen) |
+| [projectoverzicht.md](projectoverzicht.md) | Overzicht per project: kosten, gebruikers, bots, repo's, deployments, issues |
 | [api-v1.md](api-v1.md) | Read-only API voor assistenten |
 | [mcp.md](mcp.md) | MCP-server op `/mcp`, API-keys, OAuth, `chat_post`, beveiliging |
 | [spraak.md](spraak.md) | Spraak (beta): praten met een bot via GPT-Live |
