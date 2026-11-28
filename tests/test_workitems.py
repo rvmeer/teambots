@@ -72,6 +72,24 @@ def _pr(pid, status="active", title="Iets", description="", relation=False):
             "sourceRefName": "refs/heads/bot/code/x", "repository": {"name": "teambots"}}
 
 
+@pytest.fixture(autouse=True)
+def _no_claim_wait(monkeypatch):
+    monkeypatch.setattr(workitems, "CLAIM_SECONDS", 0)
+
+
+def test_claim_skips_an_item_synced_just_now(login, ado, monkeypatch):
+    (a,), pid, chat = setup_project(login, "a@ict.nl")
+    _set_scm(pid)
+    a.post(f"/api/chats/{chat}/work-items", json={"ref": "123"})
+    ado.prs.append(_pr(5, title="AB#123"))
+    monkeypatch.setattr(workitems, "CLAIM_SECONDS", 300)  # just linked: another process synced it
+    _sync()
+    assert ado.patches == []
+    monkeypatch.setattr(workitems, "CLAIM_SECONDS", 0)
+    _sync()
+    assert ado.items[123]["state"] == "Committed"
+
+
 def _sync():
     return asyncio.run(workitems.sync_all())
 

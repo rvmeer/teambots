@@ -10,8 +10,8 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
 from . import agent, auth, config, db, github_auth, telemetry
-from .api import (admin, bots, chats, discovery, docs, events, files, models, overview, project_secrets, projects, scm,
-                  screen, tree, v1, voice)
+from .api import (admin, bots, chats, discovery, docs, events, files, models, overview, project_secrets, projects,
+                  schedules, scm, screen, tree, v1, voice)
 from .mcp import keys as mcp_keys, oauth as mcp_oauth, server as mcp_server
 
 STATIC = Path(__file__).parent / "static"
@@ -65,6 +65,8 @@ async def _lifespan(app: FastAPI):
     task = asyncio.create_task(_idle_loop())
     from . import workitems
     sync_task = asyncio.create_task(workitems.sync_loop())
+    from .schedules import loop as planner_loop
+    planner = asyncio.create_task(planner_loop())  # planned tasks; safe in more than one process (claim)
     bridge_server = None
     if os.environ.get("TB_BRIDGE") == "1":  # on the VM; the port is published on the tb-sandbox gateway only
         import uvicorn
@@ -77,6 +79,7 @@ async def _lifespan(app: FastAPI):
     agent.begin_shutdown()
     task.cancel()
     sync_task.cancel()
+    planner.cancel()
     if bridge_server is not None:
         bridge_server.should_exit = True
         await bridge_task
@@ -91,8 +94,8 @@ def create_app() -> FastAPI:
     agent.abandon_unfinished_turns()
     app.include_router(auth.router)
     app.include_router(github_auth.router)
-    for module in (projects, project_secrets, admin, events, models, bots, chats, files, docs, scm, tree, screen, v1,
-                   voice, overview):
+    for module in (projects, project_secrets, admin, events, models, bots, chats, schedules, files, docs, scm, tree,
+                   screen, v1, voice, overview):
         app.include_router(module.router)
     app.include_router(v1.pages)
     app.include_router(mcp_keys.router)

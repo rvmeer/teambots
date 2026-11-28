@@ -1,6 +1,6 @@
 # Werkitems en issues bij chats
 
-Een chat kan gekoppeld zijn aan een Azure DevOps-werkitem of een GitHub-issue; de status van het item volgt dan de pull requests. Ontwerpkeuzes: [besluit 025](../decisions/025-chats-en-werkitems.md).
+Een chat kan gekoppeld zijn aan een Azure DevOps-werkitem of een GitHub-issue; de status van het item volgt dan de pull requests. Ontwerpkeuzes: [besluit 026](../decisions/026-chats-en-werkitems.md).
 
 ## Koppelen
 - **Chatmenu ⋯ → Werkitems…** (GitHub: Issues…): lijst met gekoppelde items (status, PR's, fout) en een veld om te koppelen: `AB#123`, `123`, of de link; op GitHub `repo#12`, `#12` (bij één repo) of de link. Ontkoppelen kan daar ook. Elk lid mag het; niet in een gearchiveerde chat.

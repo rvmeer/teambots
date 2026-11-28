@@ -1,6 +1,6 @@
 # Plan: chats en werkitems, vervolg
 
-Advies uit chat #62 (opus, 28-11-2026). Stap 1 en 2 zijn gebouwd: [besluit 025](../decisions/025-chats-en-werkitems.md), [spec](../specs/werkitems.md). Keuzes van Koen: na de merge direct Done; niet elke chat krijgt een item; OKR-items vallen erbuiten.
+Advies uit chat #62 (opus, 28-11-2026). Stap 1 en 2 zijn gebouwd: [besluit 026](../decisions/026-chats-en-werkitems.md), [spec](../specs/werkitems.md). Keuzes van Koen: na de merge direct Done; niet elke chat krijgt een item; OKR-items vallen erbuiten.
 
 Nog te bouwen, elk een eigen PR:
 3. **Besluiten terugschrijven**: na een besluit of merge zet de bot een korte samenvatting als comment bij het item, met link naar de chat. (De statusregel in de geschiedenis is er al.)

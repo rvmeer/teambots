@@ -1,4 +1,4 @@
-# Besluit 025: chats gekoppeld aan werkitems, status volgt de PR's
+# Besluit 026: chats gekoppeld aan werkitems, status volgt de PR's
 
 - **Status:** gebouwd, stap 1 en 2 van het plan (Koen, chat #62, 28-11)
 - **Code:** `app/workitems.py`, `ChatWorkItem` in `app/db.py`, endpoints in `app/api/chats.py`, tool `link_work_item` in `app/scm/tools.py`, `workItemChips`/`workItemsDialog` in `app/static/app.js`

@@ -28,4 +28,5 @@ Elk besluit is een los bestand: context, besluit, gevolgen, en waar het in de co
 | [022](022-mcp-server-met-api-keys.md) | MCP-server voor assistenten met persoonlijke API-keys | 27-11 | #33 mcp + oauth |
 | [023](023-alleen-at-als-de-bot-iets-moet-doen.md) | `@handle` alleen als de bot iets moet doen | 27-11 | #45 documentatie |
 | [024](024-projectgeheimen.md) | Geheimen voor bots via Instellingen, niet via de chat | 27-11 | secrets |
-| [025](025-chats-en-werkitems.md) | Chats gekoppeld aan werkitems, status volgt de PR's | 28-11 | #62 |
+| [025](025-geplande-opdrachten.md) | Geplande opdrachten (cron en eenmalig) als gewone berichten | 27/28-11 | #50 cron support |
+| [026](026-chats-en-werkitems.md) | Chats gekoppeld aan werkitems, status volgt de PR's | 28-11 | #62 |

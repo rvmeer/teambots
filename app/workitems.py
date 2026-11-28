@@ -28,6 +28,7 @@ from . import auth, config, db, events
 log = logging.getLogger(__name__)
 
 SYNC_SECONDS = 600
+CLAIM_SECONDS = 300  # an item synced this recently is skipped: during a deploy two app processes run a round
 PR_SCAN = 100  # most recent pull requests read per Azure DevOps project / GitHub repo per round
 TITLE_MAX = 200
 
@@ -376,6 +377,8 @@ async def sync_all() -> int:
                             .order_by(db.ChatWorkItem.project_id, db.ChatWorkItem.id)).all()
         rnd = _Round()
         for w in rows:
+            if not _claim(session, w):
+                continue
             try:
                 await sync_item(session, w, rnd)
             except auth.ReloginRequired:
@@ -386,6 +389,21 @@ async def sync_all() -> int:
                 log.exception("work item %s sync failed", w.id)
                 _failed(session, w, f"fout: {e}")
         return len(rows)
+
+
+def _claim(session: Session, w: db.ChatWorkItem) -> bool:
+    """Takes the item for this round with a conditional UPDATE, so another process does not handle it too."""
+    from datetime import timedelta
+    from sqlalchemy import or_, update
+    now = db.now()
+    r = session.exec(update(db.ChatWorkItem).where(
+        db.ChatWorkItem.id == w.id, db.ChatWorkItem.done_at == None,  # noqa: E711
+        or_(db.ChatWorkItem.synced_at == None,  # noqa: E711
+            db.ChatWorkItem.synced_at <= now - timedelta(seconds=CLAIM_SECONDS)))
+        .values(synced_at=now))
+    session.commit()
+    session.refresh(w)
+    return r.rowcount == 1
 
 
 def _failed(session: Session, w: db.ChatWorkItem, error: str) -> None:

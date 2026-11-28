@@ -836,9 +836,94 @@ function chatMenu(anchor, chat) {
   popMenu(anchor, [
     ['Hernoemen', () => renameChatDialog(chat)],
     ...(S.project.scm ? [[S.project.scm.provider === 'github' ? 'Issues…' : 'Werkitems…', () => workItemsDialog(chat)]] : []),
+    ['Gepland', () => guard(schedulesDialog)(chat)],
     chat.archived ? ['Terughalen', () => unarchiveChat(chat)] : ['Archiveren', () => archiveChatDialog(chat)],
     ...(chat.can_delete ? [['Verwijderen', () => deleteChatDialog(chat)]] : []),
   ]);
+}
+
+// ---------------------------------------------------------------- planned tasks (app/schedules.py)
+// Per chat: what is planned, switch on/off, run now, delete; and a form to plan a new task. A run is a message
+// from whoever planned it, with @bot in front.
+const SCHEDULE_PRESETS = [
+  ['werkdagen', 'Elke werkdag', (h, m) => `${m} ${h} * * 1-5`],
+  ['dagelijks', 'Elke dag', (h, m) => `${m} ${h} * * *`],
+  ['maandag', 'Elke maandag', (h, m) => `${m} ${h} * * 1`],
+  ['vrijdag', 'Elke vrijdag', (h, m) => `${m} ${h} * * 5`],
+  ['uur', 'Elk uur (werkdagen 8-18)', (h, m) => `${m} 8-18 * * 1-5`],
+  ['eenmalig', 'Eenmalig', null],
+  ['cron', 'Eigen cron', null],
+];
+
+async function schedulesDialog(chat) {
+  const rows = await api(`/api/projects/${S.project.id}/schedules?chat_id=${chat.id}`);
+  const bots = S.bots.filter((b) => !b.deleted_at);
+  const item = (s) => `<div class="sched ${s.enabled ? '' : 'off'}" data-sid="${s.id}">
+      <div><b>@${esc(s.bot ? s.bot.handle : '?')}</b> · ${esc(s.cron ? s.description : `eenmalig ${s.run_at}`)}${s.enabled ? '' : ' · <i>uit</i>'}</div>
+      <div class="muted small">${esc(s.content.length > 160 ? s.content.slice(0, 160) + '…' : s.content)}</div>
+      <div class="muted small">door ${esc(s.creator)}${s.enabled && s.upcoming.length ? ` · volgende: ${esc(s.upcoming.join(', '))}` : ''}${s.last_run_at ? ` · laatst: ${timeOf(s.last_run_at)} (${esc(s.last_status || '?')})` : ''}${s.note ? ` · ${esc(s.note)}` : ''}</div>
+      <div class="sched-act">
+        ${s.can_edit || (s.can_manage && s.enabled) ? `<button type="button" class="btn" data-a="toggle">${s.enabled ? 'Uitzetten' : 'Aanzetten'}</button>` : ''}
+        ${s.can_edit ? '<button type="button" class="btn" data-a="run">Nu draaien</button>' : ''}
+        ${s.can_manage ? '<button type="button" class="btn danger" data-a="del">Verwijderen</button>' : ''}
+      </div></div>`;
+  const now = new Date(Date.now() + 3600e3);
+  const local = new Date(now.getTime() - now.getTimezoneOffset() * 60e3).toISOString().slice(0, 16);
+  const d = dialog(`Gepland in # ${chat.name}`, `
+    <div class="schedlist">${rows.map(item).join('') || '<p class="muted">Nog niets gepland in deze chat.</p>'}</div>
+    ${chat.archived ? '' : `<h3>Nieuwe opdracht</h3>
+    <label class="field"><span>Bot</span><select name="bot">${bots.map((b) => `<option value="${b.id}">${esc(b.name)} (@${esc(b.handle)})</option>`).join('')}</select></label>
+    <label class="field"><span>Opdracht</span><textarea name="content" rows="3" placeholder="Bijv. vat de pull requests van gisteren samen"></textarea>
+      <small>De bot krijgt alleen deze tekst en de chat; schrijf hem als volledige opdracht. Hij draait namens jou.</small></label>
+    <label class="field"><span>Wanneer</span><select name="preset">${SCHEDULE_PRESETS.map(([k, l]) => `<option value="${k}">${esc(l)}</option>`).join('')}</select></label>
+    <label class="field" data-w="time"><span>Tijd</span><input type="time" name="time" value="08:00"></label>
+    <label class="field" data-w="once" hidden><span>Moment</span><input type="datetime-local" name="run_at" value="${local}"></label>
+    <label class="field" data-w="cron" hidden><span>Cron (minuut uur dag maand weekdag, 0 = zondag)</span><input name="cron" placeholder="0 8 * * 1-5"></label>
+    <p class="muted small" data-preview></p>`}`, chat.archived || !bots.length ? {} : {
+    ok: 'Plannen',
+    onOk: async (dl) => {
+      const v = (n) => dl.querySelector(`[name=${n}]`).value;
+      const body = { bot_id: Number(v('bot')), content: v('content') };
+      const when = schedWhen(dl);
+      if (when.run_at) body.run_at = when.run_at; else body.cron = when.cron;
+      await api(`/api/chats/${chat.id}/schedules`, { method: 'POST', body });
+      toast('Gepland');
+    },
+  });
+  for (const b of d.querySelectorAll('.sched button')) {
+    b.onclick = guard(async () => {
+      const id = Number(b.closest('.sched').dataset.sid); const s = rows.find((x) => x.id === id);
+      if (b.dataset.a === 'toggle') await api(`/api/schedules/${id}`, { method: 'PATCH', body: { enabled: !s.enabled } });
+      if (b.dataset.a === 'run') { await api(`/api/schedules/${id}/run`, { method: 'POST' }); toast('Gestart'); }
+      if (b.dataset.a === 'del') { if (!confirm('Deze geplande opdracht verwijderen?')) return; await api(`/api/schedules/${id}`, { method: 'DELETE' }); }
+      d.close(); await schedulesDialog(chat);
+    });
+  }
+  const preset = d.querySelector('[name=preset]');
+  if (!preset) return;
+  const update = async () => {
+    const k = preset.value;
+    d.querySelector('[data-w=time]').hidden = k === 'eenmalig' || k === 'cron';
+    d.querySelector('[data-w=once]').hidden = k !== 'eenmalig';
+    d.querySelector('[data-w=cron]').hidden = k !== 'cron';
+    const out = d.querySelector('[data-preview]'); const w = schedWhen(d);
+    if (!w.cron) { out.textContent = ''; return; }
+    try {
+      const r = await api(`/api/schedules/preview?cron=${encodeURIComponent(w.cron)}`);
+      out.textContent = `Volgende keren: ${r.upcoming.join(', ')} (${r.timezone})`;
+    } catch (e) { out.textContent = e.message; }
+  };
+  for (const n of ['preset', 'time', 'cron']) d.querySelector(`[name=${n}]`).addEventListener('change', update);
+  d.querySelector('[name=cron]').addEventListener('input', update);
+  update();
+}
+
+function schedWhen(d) {
+  const k = d.querySelector('[name=preset]').value;
+  if (k === 'eenmalig') return { run_at: d.querySelector('[name=run_at]').value };
+  if (k === 'cron') return { cron: d.querySelector('[name=cron]').value.trim() };
+  const [hh, mm] = (d.querySelector('[name=time]').value || '08:00').split(':').map(Number);
+  return { cron: SCHEDULE_PRESETS.find(([x]) => x === k)[2](hh, mm) };
 }
 
 function archiveChatDialog(chat) {
@@ -1027,7 +1112,7 @@ function renderMessage(m) {
   const isBot = m.author.type === 'bot';
   const mine = !isBot && m.author.id === S.me.id;
   const el = h(`<div data-mid="${m.id}" class="msg ${isBot ? 'bot' : 'user'} ${mine ? 'mine' : ''} ${m.kind === 'error' ? 'error' : ''} ${!mine && mentionsMe(m.content) ? 'tome' : ''}">
-    <div class="who"><span class="av ${isBot ? 'bot' : ''}">${initials(m.author.name)}</span>${esc(m.author.name)}${m.meta && m.meta.via && m.meta.via.client === 'spraak' ? ' <span class="muted" title="Ingesproken">🎙</span>' : ''}<time>${timeOf(m.created_at)}</time></div>
+    <div class="who"><span class="av ${isBot ? 'bot' : ''}">${initials(m.author.name)}</span>${esc(m.author.name)}${m.meta && m.meta.via && m.meta.via.client === 'spraak' ? ' <span class="muted" title="Ingesproken">🎙</span>' : ''}${m.meta && m.meta.schedule && m.meta.schedule.description ? ` <span class="muted" title="Geplande opdracht ${m.meta.schedule.id}: ${esc(m.meta.schedule.description)}">🕒 gepland</span>` : ''}<time>${timeOf(m.created_at)}</time></div>
     <div class="body"></div></div>`);
   el.querySelector('.body').innerHTML = md(m.content);
   markAutoMention(el, m);
