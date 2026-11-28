@@ -179,26 +179,6 @@ Manage the VM with `az vm run-command invoke -g rg-teambots -n vm-teambots --com
 
 ## Roadmap
 
-Platform
-- App on Azure Container Apps; project computers stay on the VM.
-- Migration to AKS: project computers as pods, Pod Sandboxing.
+The roadmap lives in one place: Azure DevOps, Epic [333053 "TeamBots roadmap"](https://dev.azure.com/ictnv/Center%20of%20Innovation/_workitems/edit/333053) with its Features and backlog items (tag `TeamBots`; [all of them with their state](https://dev.azure.com/ictnv/Center%20of%20Innovation/_queries/query/?wiql=SELECT%20%5BSystem.Id%5D%2C%5BSystem.WorkItemType%5D%2C%5BSystem.Title%5D%2C%5BSystem.State%5D%2C%5BSystem.ChangedDate%5D%20FROM%20WorkItems%20WHERE%20%5BSystem.TeamProject%5D%20%3D%20%40project%20AND%20%5BSystem.Tags%5D%20CONTAINS%20%27TeamBots%27%20AND%20%5BSystem.State%5D%20%3C%3E%20%27Removed%27%20ORDER%20BY%20%5BSystem.State%5D%2C%5BSystem.ChangedDate%5D%20DESC)). It is not copied here, so it cannot run behind.
 
-Source control
-- Narrower Azure DevOps scopes (`vso.project`, `vso.code_write`, `vso.work_write`, `vso.build_execute`) instead of `user_impersonation`. Tried once and reverted: the app registration only has admin consent for `user_impersonation`.
-- A Bitbucket provider (Atlassian) next to Azure DevOps and GitHub; more than one DevOps project per TeamBots project.
-
-Bots and chats
-- One kind of bot: drop the chat/coding choice; a bot answers itself and hands real code or repo work to Claude Code in the same chat (proposal, awaiting a decision).
-- Private chats.
-- Bots that decide for themselves whether to respond, without `@handle`.
-- An Overview bot (personal bot with its own computer).
-- MCP servers for chat bots (coding bots already use the app's MCP bridge).
-- Knowledge base in git, bot memory, skills, learning from conversations.
-- Secrets per project.
-
-Insight and access
-- A cost overview in the app and budgets (cost metrics already go to Application Insights).
-- An activity feed.
-- App roles in Entra and a group filter for sign-in.
-- Voice.
-- Write access in the external API: `/api/v1` is read-only; the MCP server at `/mcp` can already post to chats.
+A chat about a roadmap item is linked to it (chat menu ⋯ → Werkitems…), and the item's state follows the pull requests: Committed while a PR that mentions `AB#<id>` is open, Done after the merge. See [docs/specs/werkitems.md](docs/specs/werkitems.md).

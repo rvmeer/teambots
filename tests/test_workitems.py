@@ -20,13 +20,28 @@ class FakeAdo:
                             "relations": []}}
         self.prs: list[dict] = []
         self.patches: list = []
+        self.tagged: list[int] = []
 
     def handler(self, request: httpx.Request) -> httpx.Response:
         path = unquote(request.url.path)
         if not request.headers.get("authorization", "").startswith("Bearer token-"):
             return httpx.Response(401)
         if path.endswith("/_apis/git/pullrequests"):
-            return httpx.Response(200, json={"value": self.prs})
+            status = request.url.params.get("searchCriteria.status", "all")
+            return httpx.Response(200, json={"value": [p for p in self.prs if status in ("all", p["status"])]})
+        if path.endswith("/workitems") and "/pullRequests/" in path:
+            pid = int(path.split("/pullRequests/")[1].split("/")[0])
+            pr = next(p for p in self.prs if p["pullRequestId"] == pid)
+            return httpx.Response(200, json={"value": [{"id": str(i)} for i in pr.get("refs", [])]})
+        if path.endswith("/_apis/wit/wiql"):
+            return httpx.Response(200, json={"workItems": [{"id": i} for i in self.tagged]})
+        if path.endswith("/_apis/wit/workitems"):
+            ids = [int(i) for i in request.url.params.get("ids", "").split(",") if i]
+            return httpx.Response(200, json={"value": [
+                {"id": i, "fields": {"System.Title": self.items[i]["title"], "System.State": self.items[i]["state"],
+                                     "System.WorkItemType": self.items[i]["type"],
+                                     "System.ChangedDate": self.items[i].get("changed", "2026-11-28T09:00:00Z")}}
+                if i in self.items else None for i in ids]})
         if "/_apis/git/pullrequests/" in path:
             pr = next((p for p in self.prs if p["pullRequestId"] == int(path.rsplit("/", 1)[-1])), None)
             return httpx.Response(200, json=pr) if pr else httpx.Response(404)
@@ -43,7 +58,7 @@ class FakeAdo:
             if request.method == "PATCH":
                 ops = json.loads(request.content)
                 self.patches.append(ops)
-                item["state"] = next(o["value"] for o in ops if o["path"] == "/fields/System.State")
+                item["state"] = next((o["value"] for o in ops if o["path"] == "/fields/System.State"), item["state"])
             return httpx.Response(200, json={"id": wid, "relations": item["relations"], "fields": {
                 "System.Title": item["title"], "System.State": item["state"],
                 "System.WorkItemType": item["type"]}})
@@ -67,9 +82,10 @@ def _set_scm(pid, provider="azure-devops", org="ictnv", project="Center of Innov
         s.commit()
 
 
-def _pr(pid, status="active", title="Iets", description="", relation=False):
+def _pr(pid, status="active", title="Iets", description="", refs=(), closed="2026-11-28T08:00:00Z"):
     return {"pullRequestId": pid, "status": status, "title": title, "description": description,
-            "sourceRefName": "refs/heads/bot/code/x", "repository": {"name": "teambots"}}
+            "sourceRefName": "refs/heads/bot/code/x", "repository": {"name": "teambots", "id": "r1"},
+            "refs": list(refs), "closedDate": closed if status != "active" else None}
 
 
 @pytest.fixture(autouse=True)
@@ -266,3 +282,72 @@ def test_github_issue_closed_after_merge(login, gh):
     assert gh.issue["state"] == "closed"
     assert ("POST", "/repos/acme/web/issues/12/comments") in gh.calls
     assert _chat(a, pid, chat)["work_items"][0]["done"]
+
+
+# --- notes, archive, weekly report (steps 3 and 5) ---
+
+def test_bot_writes_a_note_to_the_item(login, ado, agent_env):
+    (a,), pid, chat = setup_project(login, "a@ict.nl")
+    _set_scm(pid)
+    make_bot(a, pid, scm_enabled=True, auto_approve=True)
+    a.post(f"/api/chats/{chat}/work-items", json={"ref": "AB#123"})
+    a.post(f"/api/chats/{chat}/messages", json={"content": "@dev " + tool(
+        "work_item_note", text="Besloten: <b>direct</b> naar Done.\nGeen tussenstap.")})
+    wait_for(lambda: bot_texts(a, chat))
+    (ops,) = ado.patches
+    assert ops[0]["path"] == "/fields/System.History"
+    note = ops[0]["value"]
+    assert "&lt;b&gt;direct&lt;/b&gt;" in note and "<br>Geen tussenstap" in note and f"chat={chat}" in note
+    assert "<i>Dev namens a, chat" in note
+    assert ado.items[123]["state"] == "New"
+    assert any(m["kind"] == "notice" and "notitie bij AB#123" in m["content"] for m in messages(a, chat))
+
+
+def test_note_without_item_is_refused(login, ado):
+    (a,), pid, chat = setup_project(login, "a@ict.nl")
+    _set_scm(pid)
+    with Session(db.get_engine()) as s:
+        c, u, b = s.get(db.Chat, chat), s.get(db.User, 1), db.Bot(project_id=pid, name="B", handle="b")
+        with pytest.raises(ValueError, match="geen gekoppeld item"):
+            asyncio.run(workitems.add_note(s, c, u, b, "x"))
+
+
+def test_archiving_with_an_open_item_says_so(login, ado):
+    (a,), pid, chat = setup_project(login, "a@ict.nl")
+    _set_scm(pid)
+    a.post(f"/api/chats/{chat}/work-items", json={"ref": "123"})
+    a.post(f"/api/chats/{chat}/archive")
+    assert any(m["kind"] == "notice" and m["content"].startswith("Gearchiveerd terwijl")
+               for m in messages(a, chat))
+
+
+def test_weekly_report(login, ado):
+    from app import workitem_report
+    (a,), pid, chat = setup_project(login, "a@ict.nl")
+    _set_scm(pid)
+    ado.items |= {200: {"title": "Oud plan", "state": "New", "type": "Product Backlog Item", "relations": [],
+                        "changed": "2026-09-01T00:00:00Z"},
+                  201: {"title": "Vergeten", "state": "Committed", "type": "Product Backlog Item", "relations": []},
+                  202: {"title": "Klaar", "state": "Done", "type": "Product Backlog Item", "relations": []}}
+    ado.tagged = [200]
+    ado.prs += [_pr(10, status="completed", title="Iets AB#201"), _pr(11, status="completed", refs=[202]),
+                _pr(12, status="completed", title="AB#201 oud", closed="2026-10-01T00:00:00Z")]
+    a.post(f"/api/chats/{chat}/work-items", json={"ref": "123"})
+    other = a.post(f"/api/projects/{pid}/chats", json={"name": "druk"}).json()["id"]
+    with Session(db.get_engine()) as s:
+        for i in range(16):
+            s.add(db.Message(chat_id=other, author_user_id=1, content=f"m{i}"))
+        s.commit()
+    a.post(f"/api/chats/{chat}/archive")
+    with Session(db.get_engine()) as s:
+        text = asyncio.run(workitem_report.report(s, s.get(db.Project, pid), s.get(db.User, 1), 7, "TeamBots"))
+    assert "PR 10" in text and "AB#201 Vergeten" in text and "PR 12" not in text and "AB#202" not in text
+    assert "AB#200 Oud plan" in text and "01-09-2026" in text
+    assert "is gearchiveerd" in text and "AB#123" in text
+    assert "druk: 16 berichten" in text and "algemeen" not in text.split("Drukke chats")[1]
+
+
+def test_report_tool_needs_no_approval_note_does():
+    from app.scm.tools import scm_approval_policy
+    assert scm_approval_policy("work_item_report", {}) == "never"
+    assert scm_approval_policy("work_item_note", {}) == "default"

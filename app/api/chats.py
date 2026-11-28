@@ -178,6 +178,7 @@ async def archive_chat(chat_id: int, user: db.User = Depends(current_user), sess
         c.archived_at = db.now()
         session.add(c)
         session.commit()
+        workitems.archived_notice(session, c)
     await agent.stop_chat_turns(c.id)
     events.publish(p.id, {"type": "chats"})
     return chat_out(session, c, user)
