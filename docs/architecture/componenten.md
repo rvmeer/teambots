@@ -20,9 +20,10 @@
 | `sandbox/` | `base.py` (interface), `docker.py` (via sandboxd), `local.py` (ontwikkeling, tmux) |
 | `sandboxd.py` | Daemon met de Docker-socket: containers, exec, git-workers, geheugen/CPU |
 | `idle.py` | Stopt projectcomputers na `TB_IDLE_MINUTES` |
+| `schedules.py` | Geplande opdrachten: cron-regels, de planner (elke 30 s, claimen, overslaan, pauzeren) en de tools `schedule_*` via `chat_tools.py` |
 | `telemetry.py` | OpenTelemetry naar Application Insights |
 | `events.py` | SSE-events naar de browser |
-| `api/` | REST: `projects`, `chats`, `bots`, `files`, `docs` (Documenten), `tree`, `scm`, `admin`, `models`, `events`, `v1` (read-only API), `discovery` (OpenAPI, `llms.txt`) |
+| `api/` | REST: `projects`, `chats`, `bots`, `files`, `docs` (Documenten), `tree`, `scm`, `admin`, `models`, `events`, `schedules` (Gepland), `v1` (read-only API), `discovery` (OpenAPI, `llms.txt`) |
 | `mcp/` | MCP-server voor externe assistenten (`server.py`, `tools.py`), API-keys (`keys.py`), OAuth (`oauth.py`), `redact.py` |
 | `static/` | Single-page UI (`app.js`, `docs.js`), PWA (`manifest.webmanifest`, `sw.js`) |
 
