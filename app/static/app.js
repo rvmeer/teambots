@@ -1006,6 +1006,10 @@ function renderStep(m) {
   const [inp, outp] = el.querySelectorAll('pre');
   inp.textContent = JSON.stringify(m.meta.args, null, 2);
   outp.textContent = out;
+  // Claude Code writes an image a tool returned (screenshot, rendered diagram) as `[Image: source: /workspace/…png]`:
+  // show those images under the output.
+  const imgs = [...out.matchAll(/\[Image: source: (\/workspace\/[^\]\n]+?\.(?:png|jpe?g|gif|webp))\]/gi)];
+  if (imgs.length) outp.insertAdjacentHTML('afterend', imgs.map(([, p]) => wsImage('', 'afbeelding', esc(p))).join(''));
   // renderMessages rebuilds the chat on every new step: keep unfolded steps open and where they were scrolled.
   const kept = S.stepOpen[m.id];
   if (kept) {
