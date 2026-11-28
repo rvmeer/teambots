@@ -342,6 +342,28 @@ class DocChat(SQLModel, table=True):
     chat_id: int = Field(foreign_key="chat.id")
 
 
+class Schedule(SQLModel, table=True):
+    """A planned task (schedules.py): at the planned moment the app posts `content` in the chat as the person who
+    created it, with @handle of the bot in front, and the bot starts as if that person had typed it."""
+    id: Optional[int] = Field(default=None, primary_key=True)
+    project_id: int = Field(foreign_key="project.id", index=True)
+    chat_id: int = Field(foreign_key="chat.id", index=True)
+    bot_id: int = Field(foreign_key="bot.id")
+    created_by: int = Field(foreign_key="user.id")  # acts in every run: approvals, DevOps and git
+    cron: str = ""                    # 5 fields (minute hour day month weekday); empty for a one-off task
+    run_at: Optional[datetime] = None  # one-off task: when (UTC)
+    timezone: str = ""                # the cron is read in this zone; empty: config.TIMEZONE
+    content: str = ""
+    enabled: bool = True
+    next_run_at: Optional[datetime] = Field(default=None, index=True)  # UTC; None when there is no next run
+    last_run_at: Optional[datetime] = None
+    last_turn_id: Optional[int] = None
+    failures: int = 0                 # runs in a row that ended in an error
+    note: str = ""                    # why the last planned moment did not run, or why the task was paused
+    created_at: datetime = Field(default_factory=now)
+    deleted_at: Optional[datetime] = None
+
+
 class Usage(SQLModel, table=True):
     """Model tokens and their estimated cost (USD), one row per model call or coding run (usage.py).
     Since the project overview; older use is only in Application Insights."""

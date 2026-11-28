@@ -20,6 +20,7 @@ Architecture, specs and design decisions are in [docs/](docs/README.md) ([archit
 - **Shared project instructions** in `AGENTS.md`.
 - **Other chats**: bots read the other chats of their own project with `list_chats` and `read_chat` (text messages only, no deleted chats, no approval needed); coding bots get them through the bridge's MCP server.
 - **Other chats**: a bot sees only the chat it is addressed in, but can list the chats of its project and read one (`list_chats`, `read_chat`; text messages only, no approval needed). Coding bots get the same tools through the bridge. Every member sees every chat, so this shows nothing the person who addressed the bot could not see.
+- **Planned tasks** (*Gepland* in the chat menu ⋯, `app/schedules.py`): a message that TeamBots posts in a chat on a cron (e.g. every weekday at 08:00) or once, as the person who planned it and with `@bot` in front, so the bot starts as if they had typed it. Every member can plan tasks; bots plan them with `schedule_create` (always with approval), `schedule_list` and `schedule_delete`. At most once per 15 minutes and 20 active tasks per project; a moment is skipped when the previous run is still busy or TeamBots was down; a task pauses itself when its creator left, its bot or chat is gone, or 3 runs in a row failed. See decision 025.
 - **Coding bots** run Claude Code in the project computer instead of TeamBots' own tool loop. Claude Code reaches the AI Foundry and TeamBots only through the app's bridge (`app/bridge.py`), with a token per turn: a proxy for Claude deployments with the app's identity, and an MCP server for approvals (the usual card in the chat) and the DevOps tools. TeamBots admins set the memory of each project computer (2, 4 or 8 GB).
 - **Azure DevOps** (per bot, "Repo's gebruiken"; on by default for a new bot in a project with a repo link, and turned on for the existing bots when a project gets its first link):
   - the REST API (repos, pull requests, work items, pipelines);
@@ -191,7 +192,6 @@ Bots and chats
 - Private chats.
 - Bots that decide for themselves whether to respond, without `@handle`.
 - An Overview bot (personal bot with its own computer).
-- Routines (plan: `docs/plans/geplande-opdrachten.md`).
 - MCP servers for chat bots (coding bots already use the app's MCP bridge).
 - Knowledge base in git, bot memory, skills, learning from conversations.
 - Secrets per project.
