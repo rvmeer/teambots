@@ -10,10 +10,11 @@ back unchanged after a tool call.
 TB_LLM_BASE_URL with TB_LLM_API_KEY points at another server (tests, local demos) using an api-key.
 TB_MODELS (comma-separated) replaces the deployment list.
 
-GitHub Models (TB_GITHUB_MODELS=1, besluit 024): models named `github/<catalog id>` run on the GitHub token of the
-person who addressed the bot, so their own Copilot/GitHub Models plan decides access and pays. They only show up
-for people who linked GitHub, and only with the tool calling a bot needs. TB_GITHUB_MODELS_URL replaces
-https://models.github.ai/ (tests); TB_GITHUB_MODELS_ORG bills an organisation instead of the person.
+GitHub Models (TB_GITHUB_MODELS=1, besluit 024): models named `github:<publisher>/<model>` (github.com) or
+`github:<host>/<publisher>/<model>` (a GHE host from TB_GITHUB_HOSTS) run on the GitHub token of the person who
+addressed the bot, so their own Copilot/GitHub Models plan decides access and pays; with the project's
+`github_models_org` that organisation pays. They only show up for people who linked that host, and only with the
+tool calling a bot needs. TB_GITHUB_MODELS_URL replaces https://models.github.ai/ (tests).
 """
 import asyncio
 import json
@@ -34,7 +35,7 @@ MAX_COMPLETION_TOKENS = 8192
 MODELS_CACHE_SECONDS = 600
 RATE_LIMIT_RETRIES = 4     # on HTTP 429, wait as told and try again this often
 RATE_LIMIT_MAX_WAIT = 65   # seconds; the Foundry quota is per minute
-GITHUB_PREFIX = "github/"
+GITHUB_PREFIX = "github:"
 FOUNDRY_QUOTA = "quotum per minuut van de AI Foundry"
 _sleep = asyncio.sleep     # replaced in tests
 _transport: httpx.AsyncBaseTransport | None = None  # replaced in tests
@@ -68,7 +69,7 @@ _DEFAULT = ModelParams(128_000, True, False)
 
 
 def model_params(model_name: str) -> ModelParams:
-    if model_name.startswith(GITHUB_PREFIX):  # github/openai/gpt-4.1: the part after the publisher counts
+    if model_name.startswith(GITHUB_PREFIX):  # github:openai/gpt-4.1: the part after the publisher counts
         model_name = model_name.rsplit("/", 1)[-1]
     matches = [(p, v) for p, v in _PARAMS if model_name.lower().startswith(p)]
     return max(matches, key=lambda m: len(m[0]))[1] if matches else _DEFAULT
@@ -129,13 +130,16 @@ def _uses_responses(info: ModelInfo) -> bool:
     return info.format == "OpenAI" and info.model.endswith("-sol")
 
 
-async def chat(model: str, messages: list[dict], tools: list[dict], user_id: int | None = None) -> dict:
+async def chat(model: str, messages: list[dict], tools: list[dict], user_id: int | None = None,
+               github_org: str | None = None) -> dict:
     """One model call, in a `chat <model>` span with its token usage (never the messages themselves).
-    user_id: the person who addressed the bot; GitHub models run on their token."""
+    user_id: the person who addressed the bot; GitHub models run on their token (billed to github_org if set)."""
     with telemetry.llm_span(model) as span:
         if model.startswith(GITHUB_PREFIX):
-            span.set_attributes({"gen_ai.system": "github", "gen_ai.response.model": model[len(GITHUB_PREFIX):]})
-            return await _chat_github(model, messages, tools, user_id)
+            host, model_id = parse_github_model(model)
+            span.set_attributes({"gen_ai.system": "github", "gen_ai.response.model": model_id,
+                                 "teambots.github.host": host})
+            return await _chat_github(model, messages, tools, user_id, github_org)
         base = (os.environ.get("TB_LLM_BASE_URL") or config.FOUNDRY_ENDPOINT).rstrip("/")
         info = await _info(model)
         span.set_attributes({"gen_ai.system": "anthropic" if info.format == "Anthropic" else "openai",
@@ -269,20 +273,42 @@ def github_enabled() -> bool:
     return os.environ.get("TB_GITHUB_MODELS") == "1"
 
 
-def _github_base() -> str:
-    return os.environ.get("TB_GITHUB_MODELS_URL", "https://models.github.ai/").rstrip("/")
+def github_hosts() -> dict[str, str]:
+    """GitHub host -> its GitHub Models base URL. github.com always; GHE hosts with data residency come from
+    TB_GITHUB_HOSTS, JSON like {"ictgroup.ghe.com": {"models_url": "https://models.ictgroup.ghe.com/"}}."""
+    hosts = {"github.com": os.environ.get("TB_GITHUB_MODELS_URL", "https://models.github.ai/")}
+    try:
+        extra = json.loads(os.environ.get("TB_GITHUB_HOSTS") or "{}")
+    except ValueError:
+        extra = {}
+    for host, conf in extra.items():
+        if isinstance(conf, dict) and conf.get("models_url"):
+            hosts[host] = conf["models_url"]
+    return {h: u.rstrip("/") for h, u in hosts.items()}
 
 
-async def _github_token(user_id: int | None) -> str:
+def parse_github_model(model: str) -> tuple[str, str]:
+    """github:openai/gpt-4.1 -> (github.com, openai/gpt-4.1); github:x.ghe.com/openai/gpt-4.1 -> (x.ghe.com, ...)."""
+    rest = model[len(GITHUB_PREFIX):]
+    first, _, tail = rest.partition("/")
+    return (first, tail) if "." in first and tail else ("github.com", rest)
+
+
+def github_model_name(host: str, model_id: str) -> str:
+    return GITHUB_PREFIX + (model_id if host == "github.com" else f"{host}/{model_id}")
+
+
+async def _github_token(user_id: int | None, host: str) -> str:
     from . import github_auth
     from .auth import ReloginRequired
     if user_id is None:
         raise ModelAccessError("een GitHub-model draait op het GitHub-account van wie de bot aanspreekt; "
                                "die is hier niet bekend")
     try:
-        return await asyncio.to_thread(github_auth.get_token, user_id)
+        return await asyncio.to_thread(github_auth.get_token, user_id, host)
     except ReloginRequired:
-        raise ModelAccessError("deze bot gebruikt een GitHub-model en draait op je eigen GitHub-account: "
+        where = "GitHub" if host == "github.com" else host
+        raise ModelAccessError(f"deze bot gebruikt een GitHub-model en draait op je eigen {where}-account: "
                                "koppel GitHub in de projectinstellingen (Koppel GitHub) en probeer het opnieuw") from None
 
 
@@ -291,29 +317,33 @@ def _github_headers(token: str) -> dict:
             "X-GitHub-Api-Version": "2022-11-28"}
 
 
-async def _chat_github(model: str, messages: list[dict], tools: list[dict], user_id: int | None) -> dict:
+async def _chat_github(model: str, messages: list[dict], tools: list[dict], user_id: int | None,
+                       org: str | None) -> dict:
     from . import github_auth
-    token = await _github_token(user_id)
-    model_id = model[len(GITHUB_PREFIX):]
+    host, model_id = parse_github_model(model)
+    base = github_hosts().get(host)
+    if not base:
+        raise ModelAccessError(f"GitHub-host {host} is op deze server niet ingesteld (TB_GITHUB_HOSTS)")
+    token = await _github_token(user_id, host)
     body: dict = {"model": model_id, "messages": [{k: v for k, v in m.items() if not k.startswith("_")}
                                                   for m in messages]}
     if tools:
         body["tools"] = tools
     key = "max_completion_tokens" if model_params(model).use_max_completion_tokens else "max_tokens"
     body[key] = MAX_COMPLETION_TOKENS
-    org = os.environ.get("TB_GITHUB_MODELS_ORG")
     path = f"/orgs/{quote(org, safe='')}/inference" if org else "/inference"
     try:
-        r = await _post(model, f"{_github_base()}{path}/chat/completions", body, _github_headers(token),
-                        quota="limiet van je GitHub-abonnement")
+        r = await _post(model, f"{base}{path}/chat/completions", body, _github_headers(token),
+                        quota="limiet van je GitHub-abonnement" if not org else f"limiet van GitHub-organisatie {org}")
     except RuntimeError as e:
         msg = str(e)
         if "HTTP 401" in msg:
-            github_auth.forget(user_id)
+            github_auth.forget(user_id, host)
             raise ModelAccessError("GitHub accepteert je koppeling niet meer: koppel GitHub opnieuw in de "
                                    "projectinstellingen") from None
         if "HTTP 403" in msg:
-            raise ModelAccessError(f"je GitHub-account heeft geen toegang tot {model_id} (GitHub Copilot of "
+            via = f" via organisatie {org}" if org else ""
+            raise ModelAccessError(f"je GitHub-account heeft geen toegang tot {model_id}{via} (GitHub Copilot of "
                                    "GitHub Models nodig, en Models-toestemming voor de TeamBots-app)") from None
         raise
     data = r.json()
@@ -321,29 +351,35 @@ async def _chat_github(model: str, messages: list[dict], tools: list[dict], user
     return data["choices"][0]["message"]
 
 
-_github_models_cache: dict[int, tuple[float, list[ModelInfo]]] = {}
+_github_models_cache: dict[tuple[int, str], tuple[float, list[ModelInfo]]] = {}
 
 
-async def github_models(user_id: int) -> list[ModelInfo]:
-    """The GitHub catalog models with tool calling this person can use; [] when off, not linked or unreachable."""
-    from . import github_auth
-    if not github_enabled() or not github_auth.linked(user_id):
-        return []
-    cached = _github_models_cache.get(user_id)
+async def _github_catalog(user_id: int, host: str, base: str) -> list[ModelInfo]:
+    cached = _github_models_cache.get((user_id, host))
     if cached and time.monotonic() - cached[0] < MODELS_CACHE_SECONDS:
         return cached[1]
     try:
-        token = await _github_token(user_id)
+        token = await _github_token(user_id, host)
         async with _client(30) as client:
-            r = await client.get(f"{_github_base()}/catalog/models", headers=_github_headers(token))
+            r = await client.get(f"{base}/catalog/models", headers=_github_headers(token))
         r.raise_for_status()
-        models = [ModelInfo(GITHUB_PREFIX + m["id"], m["id"], "GitHub") for m in r.json()
+        models = [ModelInfo(github_model_name(host, m["id"]), m["id"], "GitHub") for m in r.json()
                   if "tool-calling" in (m.get("capabilities") or [])
                   and "text" in (m.get("supported_output_modalities") or ["text"])]
     except Exception:
         return []  # not cached: a later look may work
-    _github_models_cache[user_id] = (time.monotonic(), models)
+    _github_models_cache[(user_id, host)] = (time.monotonic(), models)
     return models
+
+
+async def github_models(user_id: int) -> list[ModelInfo]:
+    """The GitHub catalog models with tool calling this person can use, per linked host; [] when off or not linked."""
+    from . import github_auth
+    if not github_enabled():
+        return []
+    hosts = github_hosts()
+    linked = await asyncio.to_thread(github_auth.linked_hosts, user_id)
+    return [m for h in linked if h in hosts for m in await _github_catalog(user_id, h, hosts[h])]
 
 
 async def models_for(user_id: int | None) -> list[ModelInfo]:

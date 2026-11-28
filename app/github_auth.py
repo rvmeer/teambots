@@ -7,7 +7,11 @@ and TB_GITHUB_APP_SLUG override the first two. Without a client id GitHub stays 
 lasts 8 hours and comes with a refresh token, which is stored encrypted per person (UserToken, provider "github"),
 with the GitHub login it belongs to, so people see which account they linked.
 
-TB_GITHUB_OAUTH_URL replaces https://github.com/ and TB_GITHUB_API_URL https://api.github.com/ (tests)."""
+TB_GITHUB_OAUTH_URL replaces https://github.com/ and TB_GITHUB_API_URL https://api.github.com/ (tests).
+
+Tokens are per GitHub host (UserToken.host; "" is github.com), so a person can later also link a GHE host with
+data residency (e.g. ictgroup.ghe.com, configured in TB_GITHUB_HOSTS, see llm.github_hosts). The OAuth flow here is
+for github.com only; a GHE host stores a token as "access:<token>" (no refresh)."""
 import json
 import os
 import secrets as pysecrets
@@ -24,9 +28,20 @@ from .auth import ReloginRequired, _secure, current_user, rate_limited
 from .secrets import decrypt, encrypt, get_secret
 
 PROVIDER = "github"
+DEFAULT_HOST = "github.com"
 FLOW_COOKIE = "tb_gh_flow"
 _transport: httpx.BaseTransport | None = None  # replaced in tests
-_cache: dict[int, tuple[str, float]] = {}  # user id -> (access token, expiry epoch)
+_cache: dict[tuple[int, str], tuple[str, float]] = {}  # (user id, host) -> (access token, expiry epoch)
+
+
+def _host_col(host: str) -> str:
+    return "" if host == DEFAULT_HOST else host
+
+
+def _row(session: Session, user_id: int, host: str = DEFAULT_HOST):
+    return session.exec(select(db.UserToken).where(db.UserToken.user_id == user_id,
+                                                   db.UserToken.provider == PROVIDER,
+                                                   db.UserToken.host == _host_col(host))).first()
 
 router = APIRouter()
 
@@ -95,56 +110,64 @@ def _whoami(token: str) -> str:
         return ""
 
 
-def _store(session: Session, user_id: int, result: dict, account: str | None = None) -> str:
+def _store(session: Session, user_id: int, result: dict, account: str | None = None,
+           host: str = DEFAULT_HOST) -> str:
     """Keeps the access token in memory and the refresh token (or, without expiring tokens, the access token
     itself) encrypted in the database. `account` (the GitHub login) is set on linking; a refresh keeps it."""
     token = result["access_token"]
     refresh = result.get("refresh_token")
     keep = "refresh:" + refresh if refresh else "access:" + token
-    row = session.exec(select(db.UserToken).where(db.UserToken.user_id == user_id,
-                                                  db.UserToken.provider == PROVIDER)).first()
-    row = row or db.UserToken(user_id=user_id, provider=PROVIDER, refresh_token_enc="")
+    row = _row(session, user_id, host) or db.UserToken(user_id=user_id, provider=PROVIDER, refresh_token_enc="",
+                                                       host=_host_col(host))
     row.refresh_token_enc, row.updated_at = encrypt(keep), db.now()
     if account is not None:
         row.account = account
     session.add(row)
     session.commit()
     expires = int(result.get("expires_in") or 8 * 3600)
-    _cache[user_id] = (token, time.time() + expires - 60)
+    _cache[(user_id, host)] = (token, time.time() + expires - 60)
     return token
 
 
-def account(user_id: int) -> str | None:
+def account(user_id: int, host: str = DEFAULT_HOST) -> str | None:
     """The GitHub login this person linked: None when not linked, "" when linked but the login is unknown."""
     with Session(db.get_engine()) as session:
-        row = session.exec(select(db.UserToken).where(db.UserToken.user_id == user_id,
-                                                      db.UserToken.provider == PROVIDER)).first()
+        row = _row(session, user_id, host)
         return row.account if row and row.refresh_token_enc else None
 
 
-def linked(user_id: int) -> bool:
-    return account(user_id) is not None
+def linked(user_id: int, host: str = DEFAULT_HOST) -> bool:
+    return account(user_id, host) is not None
 
 
-def forget(user_id: int) -> None:
+def linked_hosts(user_id: int) -> list[str]:
+    """The GitHub hosts this person linked, github.com first."""
+    with Session(db.get_engine()) as session:
+        rows = session.exec(select(db.UserToken).where(db.UserToken.user_id == user_id,
+                                                       db.UserToken.provider == PROVIDER)).all()
+    return sorted((r.host or DEFAULT_HOST for r in rows if r.refresh_token_enc), key=lambda h: h != DEFAULT_HOST)
+
+
+def forget(user_id: int, host: str = DEFAULT_HOST) -> None:
     """Drops the cached access token, e.g. after GitHub answered 401 with it."""
-    _cache.pop(user_id, None)
+    _cache.pop((user_id, host), None)
 
 
-def get_token(user_id: int) -> str:
+def get_token(user_id: int, host: str = DEFAULT_HOST) -> str:
     """The person's GitHub access token, refreshed when needed. ReloginRequired when they must link (again)."""
-    cached = _cache.get(user_id)
+    cached = _cache.get((user_id, host))
     if cached and cached[1] > time.time():
         return cached[0]
     with Session(db.get_engine()) as session:
-        row = session.exec(select(db.UserToken).where(db.UserToken.user_id == user_id,
-                                                      db.UserToken.provider == PROVIDER)).first()
-        if row is None or not row.refresh_token_enc or not configured():
+        row = _row(session, user_id, host)
+        if row is None or not row.refresh_token_enc or (host == DEFAULT_HOST and not configured()):
             raise ReloginRequired()
         kind, _, value = decrypt(row.refresh_token_enc).partition(":")
-        if kind == "access":  # the app does not expire tokens: this one holds until it is revoked
-            _cache[user_id] = (value, time.time() + 3600)
+        if kind == "access":  # the app does not expire tokens (or a GHE token): it holds until it is revoked
+            _cache[(user_id, host)] = (value, time.time() + 3600)
             return value
+        if host != DEFAULT_HOST:
+            raise ReloginRequired()
         try:
             result = _exchange({"grant_type": "refresh_token", "refresh_token": value})
         except Exception as e:  # network or configuration trouble counts as "link again"
@@ -199,8 +222,9 @@ def callback(request: Request, user: db.User = Depends(current_user), session: S
 @router.delete("/api/scm/github/link")
 def unlink(user: db.User = Depends(current_user), session: Session = Depends(db.get_session)):
     for row in session.exec(select(db.UserToken).where(db.UserToken.user_id == user.id,
-                                                       db.UserToken.provider == PROVIDER)).all():
+                                                       db.UserToken.provider == PROVIDER,
+                                                       db.UserToken.host == "")).all():
         session.delete(row)
     session.commit()
-    _cache.pop(user.id, None)
+    _cache.pop((user.id, DEFAULT_HOST), None)
     return {"ok": True}

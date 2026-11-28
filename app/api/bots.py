@@ -19,6 +19,7 @@ class BotIn(BaseModel):
     auto_approve: bool = False
     scm_enabled: bool | None = None  # "Repo's gebruiken"; default on when the project has a repo link
     kind: Literal["chat", "coding"] = "chat"
+    fallback_model: str = ""  # opt-in, for a GitHub model: the Foundry model for people without access
 
 
 class BotPatch(BaseModel):
@@ -27,6 +28,7 @@ class BotPatch(BaseModel):
     instructions: str | None = None
     auto_approve: bool | None = None
     scm_enabled: bool | None = None
+    fallback_model: str | None = None  # "" removes it
 
 
 class PushAutoIn(BaseModel):
@@ -37,7 +39,7 @@ def bot_out(b: db.Bot, my_push_auto: bool = False) -> dict:
     """my_push_auto: whether the asking person lets this bot push to feature branches without approval."""
     return {"id": b.id, "project_id": b.project_id, "name": b.name, "handle": b.handle, "model": b.model,
             "instructions": b.instructions, "auto_approve": b.auto_approve, "scm_enabled": b.scm_enabled,
-            "kind": b.kind, "engine": b.engine, "my_push_auto": my_push_auto}
+            "kind": b.kind, "engine": b.engine, "fallback_model": b.fallback_model, "my_push_auto": my_push_auto}
 
 
 def _push_allowed(session: Session, user: db.User, bot_ids: list[int]) -> set[int]:
@@ -56,6 +58,19 @@ async def _check_model(model: str, kind: str = "chat", user_id: int | None = Non
         raise HTTPException(400, f"Model '{model}' is geen deployment in de AI Foundry")
     if kind == "coding" and deployments[model].format != "Anthropic":
         raise HTTPException(400, "Een coding-bot (Claude Code) heeft een Claude-model nodig")
+
+
+async def _check_fallback(model: str, fallback: str) -> None:
+    if not fallback:
+        return
+    if not model.startswith(llm.GITHUB_PREFIX):
+        raise HTTPException(400, "Een terugvalmodel hoort alleen bij een GitHub-model")
+    try:
+        deployments = {m.name for m in await llm.list_deployments()}
+    except Exception as e:
+        raise HTTPException(502, f"Kon de modellen niet ophalen: {e}")
+    if fallback not in deployments:
+        raise HTTPException(400, f"Terugvalmodel '{fallback}' is geen deployment in de AI Foundry")
 
 
 def _check_handle(session: Session, project_id: int, handle: str, bot_id: int | None = None) -> None:
@@ -87,8 +102,9 @@ async def create_bot(project_id: int, body: BotIn, user: db.User = Depends(curre
     handle = handle_for(body.name)
     _check_handle(session, p.id, handle)
     await _check_model(body.model, body.kind, user.id)
+    await _check_fallback(body.model, body.fallback_model)
     b = db.Bot(project_id=p.id, name=body.name.strip(), handle=handle, model=body.model,
-               instructions=body.instructions, auto_approve=body.auto_approve,
+               instructions=body.instructions, auto_approve=body.auto_approve, fallback_model=body.fallback_model,
                scm_enabled=bool(p.scm_provider) if body.scm_enabled is None else body.scm_enabled,
                kind=body.kind, engine="claude-code" if body.kind == "coding" else "")
     session.add(b)
@@ -105,6 +121,11 @@ async def patch_bot(bot_id: int, body: BotPatch, user: db.User = Depends(current
     data = body.model_dump(exclude_none=True)
     if "model" in data:
         await _check_model(data["model"], b.kind, user.id)
+    if "model" in data or "fallback_model" in data:
+        model = data.get("model", b.model)
+        if not model.startswith(llm.GITHUB_PREFIX):
+            data["fallback_model"] = ""  # a Foundry model needs no fallback
+        await _check_fallback(model, data.get("fallback_model", b.fallback_model))
     if "name" in data:
         handle = handle_for(data["name"])
         _check_handle(session, p.id, handle, b.id)

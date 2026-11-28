@@ -49,6 +49,7 @@ class UserToken(SQLModel, table=True):
     provider: str  # "azure-devops"
     refresh_token_enc: str
     account: str = ""  # the person's login at the provider, where it differs from TeamBots (GitHub)
+    host: str = ""  # GitHub: "" is github.com, else a GHE host such as ictgroup.ghe.com (github_auth)
     updated_at: datetime = Field(default_factory=now)
 
 
@@ -69,6 +70,7 @@ class Project(SQLModel, table=True):
     max_parallel_coding: Optional[int] = None  # coding runs at the same time; None follows the advice (coding.py)
     auto_mention: bool = False  # a message without @ gets one when the router model is sure enough (router.py)
     voice_beta: bool = False  # talk to bots through GPT-Live (voice.py); set by TeamBots admins
+    github_models_org: Optional[str] = None  # GitHub Models calls billed to this organisation (llm.py); owner sets it
 
 
 class Membership(SQLModel, table=True):
@@ -101,6 +103,7 @@ class Bot(SQLModel, table=True):
     scm_enabled: bool = False
     kind: str = "chat"  # "chat": TeamBots' own tool loop; "coding": a coding agent (engine) in the project computer
     engine: str = ""    # for kind "coding": "claude-code"
+    fallback_model: str = ""  # opt-in: a Foundry model for people who cannot use the bot's GitHub model (llm.py)
     deleted_at: Optional[datetime] = None
     created_at: datetime = Field(default_factory=now)
 
@@ -352,16 +355,17 @@ def get_engine():
 # Columns added after the first release; create_all does not add columns to existing tables.
 _ADDED_COLUMNS = {"membership": {"handle": "VARCHAR NOT NULL DEFAULT ''",
                                  "description": "VARCHAR NOT NULL DEFAULT ''"},
-                  "bot": {"kind": "VARCHAR NOT NULL DEFAULT 'chat'", "engine": "VARCHAR NOT NULL DEFAULT ''"},
+                  "bot": {"kind": "VARCHAR NOT NULL DEFAULT 'chat'", "engine": "VARCHAR NOT NULL DEFAULT ''",
+                          "fallback_model": "VARCHAR NOT NULL DEFAULT ''"},
                   "project": {"memory_gb": "INTEGER NOT NULL DEFAULT 2", "max_parallel_coding": "INTEGER",
                               "auto_mention": "BOOLEAN NOT NULL DEFAULT 0",
-                              "voice_beta": "BOOLEAN NOT NULL DEFAULT 0"},
+                              "voice_beta": "BOOLEAN NOT NULL DEFAULT 0", "github_models_org": "VARCHAR"},
                   "chat": {"deleted_at": "DATETIME", "created_by": "INTEGER", "archived_at": "DATETIME"},
                   "turn": {"progress": "JSON", "waiting_for": "VARCHAR NOT NULL DEFAULT ''", "task_by": "INTEGER",
                            "bot_depth": "INTEGER NOT NULL DEFAULT 0", "resumes": "INTEGER NOT NULL DEFAULT 0",
                            "bridge_key": "VARCHAR NOT NULL DEFAULT ''", "cc_offset": "INTEGER NOT NULL DEFAULT 0",
                            "voice": "BOOLEAN NOT NULL DEFAULT 0"},
-                  "usertoken": {"account": "VARCHAR NOT NULL DEFAULT ''"},
+                  "usertoken": {"account": "VARCHAR NOT NULL DEFAULT ''", "host": "VARCHAR NOT NULL DEFAULT ''"},
                   "mcpaudit": {"oauth_grant_id": "INTEGER"}}
 
 

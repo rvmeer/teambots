@@ -1,11 +1,12 @@
 """Projects, members and invites."""
+import re
 import secrets
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 from sqlmodel import Session, select
 
-from .. import access, coding, config, db, events, people
+from .. import access, coding, config, db, events, llm, people
 from .. import router as mention_router
 from ..auth import current_user
 from .chats import chats_out, unread_mentions
@@ -25,6 +26,7 @@ class ProjectPatch(BaseModel):
     agents_md: str | None = None
     max_parallel_coding: int | None = None  # owner only; null follows the advice
     auto_mention: bool | None = None  # owner only: every message without @ costs a call to the router model
+    github_models_org: str | None = None  # owner only: GitHub Models billed to this organisation; "" = the person
 
 
 class OwnerIn(BaseModel):
@@ -45,7 +47,9 @@ def project_out(session: Session, p: db.Project, user: db.User) -> dict:
     return {"id": p.id, "name": p.name, "description": p.description, "agents_md": p.agents_md,
             "role": "owner" if access.is_owner(session, user, p.id) else "member", "scm": _scm(p),
             "coding": coding.coding_out(p), "auto_mention": _auto_mention(p),
-            "voice": {"enabled": p.voice_beta}, "chats": chats_out(session, p, user)}
+            "voice": {"enabled": p.voice_beta},
+            "github_models": {"available": llm.github_enabled(), "org": p.github_models_org or ""},
+            "chats": chats_out(session, p, user)}
 
 
 def _auto_mention(p: db.Project) -> dict:
@@ -114,7 +118,15 @@ def patch_project(project_id: int, body: ProjectPatch, user: db.User = Depends(c
         if body.auto_mention and not mention_router.available():
             raise HTTPException(400, "Automatische mentions zijn op deze server niet ingesteld (TB_ROUTER_MODEL)")
         p.auto_mention = body.auto_mention
-    for field, value in body.model_dump(exclude_none=True, exclude={"max_parallel_coding", "auto_mention"}).items():
+    if body.github_models_org is not None:
+        if not access.is_owner(session, user, p.id):
+            raise HTTPException(403, "Alleen een eigenaar van het project mag de GitHub-organisatie voor modellen kiezen")
+        org = body.github_models_org.strip()
+        if org and not re.fullmatch(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})", org):
+            raise HTTPException(400, "Geen geldige naam van een GitHub-organisatie")
+        p.github_models_org = org or None
+    for field, value in body.model_dump(exclude_none=True, exclude={"max_parallel_coding", "auto_mention",
+                                                                    "github_models_org"}).items():
         if field == "name" and not value.strip():
             raise HTTPException(400, "Naam is verplicht")
         setattr(p, field, value.strip() if field == "name" else value)

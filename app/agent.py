@@ -619,18 +619,30 @@ async def _loop(session: Session, ctx: tools.TurnContext, cancel: asyncio.Event)
     messages = [{"role": "system", "content": system}] + _history(
         session, ctx.bot, ctx.chat.id, ctx.turn.trigger_message_id, budget)
     tool_defs = tools.definitions(ctx.bot, ctx.project)
+    model = ctx.bot.model
     for _ in range(config.MAX_STEPS):
         if cancel.is_set() or _archived(session, ctx.project):
             return "stopped"
         set_progress(session, ctx.project.id, ctx.turn, activity="denkt na…", tool=None, since=db.now().isoformat())
-        reply_task = asyncio.ensure_future(llm.chat(ctx.bot.model, messages, tool_defs, ctx.requester.id))
+        reply_task = asyncio.ensure_future(llm.chat(model, messages, tool_defs, ctx.requester.id,
+                                                    ctx.project.github_models_org))
         cancel_task = asyncio.ensure_future(cancel.wait())
         done, _ = await asyncio.wait([reply_task, cancel_task], return_when=asyncio.FIRST_COMPLETED)
         if reply_task not in done:
             reply_task.cancel()
             return "stopped"
         cancel_task.cancel()
-        reply = reply_task.result()
+        try:
+            reply = reply_task.result()
+        except llm.ModelAccessError as e:
+            if not ctx.bot.fallback_model or model == ctx.bot.fallback_model:
+                raise
+            # opt-in: someone without access to the GitHub model gets the bot's Foundry model, and is told so
+            add_message(session, ctx.project.id, chat_id=ctx.chat.id, author_bot_id=ctx.bot.id, turn_id=ctx.turn.id,
+                        kind="step", content=f"{ctx.bot.model} niet beschikbaar ({e}); verder met {ctx.bot.fallback_model}",
+                        meta={"tool": "model", "args": {"model": ctx.bot.fallback_model}, "output": str(e)})
+            model = ctx.bot.fallback_model
+            continue
         calls = reply.get("tool_calls") or []
         if not calls:
             final = add_message(session, ctx.project.id, chat_id=ctx.chat.id, author_bot_id=ctx.bot.id,

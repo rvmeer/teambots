@@ -5,7 +5,10 @@ import json
 import httpx
 import pytest
 
-from app import llm
+from sqlmodel import Session, select
+
+from app import db, llm
+from app.secrets import encrypt
 from tests.helpers import bot_texts, make_bot, messages, setup_project, wait_for
 from tests.test_github import _link_github, gh  # noqa: F401
 
@@ -52,14 +55,14 @@ def _names(c):
 def test_github_models_only_for_people_who_linked_github(login, ghm, monkeypatch):
     (a, b), pid, _ = setup_project(login, "a@ict.nl", "b@ict.nl")
     _link_github(a)
-    assert _names(a) == ["gpt-4o", "github/openai/gpt-4.1"]  # only models with tool calling
-    assert {"name": "github/openai/gpt-4.1", "model": "openai/gpt-4.1", "format": "GitHub"} in a.get(
+    assert _names(a) == ["gpt-4o", "github:openai/gpt-4.1"]  # only models with tool calling
+    assert {"name": "github:openai/gpt-4.1", "model": "openai/gpt-4.1", "format": "GitHub"} in a.get(
         "/api/models").json()
     assert _names(b) == ["gpt-4o"]
-    assert make_bot(a, pid, model="github/openai/gpt-4.1")["model"] == "github/openai/gpt-4.1"
-    r = b.post(f"/api/projects/{pid}/bots", json={"name": "Other", "model": "github/openai/gpt-4.1"})
+    assert make_bot(a, pid, model="github:openai/gpt-4.1")["model"] == "github:openai/gpt-4.1"
+    r = b.post(f"/api/projects/{pid}/bots", json={"name": "Other", "model": "github:openai/gpt-4.1"})
     assert r.status_code == 400 and "GitHub-account" in r.json()["detail"]
-    r = a.post(f"/api/projects/{pid}/bots", json={"name": "Code", "model": "github/openai/gpt-4.1",
+    r = a.post(f"/api/projects/{pid}/bots", json={"name": "Code", "model": "github:openai/gpt-4.1",
                                                   "kind": "coding"})
     assert r.status_code == 400  # Claude Code needs a Foundry Claude model
     monkeypatch.setenv("TB_GITHUB_MODELS", "")
@@ -70,8 +73,10 @@ def test_github_models_only_for_people_who_linked_github(login, ghm, monkeypatch
 def test_bot_runs_on_the_token_of_the_person_who_addresses_it(login, ghm, monkeypatch):
     (a, b), pid, chat = setup_project(login, "a@ict.nl", "b@ict.nl")
     _link_github(a)
-    make_bot(a, pid, model="github/openai/gpt-4.1")
-    monkeypatch.setenv("TB_GITHUB_MODELS_ORG", "ict")
+    make_bot(a, pid, model="github:openai/gpt-4.1")
+    assert a.patch(f"/api/projects/{pid}", json={"github_models_org": "ict"}).json()["github_models"] == {
+        "available": True, "org": "ict"}
+    assert b.patch(f"/api/projects/{pid}", json={"github_models_org": "x"}).status_code == 403  # owner only
     a.post(f"/api/chats/{chat}/messages", json={"content": "@dev hoi"})
     wait_for(lambda: any(t.startswith("GH[openai/gpt-4.1]") for t in bot_texts(a, chat)))
     call = MODELS["requests"][-1]
@@ -91,7 +96,7 @@ def test_bot_runs_on_the_token_of_the_person_who_addresses_it(login, ghm, monkey
 def test_refusals_from_github_models(login, ghm, status, headers, expected):
     (a,), pid, chat = setup_project(login, "a@ict.nl")
     _link_github(a)
-    make_bot(a, pid, model="github/openai/gpt-4.1")
+    make_bot(a, pid, model="github:openai/gpt-4.1")
     MODELS.update(status=status, headers=headers)
     a.post(f"/api/chats/{chat}/messages", json={"content": "@dev hoi"})
     errors = wait_for(lambda: [m["content"] for m in messages(a, chat) if m["kind"] == "error"])
@@ -99,5 +104,40 @@ def test_refusals_from_github_models(login, ghm, status, headers, expected):
 
 
 def test_model_params_of_a_github_model():
-    assert llm.model_params("github/openai/gpt-4.1").context_tokens == 1_000_000
-    assert llm.model_params("github/anthropic/claude-sonnet-4").use_max_completion_tokens is False
+    assert llm.model_params("github:openai/gpt-4.1").context_tokens == 1_000_000
+    assert llm.model_params("github:anthropic/claude-sonnet-4").use_max_completion_tokens is False
+
+
+def test_fallback_model_for_people_without_access(login, ghm):
+    (a, b), pid, chat = setup_project(login, "a@ict.nl", "b@ict.nl")
+    _link_github(a)
+    r = a.post(f"/api/projects/{pid}/bots", json={"name": "Dev", "model": "github:openai/gpt-4.1",
+                                                  "fallback_model": "github:openai/gpt-4.1"})
+    assert r.status_code == 400  # the fallback must be a Foundry deployment
+    bot = make_bot(a, pid, model="github:openai/gpt-4.1", fallback_model="gpt-4o")
+    assert bot["fallback_model"] == "gpt-4o"
+    b.post(f"/api/chats/{chat}/messages", json={"content": "@dev hoi"})  # b has no GitHub link
+    wait_for(lambda: any(m["kind"] == "step" and "verder met gpt-4o" in m["content"] for m in messages(b, chat)))
+    assert not [m for m in messages(b, chat) if m["kind"] == "error"]
+    # a Foundry model needs no fallback: switching to one clears it
+    assert a.patch(f"/api/bots/{bot['id']}", json={"model": "gpt-4o"}).json()["fallback_model"] == ""
+
+
+def test_a_second_github_host(login, ghm, monkeypatch):
+    """A GHE host with data residency, linked with a token of its own (UserToken.host), next to github.com."""
+    monkeypatch.setenv("TB_GITHUB_HOSTS", '{"acme.ghe.com": {"models_url": "http://ghe-models/"}}')
+    (a,), pid, chat = setup_project(login, "a@ict.nl")
+    _link_github(a)
+    with Session(db.get_engine()) as session:
+        uid = session.exec(select(db.User).where(db.User.email == "a@ict.nl")).first().id
+        session.add(db.UserToken(user_id=uid, provider="github", host="acme.ghe.com",
+                                 refresh_token_enc=encrypt("access:gh-access-ghe"), account="a-ghe"))
+        session.commit()
+    names = _names(a)
+    assert "github:openai/gpt-4.1" in names and "github:acme.ghe.com/openai/gpt-4.1" in names
+    make_bot(a, pid, model="github:acme.ghe.com/openai/gpt-4.1")
+    a.post(f"/api/chats/{chat}/messages", json={"content": "@dev hoi"})
+    wait_for(lambda: any(t.startswith("GH[openai/gpt-4.1]") for t in bot_texts(a, chat)))
+    call = MODELS["requests"][-1]
+    assert call.url.host == "ghe-models" and call.headers["authorization"] == "Bearer gh-access-ghe"
+    assert llm.parse_github_model("github:openai/gpt-4.1") == ("github.com", "openai/gpt-4.1")

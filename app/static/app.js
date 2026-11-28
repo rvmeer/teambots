@@ -1288,7 +1288,15 @@ async function botDialog(bot) {
     if (bot && bot.model && !list.includes(bot.model)) list.unshift(bot.model);
     return list;
   };
-  const options = (k) => modelsFor(k).map((m) => `<option ${bot && bot.model === m ? 'selected' : ''}>${esc(m)}</option>`).join('');
+  const opt = (m, sel) => `<option ${sel === m ? 'selected' : ''}>${esc(m)}</option>`;
+  const options = (k) => {  // GitHub models (the person's own account, besluit 024) in a group of their own
+    const list = modelsFor(k); const sel = bot && bot.model;
+    const gh = list.filter((m) => m.startsWith('github:'));
+    const rest = list.filter((m) => !m.startsWith('github:')).map((m) => opt(m, sel)).join('');
+    return gh.length ? `<optgroup label="AI Foundry">${rest}</optgroup><optgroup label="GitHub (jouw account)">${gh.map((m) => opt(m, sel)).join('')}</optgroup>` : rest;
+  };
+  const fallbackOptions = () => '<option value="">Geen: wie geen toegang heeft krijgt een melding</option>'
+    + S.models.filter((m) => m.format !== 'GitHub').map((m) => opt(m.name, bot && bot.fallback_model)).join('');
   const scm = S.project.scm;
   const linked = !!scm;
   const repoOn = linked && (bot ? bot.scm_enabled : true);  // on by default for a new bot in a linked project
@@ -1299,7 +1307,9 @@ async function botDialog(bot) {
       <option value="coding" ${kind === 'coding' ? 'selected' : ''}>Coding-bot (Claude Code)</option></select>
       <small>Een coding-bot draait Claude Code op de projectcomputer en werkt zelfstandig in /workspace. De soort ligt vast na het aanmaken.</small></label>
     <label class="field"><span>Model</span><select name="model">${options(kind)}</select>
-      <small>Deployments in AI Foundry tandi-openai.</small></label>
+      <small>Deployments in AI Foundry tandi-openai. GitHub-modellen draaien op het GitHub-account van wie de bot aanspreekt.</small></label>
+    <label class="field" data-fallback hidden><span>Terugvalmodel</span><select name="fallback_model">${fallbackOptions()}</select>
+      <small>Voor wie het GitHub-model niet kan gebruiken (geen koppeling of geen Copilot/Models-toegang).</small></label>
     <label class="field"><span>Instructies</span><textarea name="instructions" rows="5">${esc(bot ? bot.instructions : '')}</textarea></label>
     <label class="check"><input type="checkbox" name="auto_approve" ${bot && bot.auto_approve ? 'checked' : ''}><span>Commando's automatisch goedkeuren
       <small>Terminal-commando's en het schrijven van bestanden vragen dan geen goedkeuring. Dit geldt niet voor pushes en andere wijzigingen in de repo's: die vragen om goedkeuring van wie de bot aanspreekt.</small></span></label>
@@ -1313,6 +1323,7 @@ async function botDialog(bot) {
       const body = {
         name: dl.querySelector('[name=name]').value, model: dl.querySelector('[name=model]').value,
         instructions: dl.querySelector('[name=instructions]').value,
+        fallback_model: dl.querySelector('[name=model]').value.startsWith('github:') ? dl.querySelector('[name=fallback_model]').value : '',
         auto_approve: dl.querySelector('[name=auto_approve]').checked, scm_enabled: linked ? dl.querySelector('[name=scm_enabled]').checked : undefined,  // unlinked: keep what it was
       };
       if (!bot) body.kind = dl.querySelector('[name=kind]').value;
@@ -1326,8 +1337,10 @@ async function botDialog(bot) {
       await refreshProject();
     },
   });
-  const kindSel = d.querySelector('[name=kind]');
-  kindSel.onchange = () => { d.querySelector('[name=model]').innerHTML = options(kindSel.value); };
+  const kindSel = d.querySelector('[name=kind]'); const modelSel = d.querySelector('[name=model]');
+  const showFallback = () => { d.querySelector('[data-fallback]').hidden = !modelSel.value.startsWith('github:'); };
+  kindSel.onchange = () => { modelSel.innerHTML = options(kindSel.value); showFallback(); };
+  modelSel.onchange = showFallback; showFallback();
   const del = d.querySelector('[data-del]');
   if (del) del.onclick = guard(async () => {
     if (!confirm(`Bot ${bot.name} verwijderen? Zijn berichten blijven staan.`)) return;
@@ -1720,6 +1733,7 @@ function renderSettings() {
         <small>Gedeelde instructies voor alle bots in dit project. Elk lid kan dit aanpassen.</small></label>
       <button class="btn primary">Opslaan</button></form>
     <h2>Automatische @mention <span class="beta">beta</span></h2><div id="automention"></div>
+    <div id="githubmodels"></div>
     <h2>Coding-runs</h2><div id="coding"></div>
     <h2>Projectcomputer</h2><div id="computer"></div>
     <h2>Repo-koppeling</h2><div id="scm"></div>
@@ -1733,6 +1747,7 @@ function renderSettings() {
     await loadProjects(); await refreshProject(); toast('Opgeslagen');
   });
   renderAutoMention(owner);
+  renderGithubModels(owner);
   renderCoding(owner);
   guard(renderComputer)();
   renderScm(owner);
@@ -1753,6 +1768,23 @@ function renderAutoMention(owner) {
   cb.onchange = guard(async () => {
     await api(`/api/projects/${p.id}`, { method: 'PATCH', body: { auto_mention: cb.checked } });
     await refreshProject(); toast(cb.checked ? 'Automatische mention staat aan' : 'Automatische mention staat uit');
+  });
+}
+
+// GitHub models (besluit 024) are paid by the person who addresses the bot, or by the organisation set here; owner only.
+function renderGithubModels(owner) {
+  const p = S.project; const box = $('#githubmodels'); const g = p.github_models;
+  if (!box) return;
+  if (!g || !g.available) { box.innerHTML = ''; return; }
+  box.innerHTML = `<h2>GitHub-modellen</h2>
+    <label class="field"><span>Betalende GitHub-organisatie</span><input name="github_models_org" value="${esc(g.org)}" placeholder="leeg: ieder op eigen abonnement" ${owner ? '' : 'disabled'}>
+      <small>Bots met een GitHub-model draaien op het GitHub-account van wie ze aanspreekt. Met een organisatie gaan de aanroepen via die organisatie: zij betaalt en haar beleid bepaalt de modellen.${owner ? '' : ' Alleen een eigenaar kan dit aanpassen.'}</small></label>
+    ${owner ? '<div class="rowbtns"><button type="button" class="btn sm" data-save>Opslaan</button></div>' : ''}`;
+  if (!owner) return;
+  box.querySelector('[data-save]').onclick = guard(async () => {
+    const org = box.querySelector('input').value.trim();
+    await api(`/api/projects/${p.id}`, { method: 'PATCH', body: { github_models_org: org } });
+    await refreshProject(); toast(org ? `GitHub-modellen via ${org}` : 'GitHub-modellen op eigen abonnement');
   });
 }
 
