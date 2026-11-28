@@ -63,6 +63,8 @@ async def _lifespan(app: FastAPI):
     if resumed:
         log.info("resumed %s turns after a restart", resumed)
     task = asyncio.create_task(_idle_loop())
+    from . import workitems
+    sync_task = asyncio.create_task(workitems.sync_loop())
     from .schedules import loop as planner_loop
     planner = asyncio.create_task(planner_loop())  # planned tasks; safe in more than one process (claim)
     bridge_server = None
@@ -76,6 +78,7 @@ async def _lifespan(app: FastAPI):
     # From here on running turns are left as they are: the next app process resumes them.
     agent.begin_shutdown()
     task.cancel()
+    sync_task.cancel()
     planner.cancel()
     if bridge_server is not None:
         bridge_server.should_exit = True

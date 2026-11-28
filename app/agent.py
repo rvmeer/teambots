@@ -328,7 +328,7 @@ def _team_section(members: list[tuple[db.User, db.Membership]]) -> str:
 
 
 def _system_prompt(session: Session, bot: db.Bot, project: db.Project, requester: db.User,
-                   task_owner: db.User | None = None) -> str:
+                   task_owner: db.User | None = None, chat_id: int | None = None) -> str:
     members = people.team(session, project.id)
     owner = task_owner or requester
     handle = next((m.handle for u, m in members if u.id == owner.id), "")
@@ -349,6 +349,11 @@ def _system_prompt(session: Session, bot: db.Bot, project: db.Project, requester
     scm = scm_prompt(bot, project)
     if scm:
         parts.append(scm)
+    if chat_id is not None:
+        from . import workitems
+        items = workitems.prompt(session, bot, project, chat_id)
+        if items:
+            parts.append(items)
     now = datetime.now(ZoneInfo(config.TIMEZONE))
     parts.append(f"Current date and time: {now:%A %d %B %Y %H:%M} ({config.TIMEZONE}).")
     return "\n\n".join(parts)
@@ -614,7 +619,7 @@ async def _run_started(session: Session, turn: db.Turn, bot: db.Bot, chat: db.Ch
 
 async def _loop(session: Session, ctx: tools.TurnContext, cancel: asyncio.Event) -> str:
     params = llm.model_params(ctx.bot.model)
-    system = _system_prompt(session, ctx.bot, ctx.project, ctx.requester, ctx.task_owner)
+    system = _system_prompt(session, ctx.bot, ctx.project, ctx.requester, ctx.task_owner, ctx.chat.id)
     if ctx.turn.resumes:
         system += "\n\n" + resume_note(session, ctx.turn)
     budget = params.context_tokens - REPLY_RESERVE_TOKENS - len(system) // 4

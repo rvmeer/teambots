@@ -342,6 +342,24 @@ class DocChat(SQLModel, table=True):
     chat_id: int = Field(foreign_key="chat.id")
 
 
+class ChatWorkItem(SQLModel, table=True):
+    """A chat linked to an Azure DevOps work item or GitHub issue; its status follows the PRs (workitems.py)."""
+    id: Optional[int] = Field(default=None, primary_key=True)
+    project_id: int = Field(foreign_key="project.id", index=True)
+    chat_id: int = Field(foreign_key="chat.id", index=True)
+    provider: str  # Project.scm_provider when linked
+    ref: str = Field(index=True)  # "123" (Azure DevOps) or "<repo>#12" (GitHub)
+    title: str = ""
+    state: str = ""
+    url: str = ""
+    linked_by: int = Field(foreign_key="user.id")  # whose token reads and updates the item
+    prs: list = Field(default_factory=list, sa_column=Column(JSON))  # [{id, repo, title, status, url}]
+    sync_error: str = ""
+    synced_at: Optional[datetime] = None
+    done_at: Optional[datetime] = None  # done, closed or removed: no longer followed
+    created_at: datetime = Field(default_factory=now)
+
+
 class Schedule(SQLModel, table=True):
     """A planned task (schedules.py): at the planned moment the app posts `content` in the chat as the person who
     created it, with @handle of the bot in front, and the bot starts as if that person had typed it."""
