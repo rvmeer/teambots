@@ -182,6 +182,8 @@ body.resizing { cursor:col-resize; user-select:none; }
 .step .in { border-top:1px solid var(--line); padding:10px 12px 12px; }
 .step .lbl { font-size:11.5px; color:var(--muted); margin:8px 0 4px; } .step .lbl:first-child { margin-top:0; }
 .step pre { margin:0; font:12.5px/1.5 var(--mono); white-space:pre-wrap; overflow-wrap:anywhere; max-height:300px; overflow:auto; background:var(--s1); border-radius:9px; padding:8px 10px; }
+.step a.chatimg { display:block; margin-top:8px; width:fit-content; max-width:100%; }
+.step a.chatimg img { display:block; max-width:min(100%, 560px); max-height:420px; border-radius:8px; border:1px solid var(--line); }
 .askbox { display:flex; align-items:center; gap:8px; flex-wrap:wrap; margin:8px 0; padding:10px 12px; border:1px solid var(--warn); border-radius:11px; font-size:13.5px; width:100%; }
 .askbox.done { border-color:var(--line); color:var(--muted); }
 .askbox .t { flex:1; min-width:180px; }
