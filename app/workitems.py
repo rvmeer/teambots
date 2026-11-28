@@ -195,6 +195,62 @@ def notice(session: Session, chat: db.Chat, text: str, w: db.ChatWorkItem | None
                       meta={"work_item": w.id} if w else {})
 
 
+def archived_notice(session: Session, chat: db.Chat) -> None:
+    """Archiving a chat whose item is still open: say so, the weekly report lists it too (plan step 2)."""
+    rows = session.exec(select(db.ChatWorkItem).where(db.ChatWorkItem.chat_id == chat.id,
+                                                      db.ChatWorkItem.done_at == None)).all()  # noqa: E711
+    if rows:
+        names = ", ".join(f"[{label(w.provider, w.ref)} {w.title}]({w.url}) ({w.state})" for w in rows)
+        notice(session, chat, f"Gearchiveerd terwijl {names} nog openstaat. Is het klaar, sluit het dan; anders "
+                              "ontkoppelen of de chat terughalen.")
+
+
+NOTE_MAX = 4000
+
+
+async def add_note(session: Session, chat: db.Chat, user: db.User, bot: db.Bot, text: str, ref: str = "") -> str:
+    """Writes a short summary (a decision, what a merge brought) to the chat's open items, with a link to the chat:
+    Azure DevOps in the item's history, GitHub as a comment. Under the name of the person the bot works for."""
+    text = (text or "").strip()
+    if not text:
+        raise LinkError("text is leeg")
+    if len(text) > NOTE_MAX:
+        raise LinkError(f"notitie is {len(text)} tekens, het maximum is {NOTE_MAX}; houd het kort, het verhaal staat "
+                        "in de chat")
+    p = session.get(db.Project, chat.project_id)
+    rows = session.exec(select(db.ChatWorkItem).where(db.ChatWorkItem.chat_id == chat.id)
+                        .order_by(db.ChatWorkItem.id)).all()
+    if ref:
+        want = parse_ref(p, ref)
+        rows = [w for w in rows if w.ref == want]
+    if not rows:
+        raise LinkError("deze chat heeft " + ("dat item niet gekoppeld" if ref else "geen gekoppeld item; koppel het "
+                                              "eerst met link_work_item"))
+    who = f"{bot.name} namens {user.name or user.email}"
+    link_ = chat_url(chat)
+    done = []
+    for w in rows:
+        if w.provider != p.scm_provider:
+            continue
+        if w.provider == "azure-devops":
+            html = _html(text).replace("\n", "<br>")
+            body = [{"op": "add", "path": "/fields/System.History",
+                     "value": f'{html}<br><br><i>{_html(who)}, chat <a href="{link_}">#{chat.id} '
+                              f'{_html(chat.name)}</a></i>'}]
+            code, data = await _call(p, user.id, "PATCH", f"{quote(p.scm_project)}/_apis/wit/workitems/{int(w.ref)}",
+                                     body)
+        else:
+            repo, num = w.ref.split("#")
+            code, data = await _call(p, user.id, "POST", f"repos/{p.scm_org}/{repo}/issues/{int(num)}/comments",
+                                     {"body": f"{text}\n\n_{who}, chat [#{chat.id} {chat.name}]({link_})_"})
+        if code not in (200, 201):
+            raise LinkError(f"notitie bij {label(w.provider, w.ref)} lukte niet: HTTP {code} "
+                            f"{(data.get('message') or '')[:200]}")
+        done.append(label(w.provider, w.ref))
+    notice(session, chat, f"{who} schreef een notitie bij {', '.join(done)}.")
+    return ", ".join(done)
+
+
 def prompt(session: Session, bot: db.Bot, project: db.Project, chat_id: int) -> str:
     """What a bot with repo access needs to know about the chat's items, so its PRs refer to them."""
     from .scm.tools import scm_enabled
@@ -211,7 +267,9 @@ def prompt(session: Session, bot: db.Bot, project: db.Project, chat_id: int) -> 
     else:
         how = "Put `Closes #<n>` in the description of the pull request that finishes it."
     return (f"## Work items of this chat\n{items}\n{how} TeamBots then moves the item to in progress while the PR "
-            "is open and to done after the merge; do not change its state yourself.")
+            "is open and to done after the merge; do not change its state yourself. When a decision is taken here "
+            "or a PR for it is merged, write a short summary (what and why, a few lines) to the item with "
+            "work_item_note; the full story stays in the chat.")
 
 
 # --- following the pull requests --------------------------------------------------------------------------------

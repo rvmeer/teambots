@@ -19,8 +19,27 @@ Elke 10 minuten (`workitems.sync_loop`) voor alle items die nog niet klaar zijn,
 - **GitHub**: het issue en per gekoppelde repo de laatste 100 PR's; PR's in dezelfde repo met `#n`, of `repo#n`. Geen open PR en minstens één gemerged → comment en issue dicht (`state_reason: completed`). GitHub kent geen "in behandeling".
 - Fouten (token verlopen, geen rechten, overgang geweigerd) komen op de koppeling (`sync_error`) en het item blijft gevolgd.
 
+## Notities bij het item
+De tool `work_item_note` (chat- en coding-bots met repo-toegang; goedkeuring zoals andere schrijfacties, tenzij de bot automatisch mag) zet een korte samenvatting bij de gekoppelde items van de chat: een besluit, of wat een merge opleverde. Azure DevOps: in de geschiedenis (`System.History`, tekst ge-escaped); GitHub: een comment. TeamBots voegt toe namens wie en een link naar de chat; het hele verhaal blijft in de chat. Optioneel `ref` voor één item. In de chat komt een melding.
+
+## Archiveren
+Wordt een chat gearchiveerd terwijl een gekoppeld item nog openstaat, dan meldt de chat dat (sluiten, ontkoppelen of terughalen). Het item blijft gevolgd: een latere merge zet het nog steeds op Done.
+
+## Wekelijks rapport
+De tool `work_item_report` (`app/workitem_report.py`, alleen lezen, geen goedkeuring) geeft een markdown-rapport over het hele project, met het token van wie de bot aanspreekt:
+- koppelingen die niet bijgewerkt konden worden;
+- gearchiveerde chats met een open item;
+- PR's die in de periode (`days`, standaard 7) gemerged zijn en naar een item verwijzen dat nog openstaat (Azure DevOps: PR-koppeling of `AB#<id>`; GitHub: `#n`);
+- open items die 30 dagen niet veranderden: de gekoppelde items en in Azure DevOps ook de items met `tag` (bijv. `TeamBots`);
+- drukke chats (15+ berichten in de periode) zonder item, alleen als suggestie.
+
+Een geplande opdracht ([geplande-opdrachten](../decisions/025-geplande-opdrachten.md)) vraagt een bot er elke maandag om, zodat het rapport in de chat komt.
+
 ## Instructies voor bots
-Bots met repo-toegang krijgen een sectie *Work items of this chat* (of de tip om `link_work_item` te gebruiken als de chat over één feature of bug gaat): `AB#<id>` in commits en PR-beschrijving en `workItemRefs` bij het maken van de PR; op GitHub `Closes #<n>`. De status zetten ze niet zelf.
+Bots met repo-toegang krijgen een sectie *Work items of this chat* (of de tip om `link_work_item` te gebruiken als de chat over één feature of bug gaat): `AB#<id>` in commits en PR-beschrijving en `workItemRefs` bij het maken van de PR; op GitHub `Closes #<n>`. De status zetten ze niet zelf. Na een besluit of merge schrijven ze een korte notitie met `work_item_note`.
+
+## Roadmap
+De roadmap staat alleen in Azure DevOps (Epic 333053, tag `TeamBots`); de README en [voorstellen.md](voorstellen.md) verwijzen ernaar en houden geen eigen lijst bij.
 
 ## API
 - `POST /api/chats/{id}/work-items` `{ref}` → het item; `DELETE /api/chats/{id}/work-items/{item_id}`.

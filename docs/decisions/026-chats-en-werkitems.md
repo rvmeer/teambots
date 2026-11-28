@@ -1,7 +1,7 @@
 # Besluit 026: chats gekoppeld aan werkitems, status volgt de PR's
 
-- **Status:** gebouwd, stap 1 en 2 van het plan (Koen, chat #62, 28-11)
-- **Code:** `app/workitems.py`, `ChatWorkItem` in `app/db.py`, endpoints in `app/api/chats.py`, tool `link_work_item` in `app/scm/tools.py`, `workItemChips`/`workItemsDialog` in `app/static/app.js`
+- **Status:** gebouwd, stap 1 t/m 5 van het plan (Koen, chat #62, 28-11)
+- **Code:** `app/workitems.py`, `app/workitem_report.py`, `ChatWorkItem` in `app/db.py`, endpoints in `app/api/chats.py`, tool `link_work_item` in `app/scm/tools.py`, `workItemChips`/`workItemsDialog` in `app/static/app.js`
 - **Spec:** [../specs/werkitems.md](../specs/werkitems.md)
 
 ## Context
@@ -21,4 +21,7 @@ Werkitems in Azure DevOps (en issues op GitHub) liepen achter: het werk gebeurt 
 - Bots met repo-toegang krijgen in hun instructies welke items bij de chat horen en dat ze `AB#<id>` in commits en PR-beschrijving zetten (en `workItemRefs` bij het maken van de PR), of `Closes #<n>` op GitHub. Ze zetten de status niet zelf.
 - Een item met meerdere PR's gaat pas naar Done als er geen PR meer open is. Wie nog een PR verwacht nadat de eerste gemerged is, moet het item zelf terugzetten.
 - De OKR-items vallen buiten TeamBots en worden niet aangeraakt (Koen).
-- Nog niet gebouwd (stap 3 t/m 6 van het advies): besluiten als comment terugschrijven, roadmap op één plek, wekelijkse controle, voorstel om bij archiveren te sluiten. Zie [../plans/chats-en-werkitems.md](../plans/chats-en-werkitems.md).
+- **Besluiten terugschrijven:** bots zetten na een besluit of merge een korte notitie bij het item (`work_item_note`), met link naar de chat. Het item blijft kort, het verhaal staat in de chat.
+- **Eén roadmap:** alleen in Azure DevOps (Epic 333053). De README en `docs/specs/voorstellen.md` verwijzen ernaar, zonder eigen lijst of statustabel.
+- **Wekelijkse controle:** een geplande opdracht laat een bot elke maandag `work_item_report` draaien: mislukte koppelingen, gearchiveerde chats met open item, gemergde PR's met open item, items die 30 dagen stil liggen, drukke chats zonder item. Een gearchiveerde chat met open item meldt dat ook direct.
+- Nog niet gebouwd: de koppeling in `TurnLink` opnemen zodra de herleidbaarheid er is (stap 6 van [../plans/chats-en-werkitems.md](../plans/chats-en-werkitems.md)).

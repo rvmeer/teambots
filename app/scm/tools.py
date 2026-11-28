@@ -15,7 +15,7 @@ from .base import get_provider
 _REPO = re.compile(r"^[A-Za-z0-9._][A-Za-z0-9._ -]{0,99}$")
 _BRANCH = re.compile(r"^[A-Za-z0-9._][A-Za-z0-9._/-]{0,199}$")
 
-SCM_TOOLS = {"scm_api", "scm_clone", "scm_fetch", "scm_push", "link_work_item"}
+SCM_TOOLS = {"scm_api", "scm_clone", "scm_fetch", "scm_push", "link_work_item", "work_item_note", "work_item_report"}
 
 
 def _fn(name, description, properties, required):
@@ -49,6 +49,18 @@ def scm_definitions(bot, project) -> list[dict]:
             + ", for a chat about one feature or bug. TeamBots then shows it in the chat and moves it to in progress "
             "while a PR that refers to it is open and to done after the merge. Create the item first with scm_api "
             "if it does not exist yet.", {"ref": {"type": "string"}}, ["ref"]),
+        _fn("work_item_note", f"Write a short summary to the {p.label} item(s) linked to this chat: a decision taken "
+            "here, or what a merged PR brought. A few lines, what and why; TeamBots adds who and a link to the chat, "
+            "where the full story stays." + (" Needs approval." if config.APPROVALS else ""),
+            {"text": {"type": "string", "description": "the summary (plain text)"},
+             "ref": {"type": "string", "description": "only this linked item (default: all items of the chat)"}},
+            ["text"]),
+        _fn("work_item_report", "The weekly check on chats and work items of this project: links that fail, archived "
+            "chats with an open item, merged PRs whose item is still open, open items unchanged for 30 days, busy "
+            "chats without an item. Returns markdown to post as your answer.",
+            {"days": {"type": "integer", "description": "period in days, default 7"},
+             "tag": {"type": "string", "description": "Azure DevOps: also check open items with this tag, e.g. "
+                                                      "TeamBots"}}, []),
     ]
 
 
@@ -63,7 +75,7 @@ def protected_push(name: str, args: dict) -> bool:
 def scm_approval_policy(name: str, args: dict) -> str:
     if name == "scm_api":
         return "never" if str(args.get("method", "GET")).upper() == "GET" else "always"
-    if name in ("scm_clone", "scm_fetch", "link_work_item"):
+    if name in ("scm_clone", "scm_fetch", "link_work_item", "work_item_report"):
         return "never"
     if name == "scm_push":
         return "always"
@@ -137,6 +149,17 @@ async def execute_scm(ctx, name: str, args: dict) -> str | None:
                 w = await workitems.link(session, chat, ctx.requester, args.get("ref", ""), by_bot=ctx.bot)
                 return (f"gekoppeld: {workitems.label(w.provider, w.ref)} {w.title} ({w.state}), {w.url}\n"
                         + workitems.prompt(session, ctx.bot, ctx.project, chat.id))
+        if name in ("work_item_note", "work_item_report"):
+            from sqlmodel import Session
+            from .. import db, workitem_report, workitems
+            with Session(db.get_engine()) as session:
+                chat = session.get(db.Chat, ctx.chat.id)
+                if name == "work_item_report":
+                    return await workitem_report.report(session, session.get(db.Project, p.id), ctx.requester,
+                                                        int(args.get("days") or 7), str(args.get("tag") or ""))
+                done = await workitems.add_note(session, chat, ctx.requester, ctx.bot, str(args.get("text") or ""),
+                                                str(args.get("ref") or ""))
+                return f"notitie geschreven bij {done}"
         if name == "scm_api":
             path = args.get("path", "")
             status, text = await provider.api(ctx.requester.id, p.scm_org, args.get("method", "GET"), path,

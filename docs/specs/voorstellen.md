@@ -24,15 +24,4 @@ Ontwerpen uit de chats die nog niet op `main` staan. Wordt er een gebouwd, dan v
 Niet over TeamBots: chat #20 *agency* gaat over de uitrol van DigitalNXT Agency (on-prem alternatieven, `BlobStore` met obstore). Dat hoort in de documentatie van die repo.
 
 ## Roadmap in Azure DevOps
-De roadmap staat als [Epic 333053 "TeamBots roadmap"](https://dev.azure.com/ictnv/Center%20of%20Innovation/_workitems/edit/333053), met vier Features en 19 PBI's (chat #13). Hoe ver ze zijn (27-11):
-
-| Item | Stand |
-|---|---|
-| [333076 Externe API](https://dev.azure.com/ictnv/Center%20of%20Innovation/_workitems/edit/333076) | `/api/v1` en MCP (API-keys, OAuth, `chat_post`) op `main`. De PWA is al klaar ([017](../decisions/017-pwa-zonder-offline-cache.md)) |
-| [333064 Bots die zelf bepalen of ze reageren](https://dev.azure.com/ictnv/Center%20of%20Innovation/_workitems/edit/333064) | deels: auto-mention ([009](../decisions/009-automatische-mention.md)) |
-| [333065 Overdracht tussen bots](https://dev.azure.com/ictnv/Center%20of%20Innovation/_workitems/edit/333065) | deels: `post_chat` en `@handle` door bots ([011](../decisions/011-bots-lezen-en-posten-in-andere-chats.md), [023](../decisions/023-alleen-at-als-de-bot-iets-moet-doen.md)) |
-| [333072 Kosten en budgetten](https://dev.azure.com/ictnv/Center%20of%20Innovation/_workitems/edit/333072) | meten is gebouwd (metrics naar App Insights, [015](../decisions/015-observability-otel-app-insights.md)), maar er komt pas iets binnen als de observability-infra is uitgerold; geen overzicht of budget |
-| [333061 Bitbucket / meer DevOps-projecten](https://dev.azure.com/ictnv/Center%20of%20Innovation/_workitems/edit/333061) | basis: `ScmProvider` met DevOps en GitHub |
-| [333069 Virtueel scherm](https://dev.azure.com/ictnv/Center%20of%20Innovation/_workitems/edit/333069), [333070 Kennisbank](https://dev.azure.com/ictnv/Center%20of%20Innovation/_workitems/edit/333070), [333075 Spraak](https://dev.azure.com/ictnv/Center%20of%20Innovation/_workitems/edit/333075) | ontwerp of onderzoek, zie tabel hierboven |
-| [333062 Eén soort bot](https://dev.azure.com/ictnv/Center%20of%20Innovation/_workitems/edit/333062) | wacht op besluit; nu apart ([006](../decisions/006-chat-en-coding-bots-apart.md)) |
-| Overige (333058–60, 333063, 333066–68, 333071, 333073–74) | nog niet begonnen |
+De roadmap staat alleen in Azure DevOps: [Epic 333053 "TeamBots roadmap"](https://dev.azure.com/ictnv/Center%20of%20Innovation/_workitems/edit/333053) met vier Features en de PBI's met tag `TeamBots` ([alle items met hun staat](https://dev.azure.com/ictnv/Center%20of%20Innovation/_queries/query/?wiql=SELECT%20%5BSystem.Id%5D%2C%5BSystem.WorkItemType%5D%2C%5BSystem.Title%5D%2C%5BSystem.State%5D%2C%5BSystem.ChangedDate%5D%20FROM%20WorkItems%20WHERE%20%5BSystem.TeamProject%5D%20%3D%20%40project%20AND%20%5BSystem.Tags%5D%20CONTAINS%20%27TeamBots%27%20AND%20%5BSystem.State%5D%20%3C%3E%20%27Removed%27%20ORDER%20BY%20%5BSystem.State%5D%2C%5BSystem.ChangedDate%5D%20DESC)). De stand wordt daar bijgehouden, niet hier of in de README: een chat over een roadmap-item wordt eraan gekoppeld en de staat volgt de PR's ([besluit 026](../decisions/026-chats-en-werkitems.md)). Een wekelijks rapport meldt wat achterloopt ([werkitems.md](werkitems.md)).
