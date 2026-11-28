@@ -219,11 +219,12 @@ def _int(value) -> int:
     return value if isinstance(value, int) else 0
 
 
-def record_usage(model: str, usage: dict | None, span=None) -> None:
+def record_usage(model: str, usage: dict | None, span=None) -> tuple[int, int, int, int] | None:
     """Token usage of a model reply, in any of the three API shapes (chat completions, Anthropic Messages,
-    Responses), on the span and the token metric. Input tokens include cached ones."""
+    Responses), on the span and the token metric. Input tokens include cached ones.
+    Returns (input, output, cache_read, cache_write), or None without usage."""
     if not isinstance(usage, dict):
-        return
+        return None
     if "prompt_tokens" in usage:  # chat completions
         inp, out = _int(usage.get("prompt_tokens")), _int(usage.get("completion_tokens"))
         cached = _int((usage.get("prompt_tokens_details") or {}).get("cached_tokens"))
@@ -243,6 +244,7 @@ def record_usage(model: str, usage: dict | None, span=None) -> None:
     for kind, n in (("input", inp), ("output", out), ("cache_read", cached), ("cache_write", cache_write)):
         if n:
             tokens.add(n, {**base, "gen_ai.token.type": kind})
+    return inp, out, cached, cache_write
 
 
 @asynccontextmanager

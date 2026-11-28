@@ -342,6 +342,22 @@ class DocChat(SQLModel, table=True):
     chat_id: int = Field(foreign_key="chat.id")
 
 
+class Usage(SQLModel, table=True):
+    """Model tokens and their estimated cost (USD), one row per model call or coding run (usage.py).
+    Since the project overview; older use is only in Application Insights."""
+    id: Optional[int] = Field(default=None, primary_key=True)
+    project_id: int = Field(foreign_key="project.id", index=True)
+    bot_id: Optional[int] = Field(default=None, foreign_key="bot.id")
+    turn_id: Optional[int] = Field(default=None, foreign_key="turn.id")
+    model: str = ""
+    input_tokens: int = 0  # cached ones included
+    output_tokens: int = 0
+    cache_read_tokens: int = 0
+    cache_write_tokens: int = 0
+    cost_usd: Optional[float] = None  # None: no price known for this model
+    created_at: datetime = Field(default_factory=now, index=True)
+
+
 _engine = None
 
 
