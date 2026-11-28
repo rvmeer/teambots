@@ -1780,12 +1780,39 @@ function renderGithubModels(owner) {
     <label class="field"><span>Betalende GitHub-organisatie</span><input name="github_models_org" value="${esc(g.org)}" placeholder="leeg: ieder op eigen abonnement" ${owner ? '' : 'disabled'}>
       <small>Bots met een GitHub-model draaien op het GitHub-account van wie ze aanspreekt. Met een organisatie gaan de aanroepen via die organisatie: zij betaalt en haar beleid bepaalt de modellen.${owner ? '' : ' Alleen een eigenaar kan dit aanpassen.'}</small></label>
     ${owner ? '<div class="rowbtns"><button type="button" class="btn sm" data-save>Opslaan</button></div>' : ''}`;
+  renderGithubHosts(box);
   if (!owner) return;
   box.querySelector('[data-save]').onclick = guard(async () => {
-    const org = box.querySelector('input').value.trim();
+    const org = box.querySelector('[name=github_models_org]').value.trim();
     await api(`/api/projects/${p.id}`, { method: 'PATCH', body: { github_models_org: org } });
     await refreshProject(); toast(org ? `GitHub-modellen via ${org}` : 'GitHub-modellen op eigen abonnement');
   });
+}
+
+// GHE hosts (e.g. ictgroup.ghe.com) have no GitHub App: each person pastes their own fine-grained token, per host.
+function renderGithubHosts(box) {
+  guard(async () => {
+    for (const g of await api('/api/github/hosts')) {
+      const howto = `Maak op <a href="${esc(g.token_url)}" target="_blank" rel="noopener">${esc(g.host)}</a> een fine-grained token met Account permissions → <b>Models: Read-only</b>, en plak het hier. Het wordt versleuteld bewaard; verloopt het, dan vraagt een bot om een nieuw.`;
+      const row = h(`<div class="li"><div class="tx">Jouw account op ${esc(g.host)}<small>${g.linked ? `Gekoppeld als <b>@${esc(g.account)}</b>. ` : 'Niet gekoppeld. '}${howto}</small>
+        <input type="password" name="ghe_token" autocomplete="off" placeholder="github_pat_…"></div>
+        <div class="li-act"><button class="btn sm primary" data-save>${g.linked ? 'Vervangen' : 'Koppelen'}</button>${g.linked ? '<button class="btn sm" data-off>Ontkoppel</button>' : ''}</div></div>`);
+      row.querySelector('[data-save]').onclick = guard(async () => {
+        const input = row.querySelector('input'); const token = input.value.trim();
+        if (!token) throw new Error('Plak eerst een token');
+        const r = await api(`/api/github/hosts/${encodeURIComponent(g.host)}/token`, { method: 'PUT', body: { token } });
+        input.value = '';
+        toast(r.models ? `Gekoppeld als @${r.account}` : `Gekoppeld als @${r.account}, maar GitHub Models werkt nog niet op ${g.host} (HTTP ${r.models_status})`, !r.models);
+        renderGithubModels(S.project.role === 'owner');
+      });
+      const off = row.querySelector('[data-off]');
+      if (off) off.onclick = guard(async () => {
+        await api(`/api/github/hosts/${encodeURIComponent(g.host)}/token`, { method: 'DELETE' });
+        renderGithubModels(S.project.role === 'owner');
+      });
+      box.append(row);
+    }
+  })();
 }
 
 // How many coding bots may run at the same time; owner only. Empty follows the advice for the computer's size.

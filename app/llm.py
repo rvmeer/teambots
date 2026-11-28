@@ -274,17 +274,9 @@ def github_enabled() -> bool:
 
 
 def github_hosts() -> dict[str, str]:
-    """GitHub host -> its GitHub Models base URL. github.com always; GHE hosts with data residency come from
-    TB_GITHUB_HOSTS, JSON like {"ictgroup.ghe.com": {"models_url": "https://models.ictgroup.ghe.com/"}}."""
-    hosts = {"github.com": os.environ.get("TB_GITHUB_MODELS_URL", "https://models.github.ai/")}
-    try:
-        extra = json.loads(os.environ.get("TB_GITHUB_HOSTS") or "{}")
-    except ValueError:
-        extra = {}
-    for host, conf in extra.items():
-        if isinstance(conf, dict) and conf.get("models_url"):
-            hosts[host] = conf["models_url"]
-    return {h: u.rstrip("/") for h, u in hosts.items()}
+    """GitHub host -> its GitHub Models base URL (github_auth.hosts: github.com and TB_GITHUB_HOSTS)."""
+    from . import github_auth
+    return {h: c["models_url"] for h, c in github_auth.hosts().items()}
 
 
 def parse_github_model(model: str) -> tuple[str, str]:
@@ -308,8 +300,10 @@ async def _github_token(user_id: int | None, host: str) -> str:
         return await asyncio.to_thread(github_auth.get_token, user_id, host)
     except ReloginRequired:
         where = "GitHub" if host == "github.com" else host
+        how = ("koppel GitHub in de projectinstellingen (Koppel GitHub)" if host == "github.com" else
+               f"plak een token van {host} in de projectinstellingen (GitHub-modellen)")
         raise ModelAccessError(f"deze bot gebruikt een GitHub-model en draait op je eigen {where}-account: "
-                               "koppel GitHub in de projectinstellingen (Koppel GitHub) en probeer het opnieuw") from None
+                               f"{how} en probeer het opnieuw") from None
 
 
 def _github_headers(token: str) -> dict:
@@ -339,6 +333,9 @@ async def _chat_github(model: str, messages: list[dict], tools: list[dict], user
         msg = str(e)
         if "HTTP 401" in msg:
             github_auth.forget(user_id, host)
+            if host != "github.com":
+                raise ModelAccessError(f"je token voor {host} is verlopen of ingetrokken: plak een nieuw token in "
+                                       "de projectinstellingen (GitHub-modellen)") from None
             raise ModelAccessError("GitHub accepteert je koppeling niet meer: koppel GitHub opnieuw in de "
                                    "projectinstellingen") from None
         if "HTTP 403" in msg:

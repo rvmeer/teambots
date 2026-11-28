@@ -9,9 +9,10 @@ with the GitHub login it belongs to, so people see which account they linked.
 
 TB_GITHUB_OAUTH_URL replaces https://github.com/ and TB_GITHUB_API_URL https://api.github.com/ (tests).
 
-Tokens are per GitHub host (UserToken.host; "" is github.com), so a person can later also link a GHE host with
-data residency (e.g. ictgroup.ghe.com, configured in TB_GITHUB_HOSTS, see llm.github_hosts). The OAuth flow here is
-for github.com only; a GHE host stores a token as "access:<token>" (no refresh)."""
+Tokens are per GitHub host (UserToken.host; "" is github.com), so a person can also link a GHE host with data
+residency (e.g. ictgroup.ghe.com, listed in TB_GITHUB_HOSTS, see hosts()). The OAuth flow here is for github.com
+only. A GHE host has no GitHub App: the person pastes a fine-grained personal access token, stored encrypted as
+"access:<token>" (no refresh); when GitHub answers 401 it is dropped and the person pastes a new one."""
 import json
 import os
 import secrets as pysecrets
@@ -19,11 +20,13 @@ import time
 from urllib.parse import urlencode
 
 import httpx
-from fastapi import APIRouter, Depends, Request
+from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import RedirectResponse
 from sqlmodel import Session, select
 
 from . import config, db
+from pydantic import BaseModel
+
 from .auth import ReloginRequired, _secure, current_user, rate_limited
 from .secrets import decrypt, encrypt, get_secret
 
@@ -32,6 +35,28 @@ DEFAULT_HOST = "github.com"
 FLOW_COOKIE = "tb_gh_flow"
 _transport: httpx.BaseTransport | None = None  # replaced in tests
 _cache: dict[tuple[int, str], tuple[str, float]] = {}  # (user id, host) -> (access token, expiry epoch)
+
+
+def hosts() -> dict[str, dict]:
+    """GitHub host -> {"api_url", "models_url"} (no trailing slash). github.com always (TB_GITHUB_API_URL,
+    TB_GITHUB_MODELS_URL override its URLs); GHE hosts from TB_GITHUB_HOSTS, JSON such as
+    {"ictgroup.ghe.com": {}}: their URLs default to https://api.<host> and https://models.<host>."""
+    out = {DEFAULT_HOST: {"api_url": os.environ.get("TB_GITHUB_API_URL", "https://api.github.com/"),
+                          "models_url": os.environ.get("TB_GITHUB_MODELS_URL", "https://models.github.ai/")}}
+    try:
+        extra = json.loads(os.environ.get("TB_GITHUB_HOSTS") or "{}")
+    except ValueError:
+        extra = {}
+    for host, conf in (extra.items() if isinstance(extra, dict) else []):
+        conf = conf if isinstance(conf, dict) else {}
+        out[host] = {"api_url": conf.get("api_url") or f"https://api.{host}/",
+                     "models_url": conf.get("models_url") or f"https://models.{host}/"}
+    return {h: {k: v.rstrip("/") for k, v in c.items()} for h, c in out.items()}
+
+
+def token_hosts() -> list[str]:
+    """The GHE hosts people link by pasting a token."""
+    return [h for h in hosts() if h != DEFAULT_HOST]
 
 
 def _host_col(host: str) -> str:
@@ -149,8 +174,15 @@ def linked_hosts(user_id: int) -> list[str]:
 
 
 def forget(user_id: int, host: str = DEFAULT_HOST) -> None:
-    """Drops the cached access token, e.g. after GitHub answered 401 with it."""
+    """Drops the cached access token, e.g. after GitHub answered 401 with it. A pasted token (GHE host) cannot be
+    refreshed, so it is dropped too: the person then sees "paste a new token"."""
     _cache.pop((user_id, host), None)
+    if host != DEFAULT_HOST:
+        with Session(db.get_engine()) as session:
+            row = _row(session, user_id, host)
+            if row:
+                session.delete(row)
+                session.commit()
 
 
 def get_token(user_id: int, host: str = DEFAULT_HOST) -> str:
@@ -228,3 +260,58 @@ def unlink(user: db.User = Depends(current_user), session: Session = Depends(db.
     session.commit()
     _cache.pop((user.id, DEFAULT_HOST), None)
     return {"ok": True}
+
+
+class TokenIn(BaseModel):
+    token: str
+
+
+def _host_or_404(host: str) -> dict:
+    conf = hosts().get(host)
+    if not conf or host == DEFAULT_HOST:
+        raise HTTPException(404, f"GitHub-host {host} is op deze server niet ingesteld")
+    return conf
+
+
+def _host_out(user_id: int, host: str) -> dict:
+    acc = account(user_id, host)
+    return {"host": host, "linked": acc is not None, "account": acc or "",
+            "token_url": f"https://{host}/settings/personal-access-tokens/new"}
+
+
+@router.get("/api/github/hosts")
+def list_hosts(user: db.User = Depends(current_user)):
+    """The GHE hosts a person links with a pasted token, and whether they did."""
+    return [_host_out(user.id, h) for h in token_hosts()]
+
+
+@router.put("/api/github/hosts/{host}/token", dependencies=[Depends(rate_limited)])
+def paste_token(host: str, body: TokenIn, user: db.User = Depends(current_user),
+                session: Session = Depends(db.get_session)):
+    """Checks a pasted token on the host (GET /user, then the Models catalog) and stores it encrypted.
+    The token is never logged or returned."""
+    conf = _host_or_404(host)
+    token = body.token.strip()
+    if not token or len(token) > 400 or any(c.isspace() for c in token):
+        raise HTTPException(400, "Dat lijkt geen token")
+    headers = {"Authorization": f"Bearer {token}", "Accept": "application/vnd.github+json"}
+    try:
+        with httpx.Client(transport=_transport, timeout=30) as c:
+            me = c.get(conf["api_url"] + "/user", headers=headers)
+            models = c.get(conf["models_url"] + "/catalog/models", headers=headers) if me.status_code == 200 else None
+    except httpx.HTTPError:
+        raise HTTPException(502, f"{host} is niet bereikbaar")
+    if me.status_code != 200:
+        raise HTTPException(400, f"{host} accepteert dit token niet (HTTP {me.status_code})")
+    login_name = str(me.json().get("login") or "")
+    # without a refresh token _store keeps the token itself ("access:<token>")
+    _store(session, user.id, {"access_token": token, "expires_in": 3600}, account=login_name, host=host)
+    ok = models is not None and models.status_code == 200
+    return _host_out(user.id, host) | {"models": ok, "models_status": models.status_code if models else None}
+
+
+@router.delete("/api/github/hosts/{host}/token")
+def remove_token(host: str, user: db.User = Depends(current_user)):
+    _host_or_404(host)
+    forget(user.id, host)
+    return _host_out(user.id, host)

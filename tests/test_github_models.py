@@ -8,7 +8,6 @@ import pytest
 from sqlmodel import Session, select
 
 from app import db, llm
-from app.secrets import encrypt
 from tests.helpers import bot_texts, make_bot, messages, setup_project, wait_for
 from tests.test_github import _link_github, gh  # noqa: F401
 
@@ -20,7 +19,11 @@ def _models_handler(request: httpx.Request) -> httpx.Response:
     auth = request.headers.get("authorization", "")
     if not auth.startswith("Bearer gh-access"):
         return httpx.Response(401, json={"message": "Bad credentials"})
+    if request.url.path == "/user":
+        return httpx.Response(200, json={"login": "a-ghe"})
     if request.url.path == "/catalog/models":
+        if MODELS.get("catalog_status"):
+            return httpx.Response(MODELS["catalog_status"], text="<html>")
         return httpx.Response(200, json=[
             {"id": "openai/gpt-4.1", "capabilities": ["streaming", "tool-calling"],
              "supported_output_modalities": ["text"]},
@@ -123,21 +126,57 @@ def test_fallback_model_for_people_without_access(login, ghm):
     assert a.patch(f"/api/bots/{bot['id']}", json={"model": "gpt-4o"}).json()["fallback_model"] == ""
 
 
-def test_a_second_github_host(login, ghm, monkeypatch):
-    """A GHE host with data residency, linked with a token of its own (UserToken.host), next to github.com."""
-    monkeypatch.setenv("TB_GITHUB_HOSTS", '{"acme.ghe.com": {"models_url": "http://ghe-models/"}}')
-    (a,), pid, chat = setup_project(login, "a@ict.nl")
-    _link_github(a)
-    with Session(db.get_engine()) as session:
-        uid = session.exec(select(db.User).where(db.User.email == "a@ict.nl")).first().id
-        session.add(db.UserToken(user_id=uid, provider="github", host="acme.ghe.com",
-                                 refresh_token_enc=encrypt("access:gh-access-ghe"), account="a-ghe"))
-        session.commit()
-    names = _names(a)
-    assert "github:openai/gpt-4.1" in names and "github:acme.ghe.com/openai/gpt-4.1" in names
+def _ghe(monkeypatch):
+    """acme.ghe.com: API and Models both answered by the Models mock; github.com stays the test_github mock."""
+    from app import github_auth
+    from tests.test_github import _handler as github_handler
+    monkeypatch.setenv("TB_GITHUB_HOSTS", '{"acme.ghe.com": {"api_url": "http://ghe-api/", '
+                                          '"models_url": "http://ghe-models/"}}')
+    monkeypatch.setattr(github_auth, "_transport", httpx.MockTransport(
+        lambda r: _models_handler(r) if r.url.host.startswith("ghe-") else github_handler(r)))
+
+
+def test_link_a_ghe_host_with_a_pasted_token(login, ghm, monkeypatch):
+    """A GHE host with data residency has no GitHub App: the person pastes a token (UserToken.host)."""
+    _ghe(monkeypatch)
+    (a, b), pid, chat = setup_project(login, "a@ict.nl", "b@ict.nl")
+    assert a.get("/api/github/hosts").json() == [{"host": "acme.ghe.com", "linked": False, "account": "",
+                                                  "token_url": "https://acme.ghe.com/settings/personal-access-tokens/new"}]
+    r = a.put("/api/github/hosts/acme.ghe.com/token", json={"token": "wrong"})
+    assert r.status_code == 400 and "accepteert dit token niet" in r.json()["detail"]
+    assert a.put("/api/github/hosts/elsewhere.ghe.com/token", json={"token": "x"}).status_code == 404
+    r = a.put("/api/github/hosts/acme.ghe.com/token", json={"token": "gh-access-ghe"}).json()
+    assert (r["linked"], r["account"], r["models"]) == (True, "a-ghe", True) and "gh-access-ghe" not in str(r)
+    # linked on acme.ghe.com but not on github.com: only the acme models
+    assert [n for n in _names(a) if n.startswith("github:")] == ["github:acme.ghe.com/openai/gpt-4.1"]
+    assert _names(b) == ["gpt-4o"]
     make_bot(a, pid, model="github:acme.ghe.com/openai/gpt-4.1")
     a.post(f"/api/chats/{chat}/messages", json={"content": "@dev hoi"})
     wait_for(lambda: any(t.startswith("GH[openai/gpt-4.1]") for t in bot_texts(a, chat)))
     call = MODELS["requests"][-1]
     assert call.url.host == "ghe-models" and call.headers["authorization"] == "Bearer gh-access-ghe"
+
+    b.post(f"/api/chats/{chat}/messages", json={"content": "@dev ook hoi"})  # b pasted no token
+    errors = wait_for(lambda: [m["content"] for m in messages(b, chat) if m["kind"] == "error"])
+    assert "plak een token van acme.ghe.com" in errors[0]
+
+    MODELS.update(status=401)  # the token expired or was revoked: dropped, the person pastes a new one
+    a.post(f"/api/chats/{chat}/messages", json={"content": "@dev nog eens"})
+    errors = wait_for(lambda: [m["content"] for m in messages(a, chat)
+                               if m["kind"] == "error" and "verlopen" in m["content"]])
+    assert "verlopen of ingetrokken" in errors[0] and "plak een nieuw token" in errors[0]
+    assert a.get("/api/github/hosts").json()[0]["linked"] is False
+
+
+def test_a_token_without_models_access_is_kept_with_a_warning(login, ghm, monkeypatch):
+    _ghe(monkeypatch)
+    (a,), _, _ = setup_project(login, "a@ict.nl")
+    MODELS["catalog_status"] = 403  # Models off for the enterprise (as on ictgroup.ghe.com, 28-11)
+    r = a.put("/api/github/hosts/acme.ghe.com/token", json={"token": "gh-access-ghe"}).json()
+    assert (r["linked"], r["models"], r["models_status"]) == (True, False, 403)
+    assert a.delete("/api/github/hosts/acme.ghe.com/token").json()["linked"] is False
+
+
+def test_parse_github_model():
     assert llm.parse_github_model("github:openai/gpt-4.1") == ("github.com", "openai/gpt-4.1")
+    assert llm.parse_github_model("github:x.ghe.com/openai/gpt-4.1") == ("x.ghe.com", "openai/gpt-4.1")
