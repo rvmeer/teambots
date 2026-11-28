@@ -400,3 +400,33 @@ def test_unknown_provider_is_refused(login):
     with pytest.raises(ValueError):
         from app.scm.base import get_provider
         get_provider("nope")
+
+
+def test_members_check_shows_who_cannot_reach_the_linked_repo(login, monkeypatch):
+    """Each member is checked with their own token: one has access, one does not, one has no token."""
+    from app.scm import base
+    (a, b, c), pid, _ = setup_project(login, "a@ict.nl", "b@ict.nl", "c@ict.nl")
+    assert a.get(f"/api/projects/{pid}/scm/members-check").json() == {"linked": False, "members": []}
+    ids = {m["email"]: m["user_id"] for m in a.get(f"/api/projects/{pid}/members").json()}
+
+    class PerPerson(azure_devops.AzureDevOpsProvider):
+        async def list_projects(self, user_id, org):
+            if user_id == ids["c@ict.nl"]:
+                raise auth.ReloginRequired()
+            return ["Teambots"] if user_id == ids["a@ict.nl"] else ["Other"]
+
+    base.get_provider("azure-devops")
+    monkeypatch.setitem(base.PROVIDERS, "azure-devops", PerPerson)
+    with Session(db.get_engine()) as s:
+        p = s.get(db.Project, pid)
+        p.scm_provider, p.scm_org, p.scm_project = "azure-devops", "ictgroup", "Teambots"
+        s.add(p)
+        s.commit()
+    r = b.get(f"/api/projects/{pid}/scm/members-check").json()  # every member may look
+    assert r["linked"] is True
+    got = {m["email"]: m for m in r["members"]}
+    assert got["a@ict.nl"]["ok"] is True
+    assert got["b@ict.nl"]["ok"] is False and "Teambots" in got["b@ict.nl"]["message"]
+    assert got["c@ict.nl"] == {"user_id": ids["c@ict.nl"], "name": got["c@ict.nl"]["name"], "email": "c@ict.nl",
+                               "ok": None, "relogin": True}
+    assert login("x@ict.nl").get(f"/api/projects/{pid}/scm/members-check").status_code == 404

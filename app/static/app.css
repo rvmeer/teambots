@@ -370,3 +370,14 @@ dialog.dlg.screen .screenmsg { margin:auto; max-width:460px; padding:24px; text-
 #voicebar .cap { overflow:hidden; white-space:nowrap; text-overflow:ellipsis; min-width:0; }
 .cbtn.mic.on { color:var(--bad); border-color:var(--bad); }
 @keyframes vpulse { 50% { opacity:.3; } }
+/* Secrets editor (Instellingen > Geheimen), inline in the list */
+.secnote { display:block; margin:0 0 6px; font-size:12.5px; line-height:1.4; }
+.secedit { padding:10px 0; border-bottom:1px solid var(--line); }
+.sechead { margin-bottom:8px; }
+.secrow { display:flex; gap:6px; margin-bottom:6px; flex-wrap:wrap; }
+.secrow input { flex:1 1 12em; min-width:0; }
+.secrow input[data-k] { flex:0 1 16em; }
+.secreq .secrow { width:100%; align-items:center; margin:6px 0 0; }
+.secreq .secrow code { flex:0 1 16em; overflow-wrap:anywhere; }
+.secreq .rowbtns { width:100%; }
+.secreq .secrow input { flex:1 1 12em; width:auto; }

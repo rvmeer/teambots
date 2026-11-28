@@ -73,6 +73,18 @@ class Project(SQLModel, table=True):
     github_models_org: Optional[str] = None  # GitHub Models calls billed to this organisation (llm.py); owner sets it
 
 
+class ProjectSecret(SQLModel, table=True):
+    """A named set of KEY=value lines; the app writes them to /workspace/.secrets/<name>.env (project_secrets.py).
+    The values are only stored encrypted and never leave the app again, except into that file."""
+    id: Optional[int] = Field(default=None, primary_key=True)
+    project_id: int = Field(foreign_key="project.id", index=True)
+    name: str
+    keys: list = Field(default_factory=list, sa_column=Column(JSON))
+    values_enc: str = ""  # Fernet(JSON {key: value}), secrets.encrypt
+    updated_by: Optional[int] = Field(default=None, foreign_key="user.id")
+    updated_at: datetime = Field(default_factory=now)
+
+
 class Membership(SQLModel, table=True):
     id: Optional[int] = Field(default=None, primary_key=True)
     project_id: int = Field(foreign_key="project.id", index=True)

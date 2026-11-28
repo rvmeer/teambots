@@ -1,9 +1,11 @@
 """Linking a project to a source-control project of one of the providers in app/scm/base.py."""
+import asyncio
+
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 from sqlmodel import Session, select
 
-from .. import access, auth, config, db, events
+from .. import access, auth, config, db, events, people
 from ..auth import current_user
 from ..scm.base import all_providers, get_provider
 from ..scm.github import AppNotInstalled
@@ -92,15 +94,10 @@ async def link(project_id: int, body: LinkIn, user: db.User = Depends(current_us
     return {"ok": True}
 
 
-@router.get("/projects/{project_id}/scm/check")
-async def check(project_id: int, user: db.User = Depends(current_user), session: Session = Depends(db.get_session)):
-    """Whether the project's link still works for this person: on GitHub the app may have been removed from the
-    account, or a repo from its selection, and then every bot call fails. ok is None when it cannot be checked."""
-    p = access.member_project(session, user, project_id)
-    if not p.scm_provider:
-        return {"ok": None}
+async def _check_link(p: db.Project, user_id: int) -> dict:
+    """Whether the project's link works with this person's own token. ok is None when it cannot be checked."""
     try:
-        await get_provider(p.scm_provider).check_link(user.id, p.scm_org, p.scm_project)
+        await get_provider(p.scm_provider).check_link(user_id, p.scm_org, p.scm_project)
     except auth.ReloginRequired:
         return {"ok": None, "relogin": True}
     except ValueError as e:
@@ -108,6 +105,30 @@ async def check(project_id: int, user: db.User = Depends(current_user), session:
     except Exception as e:
         return {"ok": None, "message": f"Kon {p.scm_org} niet controleren: {e}"}
     return {"ok": True}
+
+
+@router.get("/projects/{project_id}/scm/check")
+async def check(project_id: int, user: db.User = Depends(current_user), session: Session = Depends(db.get_session)):
+    """Whether the project's link still works for this person: on GitHub the app may have been removed from the
+    account, or a repo from its selection, and then every bot call fails. ok is None when it cannot be checked."""
+    p = access.member_project(session, user, project_id)
+    if not p.scm_provider:
+        return {"ok": None}
+    return await _check_link(p, user.id)
+
+
+@router.get("/projects/{project_id}/scm/members-check")
+async def members_check(project_id: int, user: db.User = Depends(current_user),
+                        session: Session = Depends(db.get_session)):
+    """The same check for every member, each with their own stored token (read-only: the provider's project or
+    repo list), so the team sees who cannot reach the linked repo. relogin: TeamBots has no valid token for that
+    person, they sign in (again) to TeamBots or link their GitHub account."""
+    p = access.member_project(session, user, project_id)
+    if not p.scm_provider:
+        return {"linked": False, "members": []}
+    team = [{"user_id": u.id, "name": u.name, "email": u.email} for u, _ in people.team(session, p.id)]
+    results = await asyncio.gather(*(_check_link(p, m["user_id"]) for m in team))
+    return {"linked": True, "members": [m | r for m, r in zip(team, results)]}
 
 
 @router.delete("/projects/{project_id}/scm")

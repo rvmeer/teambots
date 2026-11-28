@@ -420,6 +420,8 @@ function onEvent(e) {
     if (c && c.unread) { c.unread = 0; renderSide(); syncUnread(); }
   } else if (['bots', 'chats', 'project', 'members'].includes(e.type)) {
     guard(refreshProject)();
+  } else if (e.type === 'secrets' && S.view === 'settings' && !document.querySelector('#secrets form')) {
+    guard(renderSecrets)();
   } else if (e.type === 'screen') {
     if (S.screenOn !== !!e.on) { S.screenOn = !!e.on; renderSide(); }
     if (S.screenView) S.screenView(!!e.on);
@@ -873,7 +875,7 @@ function renderMessages() {
   const live = new Set(S.turns.filter(isLive).map((t) => t.id));
   let work = null; let workTurn = null;
   for (const m of S.messages) {
-    if (m.kind === 'step' || m.kind === 'approval' || m.kind === 'relogin') {
+    if (m.kind === 'step' || m.kind === 'approval' || m.kind === 'relogin' || m.kind === 'secret_request') {
       if (workTurn !== m.turn_id || !work) {
         const wrap = h(`<div class="msg bot"><div class="who"><span class="av bot">${initials(m.author.name)}</span>${esc(m.author.name)}<time>${timeOf(m.created_at)}</time></div><div class="body"></div></div>`);
         work = h(`<details class="work"><summary><span class="tn">Stappen</span><span class="muted" data-n></span></summary><div class="steps"></div></details>`);
@@ -895,7 +897,7 @@ function renderMessages() {
         work.querySelector('.steps').append(renderStep(m));
       } else {
         // Approval and re-login cards always show, outside the folded steps.
-        work.parentElement.append(m.kind === 'approval' ? renderApproval(m) : renderRelogin(m));
+        work.parentElement.append(m.kind === 'approval' ? renderApproval(m) : m.kind === 'secret_request' ? renderSecretRequest(m) : renderRelogin(m));
       }
       continue;
     }
@@ -937,6 +939,34 @@ function renderApproval(m) {
   el.querySelectorAll('[data-d]').forEach((b) => {
     b.onclick = guard(async () => { await api(`/api/approvals/${meta.approval_id}`, { method: 'POST', body: { decision: b.dataset.d } }); });
   });
+  return el;
+}
+
+// A bot asks for a secret (request_secret): any member types the values here; they go to /workspace/.secrets/<name>.env
+// and never into the chat. Keys that already exist may stay empty (unchanged). Kept open while S.messages re-renders.
+function renderSecretRequest(m) {
+  const meta = m.meta || {}; const open = meta.status === 'open';
+  const done = { set: `gezet door ${esc(meta.by || '?')}`, dismissed: `afgewezen door ${esc(meta.by || '?')}` }[meta.status] || '';
+  const el = h(`<form class="askbox secreq ${open ? '' : 'done'}" autocomplete="off"><span class="t">🔑 ${esc(m.content)} <small class="muted">${esc(meta.path || '')}</small>${done ? ` · <b>${done}</b>` : ''}</span></form>`);
+  if (!open) return el;
+  S.secretDraft = S.secretDraft || {};
+  const draft = S.secretDraft[m.id] = S.secretDraft[m.id] || {};
+  const existing = new Set(meta.existing || []);
+  for (const k of meta.keys || []) {
+    const row = h(`<label class="secrow"><code>${esc(k)}</code><input type="password" autocomplete="new-password" placeholder="${existing.has(k) ? 'ongewijzigd' : 'waarde'}" ${existing.has(k) ? '' : 'required'}></label>`);
+    const inp = row.querySelector('input'); inp.value = draft[k] || ''; inp.oninput = () => { draft[k] = inp.value; };
+    const fk = `${m.id}:${k}`; inp.onfocus = () => { S.secretFocus = fk; }; inp.onblur = () => { if (S.secretFocus === fk) S.secretFocus = null; };
+    if (S.secretFocus === fk) requestAnimationFrame(() => inp.focus());
+    inp.dataset.k = k; el.append(row);
+  }
+  el.append(h('<div class="rowbtns"><button class="btn sm primary">Opslaan</button><button type="button" class="btn sm" data-x>Afwijzen</button></div>'));
+  const send = (body) => api(`/api/messages/${m.id}/secret`, { method: 'POST', body }).then(() => { delete S.secretDraft[m.id]; });
+  el.onsubmit = guard(async (ev) => {
+    ev.preventDefault();
+    await send({ entries: [...el.querySelectorAll('input[data-k]')].map((i) => ({ key: i.dataset.k, value: i.value })) });
+    toast(`Opgeslagen in ${meta.path}`);
+  });
+  el.querySelector('[data-x]').onclick = guard(async () => { await send({ dismiss: true }); });
   return el;
 }
 
@@ -1289,7 +1319,7 @@ async function botDialog(bot) {
     return list;
   };
   const opt = (m, sel) => `<option ${sel === m ? 'selected' : ''}>${esc(m)}</option>`;
-  const options = (k) => {  // GitHub models (the person's own account, besluit 024) in a group of their own
+  const options = (k) => {  // GitHub models (the person's own account, besluit 025) in a group of their own
     const list = modelsFor(k); const sel = bot && bot.model;
     const gh = list.filter((m) => m.startsWith('github:'));
     const rest = list.filter((m) => !m.startsWith('github:')).map((m) => opt(m, sel)).join('');
@@ -1736,6 +1766,7 @@ function renderSettings() {
     <div id="githubmodels"></div>
     <h2>Coding-runs</h2><div id="coding"></div>
     <h2>Projectcomputer</h2><div id="computer"></div>
+    <h2>Geheimen</h2><div id="secrets"></div>
     <h2>Repo-koppeling</h2><div id="scm"></div>
     <h2>Leden</h2><div id="members"></div>
     ${owner ? '<h2>Uitnodigingslinks</h2><div id="invites"></div><div class="rowbtns"><button class="btn" id="newInvite">Nieuwe link</button></div>' : ''}
@@ -1750,6 +1781,7 @@ function renderSettings() {
   renderGithubModels(owner);
   renderCoding(owner);
   guard(renderComputer)();
+  guard(renderSecrets)();
   renderScm(owner);
   guard(renderMembers)(owner);
   if (owner) { guard(renderInvites)(); $('#newInvite').onclick = guard(async () => { await api(`/api/projects/${p.id}/invites`, { method: 'POST' }); await renderInvites(); }); }
@@ -1771,7 +1803,7 @@ function renderAutoMention(owner) {
   });
 }
 
-// GitHub models (besluit 024) are paid by the person who addresses the bot, or by the organisation set here; owner only.
+// GitHub models (besluit 025) are paid by the person who addresses the bot, or by the organisation set here; owner only.
 function renderGithubModels(owner) {
   const p = S.project; const box = $('#githubmodels'); const g = p.github_models;
   if (!box) return;
@@ -1858,6 +1890,69 @@ async function renderComputer() {
     try { await api(`/api/projects/${p.id}/computer/restart`, { method: 'POST' }); toast('Projectcomputer herstart'); }
     finally { await renderComputer(); }
   });
+}
+
+// Secrets for the bots (app/api/project_secrets.py), written to /workspace/.secrets/<name>.env on the project computer.
+// Every member sees names and keys and adds, changes and deletes them inline. A value never comes back from the server:
+// an empty value field keeps the value a key has now.
+async function renderSecrets() {
+  const p = S.project;
+  const list = await api(`/api/projects/${p.id}/secrets`);
+  const box = $('#secrets'); if (!box || S.project !== p) return;
+  box.replaceChildren(h(`<small class="muted secnote">Voor API-sleutels en wachtwoorden die bots nodig hebben, zonder ze in de chat te zetten. Bots lezen ze uit het bestand; een waarde die in hun uitvoer opduikt wordt gemaskeerd. Waarden zijn na opslaan niet meer te zien.</small>`));
+  if (!list.length) box.append(h('<div class="none">Nog geen geheimen.</div>'));
+  for (const sec of list) {
+    const row = h(`<div class="li"><div class="tx"><code>${esc(sec.name)}</code> <small>${sec.keys.map(esc).join(', ')} · ${esc(sec.path)}<br>gezet door ${esc(sec.updated_by || '?')}, ${esc(new Date(sec.updated_at).toLocaleString('nl-NL'))}</small></div>
+      <div class="li-act"><button class="btn sm" data-e>Wijzigen</button><button class="btn sm danger" data-d>Verwijderen</button></div></div>`);
+    row.querySelector('[data-e]').onclick = () => secretEditor(row, sec);
+    row.querySelector('[data-d]').onclick = guard(async () => {
+      if (!confirm(`Geheim ${sec.name} verwijderen? Bots die het gebruiken werken dan niet meer.`)) return;
+      await api(`/api/projects/${p.id}/secrets/${encodeURIComponent(sec.name)}`, { method: 'DELETE' });
+      toast('Verwijderd'); await renderSecrets();
+    });
+    box.append(row);
+  }
+  const add = h('<div class="rowbtns"><button class="btn" type="button">Nieuw geheim</button></div>');
+  add.firstElementChild.onclick = () => secretEditor(add, null);
+  box.append(add);
+}
+
+// The inline editor replaces the row (or the "Nieuw geheim" button) it was opened from; Annuleren puts it back.
+function secretEditor(anchor, sec) {
+  const p = S.project;
+  const open = $('#secrets form'); if (open) open.querySelector('[data-cancel]').click();
+  const f = h(`<form class="secedit" autocomplete="off">
+    ${sec ? `<div class="sechead"><code>${esc(sec.name)}</code> <small class="muted">${esc(sec.path)}</small></div>`
+      : '<label class="field"><span>Naam</span><input name="name" required pattern="[a-z0-9][a-z0-9_\\-]{0,39}" placeholder="gmail" autocapitalize="off" spellcheck="false"><small>Wordt /workspace/.secrets/&lt;naam&gt;.env. Kleine letters, cijfers, - en _.</small></label>'}
+    <div class="seckeys"></div>
+    <div class="rowbtns"><button type="button" class="btn sm" data-add>+ Sleutel</button></div>
+    <div class="rowbtns"><button class="btn primary">Opslaan</button><button type="button" class="btn" data-cancel>Annuleren</button></div></form>`);
+  const keys = f.querySelector('.seckeys');
+  const line = (key = '', existing = false) => {
+    const r = h(`<div class="secrow"><input class="mono" data-k placeholder="SLEUTEL" value="${esc(key)}" autocapitalize="off" spellcheck="false" required>
+      <input type="password" data-v placeholder="${existing ? 'ongewijzigd' : 'waarde'}" autocomplete="new-password" ${existing ? '' : 'required'}>
+      <button type="button" class="btn sm" data-x title="Sleutel weghalen">×</button></div>`);
+    r.dataset.existing = existing ? key : '';
+    r.querySelector('[data-x]').onclick = () => r.remove();
+    keys.append(r);
+    return r;
+  };
+  if (sec) sec.keys.forEach((k) => line(k, true)); else line();
+  f.querySelector('[data-add]').onclick = () => line().querySelector('[data-k]').focus();
+  f.querySelector('[data-cancel]').onclick = () => f.replaceWith(anchor);
+  f.onsubmit = guard(async (ev) => {
+    ev.preventDefault();
+    const name = sec ? sec.name : f.name.value.trim();
+    const entries = [...keys.querySelectorAll('.secrow')].map((r) => {
+      const key = r.querySelector('[data-k]').value.trim(); const value = r.querySelector('[data-v]').value;
+      // Unchanged and still under the same key: keep the stored value.
+      return { key, value: value === '' && r.dataset.existing === key ? null : value };
+    });
+    await api(`/api/projects/${p.id}/secrets/${encodeURIComponent(name)}`, { method: 'PUT', body: { entries } });
+    toast(`Opgeslagen in /workspace/.secrets/${name}.env`); await renderSecrets();
+  });
+  anchor.replaceWith(f);
+  (f.name || f.querySelector('[data-v]'))?.focus();
 }
 
 function renderScm(owner) {
@@ -2030,8 +2125,29 @@ async function renderMembers(owner) {
       });
       act.append(tr, rm);
     }
+    row.dataset.uid = m.user_id;
     box.append(row);
   }
+  checkMembersScm(box);
+}
+
+// Whether every member can reach the linked repo, each checked with their own token (app/api/scm.py): a bot acts
+// with the rights of whoever addresses it, so a member without access gets nothing done there.
+function checkMembersScm(box) {
+  const pid = S.project.id;
+  if (!S.project.scm) return;
+  api(`/api/projects/${pid}/scm/members-check`).then((r) => {
+    if (!S.project || S.project.id !== pid || !box.isConnected) return;
+    for (const m of r.members || []) {
+      const tx = box.querySelector(`[data-uid="${m.user_id}"] .tx`);
+      if (!tx || m.ok === true) continue;
+      const tag = m.ok === false ? '<span class="tag warn">geen repo-toegang</span>'
+        : `<span class="tag warn">repo-toegang onbekend</span>`;
+      const why = m.ok === false ? m.message : m.relogin ? 'Moet (opnieuw) inloggen in TeamBots' + (S.project.scm.provider === 'github' ? ' en GitHub koppelen' : '') + ' om dit te kunnen controleren.' : m.message;
+      tx.querySelector('small').insertAdjacentHTML('beforebegin', ` ${tag}`);
+      tx.append(h(`<small class="warnnote">${esc(why || '')}</small>`));
+    }
+  }).catch(() => {});
 }
 
 async function renderInvites() {

@@ -1,7 +1,7 @@
 # Bots
 
 ## Soorten
-- **Chat-bot**: TeamBots' eigen tool-loop met een model uit AI Foundry `tandi-openai`: OpenAI-deployments via chat completions, Sol-modellen via de Responses API (alleen daar met tools), Claude via de Anthropic Messages API. Met `TB_GITHUB_MODELS=1` ook GitHub-modellen (`github:<publisher>/<model>`) op het GitHub-account van wie de bot aanspreekt, met een optioneel terugvalmodel uit de Foundry voor wie geen toegang heeft ([024](../decisions/024-github-models-op-eigen-account.md)).
+- **Chat-bot**: TeamBots' eigen tool-loop met een model uit AI Foundry `tandi-openai`: OpenAI-deployments via chat completions, Sol-modellen via de Responses API (alleen daar met tools), Claude via de Anthropic Messages API. Met `TB_GITHUB_MODELS=1` ook GitHub-modellen (`github:<publisher>/<model>`) op het GitHub-account van wie de bot aanspreekt, met een optioneel terugvalmodel uit de Foundry voor wie geen toegang heeft ([025](../decisions/025-github-models-op-eigen-account.md)).
 - **Coding-bot**: Claude Code in de projectcomputer, zie [coding-bots.md](coding-bots.md). De keuze blijft zichtbaar ([besluit 006](../decisions/006-chat-en-coding-bots-apart.md)).
 
 ## Instellingen per bot

@@ -18,7 +18,7 @@ from zoneinfo import ZoneInfo
 
 from sqlmodel import Session, select
 
-from . import config, db, events, llm, people, telemetry, tools
+from . import config, db, events, llm, people, project_secrets, telemetry, tools
 from .sandbox import get_sandbox
 
 log = logging.getLogger(__name__)
@@ -67,6 +67,9 @@ use its name without @. With post_chat you can place a message in another chat o
 project, for example a summary.
 - Your terminal and files are on the project's shared computer (folder /workspace); other bots of this project use \
 the same computer. Uploaded files are in /workspace/uploads.
+- Secrets the team set under Instellingen > Geheimen (API keys, passwords) are in /workspace/.secrets/<name>.env. \
+Load them in your script (`set -a; . /workspace/.secrets/<name>.env; set +a`, or dotenv) and never print, copy or \
+commit them. Missing a key? Ask for it with request_secret (a card where a member types it), never in the chat.
 - You see only this chat. To look at another chat of this project, use list_chats and read_chat.
 - To show an image in the chat, put ![short description](/workspace/path/to/image.png) in your reply (PNG, JPG, GIF \
 or WebP). Use view_image to look at an image yourself, for example to check one you made or one someone uploaded.
@@ -130,13 +133,16 @@ def _publish_turn(project_id: int, t: db.Turn) -> None:
 
 def set_progress(session: Session, project_id: int, turn: db.Turn, **changes) -> None:
     """Update what the bot is doing now (see db.Turn.progress) and send it to the browsers."""
-    turn.progress = {**(turn.progress or {}), **changes}
+    turn.progress = {**(turn.progress or {}), **project_secrets.mask(session, project_id, changes)}
     session.add(turn)
     session.commit()
     _publish_turn(project_id, turn)
 
 
 def add_message(session: Session, project_id: int, **fields) -> db.Message:
+    if fields.get("author_bot_id"):  # a bot that printed a project secret: it is masked before anyone sees it
+        fields = {**fields, **project_secrets.mask(session, project_id, {k: fields[k] for k in ("content", "meta")
+                                                                         if k in fields})}
     m = db.Message(**fields)
     session.add(m)
     session.commit()
@@ -675,6 +681,8 @@ async def _loop(session: Session, ctx: tools.TurnContext, cancel: asyncio.Event)
                 result = await tools.execute(ctx, name, args)
             if cancel.is_set():
                 return "stopped"
+            if isinstance(result, str):  # a project secret a command printed does not reach the model or the chat
+                result = project_secrets.mask(session, ctx.project.id, result)
             add_message(session, ctx.project.id, chat_id=ctx.chat.id, author_bot_id=ctx.bot.id, turn_id=ctx.turn.id,
                         kind="step", content=f"{name}: {tools.summary(args)}",
                         meta={"tool": name, "args": args, "output": str(result)})

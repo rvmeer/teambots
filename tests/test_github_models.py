@@ -1,4 +1,4 @@
-"""GitHub Models (besluit 024): models of the GitHub catalog, run on the GitHub token of the person who addresses
+"""GitHub Models (besluit 025): models of the GitHub catalog, run on the GitHub token of the person who addresses
 the bot. GitHub's OAuth comes from the mock in test_github; models.github.ai is a mock here."""
 import json
 

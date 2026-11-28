@@ -1,4 +1,4 @@
-# Besluit 024: GitHub-modellen op het eigen GitHub-account van de aanspreker
+# Besluit 025: GitHub-modellen op het eigen GitHub-account van de aanspreker
 
 - **Status:** gebouwd achter een vlag (`TB_GITHUB_MODELS=1`, standaard uit). Keuzes van Koen (28-11), plan `/workspace/plans/copilot-models-per-user.md`; akkoord van Ralf (architect) gevraagd.
 - **Code:** `app/llm.py` (`_chat_github`, `github_models`, `github_hosts`), `app/github_auth.py` (token per host), `app/agent.py` (terugvalmodel), `app/api/bots.py`, `app/api/projects.py`, `app/static/app.js`

@@ -10,7 +10,7 @@ back unchanged after a tool call.
 TB_LLM_BASE_URL with TB_LLM_API_KEY points at another server (tests, local demos) using an api-key.
 TB_MODELS (comma-separated) replaces the deployment list.
 
-GitHub Models (TB_GITHUB_MODELS=1, besluit 024): models named `github:<publisher>/<model>` (github.com) or
+GitHub Models (TB_GITHUB_MODELS=1, besluit 025): models named `github:<publisher>/<model>` (github.com) or
 `github:<host>/<publisher>/<model>` (a GHE host from TB_GITHUB_HOSTS) run on the GitHub token of the person who
 addressed the bot, so their own Copilot/GitHub Models plan decides access and pays; with the project's
 `github_models_org` that organisation pays. They only show up for people who linked that host, and only with the

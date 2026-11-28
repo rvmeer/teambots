@@ -28,7 +28,7 @@
 | `TB_SANDBOXD_SOCKET` | Socket of sandboxd |
 | `TB_SANDBOX_IMAGE`, `TB_SANDBOX_NETWORK`, `TB_SANDBOX_RUNTIME` | Image, Docker network and runtime of the project computers (in sandboxd) |
 | `TB_SCM_URL_PREFIXES` | Git URLs the git-worker may reach (in sandboxd) |
-| `TB_GITHUB_MODELS` | `1`: chat-bots can use GitHub Models (`github:<publisher>/<model>`) on the GitHub token of the person who addresses them ([024](../decisions/024-github-models-op-eigen-account.md)); default off. The paying organisation is a project setting |
+| `TB_GITHUB_MODELS` | `1`: chat-bots can use GitHub Models (`github:<publisher>/<model>`) on the GitHub token of the person who addresses them ([025](../decisions/025-github-models-op-eigen-account.md)); default off. The paying organisation is a project setting |
 | `TB_GITHUB_MODELS_URL` | Other GitHub Models endpoint than `https://models.github.ai/` (tests) |
 | `TB_GITHUB_HOSTS` | Extra GitHub hosts (GHE with data residency) as JSON, e.g. `{"ictgroup.ghe.com": {}}`; `api_url` and `models_url` default to `https://api.<host>/` and `https://models.<host>/`. People link such a host by pasting their own token (no GitHub App); its models are `github:<host>/<publisher>/<model>` |
 | `TB_LLM_BASE_URL`, `TB_LLM_API_KEY`, `TB_MODELS` | OpenAI-compatible endpoint instead of Foundry (development, mock LLM) |

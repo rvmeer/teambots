@@ -27,4 +27,5 @@ Elk besluit is een los bestand: context, besluit, gevolgen, en waar het in de co
 | [021](021-beurten-overleven-een-herstart.md) | Beurten overleven een herstart van de app | 27-11 | #1 algemeen |
 | [022](022-mcp-server-met-api-keys.md) | MCP-server voor assistenten met persoonlijke API-keys | 27-11 | #33 mcp + oauth |
 | [023](023-alleen-at-als-de-bot-iets-moet-doen.md) | `@handle` alleen als de bot iets moet doen | 27-11 | #45 documentatie |
-| [024](024-github-models-op-eigen-account.md) | *Achter vlag:* GitHub-modellen op het eigen GitHub-account van de aanspreker | 28-11 | Copilot-modellen |
+| [024](024-projectgeheimen.md) | Geheimen voor bots via Instellingen, niet via de chat | 27-11 | secrets |
+| [025](025-github-models-op-eigen-account.md) | *Achter vlag:* GitHub-modellen op het eigen GitHub-account van de aanspreker | 28-11 | Copilot-modellen |
