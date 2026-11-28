@@ -18,7 +18,7 @@ from zoneinfo import ZoneInfo
 
 from sqlmodel import Session, select
 
-from . import config, db, events, llm, people, project_secrets, telemetry, tools
+from . import config, db, events, llm, people, project_secrets, telemetry, tools, trace
 from .sandbox import get_sandbox
 
 log = logging.getLogger(__name__)
@@ -214,13 +214,13 @@ def _schedule(turn_id: int) -> None:
 
 def _start_turn(session: Session, project: db.Project, bot: db.Bot, message: db.Message,
                 task_by: Optional[int] = None, acting: Optional[int] = None, bot_depth: int = 0,
-                voice: bool = False) -> db.Turn:
+                voice: bool = False, parent_turn_id: Optional[int] = None) -> db.Turn:
     """The author of the message acts in the turn (approvals, DevOps), or `acting` for a message from a bot;
     task_by is who gave the task when that is someone else."""
     acting = acting if acting is not None else message.author_user_id
     turn = db.Turn(bot_id=bot.id, chat_id=message.chat_id, requested_by=acting,
                    task_by=task_by if task_by != acting else None, trigger_message_id=message.id, bot_depth=bot_depth,
-                   voice=voice)
+                   voice=voice, parent_turn_id=parent_turn_id)
     session.add(turn)
     session.commit()
     session.refresh(turn)
@@ -263,8 +263,8 @@ def on_bot_message(session: Session, ctx: "tools.TurnContext", message: db.Messa
     bots = session.exec(select(db.Bot).where(db.Bot.project_id == ctx.project.id)).all()
     named = [b for b in parse_mentions(message.content, bots) if b.id != message.author_bot_id]
     owner = (ctx.task_owner or ctx.requester).id
-    return [_start_turn(session, ctx.project, b, message, task_by=owner, acting=ctx.requester.id, bot_depth=depth)
-            for b in named]
+    return [_start_turn(session, ctx.project, b, message, task_by=owner, acting=ctx.requester.id, bot_depth=depth,
+                        parent_turn_id=ctx.turn.id) for b in named]
 
 
 def has_open_question(session: Session, chat_id: int, user_id: int) -> bool:
@@ -488,6 +488,7 @@ def _finish(session: Session, turn: db.Turn, status: str) -> None:
     _expire_approvals(session, turn.id, chat.project_id)
     _publish_turn(chat.project_id, turn)
     _cancelled.pop(turn.id, None)
+    trace.forget(turn.id)
 
 
 async def _wait_for_slot(session: Session, turn: db.Turn, project: db.Project, cancel: asyncio.Event) -> bool:
@@ -591,6 +592,7 @@ async def _run_started(session: Session, turn: db.Turn, bot: db.Bot, chat: db.Ch
         turn.progress = {**turn.progress, "note": "⟳ TeamBots is herstart; gaat verder"}
     else:
         turn.progress = {"started": db.now().isoformat(), "steps": 0}  # after a wait for a slot, not before
+    trace.start_turn(session, turn, bot, project)
     session.add(turn)
     session.commit()
     project.last_used_at = db.now()
@@ -606,6 +608,7 @@ async def _run_started(session: Session, turn: db.Turn, bot: db.Bot, chat: db.Ch
     except Exception as e:
         log.exception("turn %s failed", turn_id)
         telemetry.trace.get_current_span().record_exception(e)
+        turn.error = str(e)[:2000]
         add_message(session, project.id, chat_id=chat.id, author_bot_id=bot.id, turn_id=turn.id,
                     kind="error", content=f"Er ging iets mis: {e}")
         status = "error"
@@ -653,23 +656,33 @@ async def _loop(session: Session, ctx: tools.TurnContext, cancel: asyncio.Event)
                 args = {}
             set_progress(session, ctx.project.id, ctx.turn, activity=f"{name}: {tools.summary(args)}", tool=name,
                          since=db.now().isoformat())
+            started_at, approval_id, status = db.now(), None, None
             if tools.needs_approval(session, ctx.bot, ctx.chat.id, name, args, ctx.requester.id, ctx.turn.voice):
                 decision = await _ask_approval(session, ctx, name, args, cancel)
+                approval_id = _latest_approval_id(session, ctx.turn.id)
                 if decision == "cancelled":
+                    trace.record_tool_call(session, ctx.turn.id, ctx.project.id, name, args, "stopped",
+                                           started_at=started_at, approval_id=approval_id)
                     return "stopped"
                 if decision == "deny":
                     result = f"Geweigerd door {ctx.requester.name or ctx.requester.email}; voer dit niet uit."
+                    status = "denied"
                 else:
                     result = await tools.execute(ctx, name, args)
             else:
                 result = await tools.execute(ctx, name, args)
-            if cancel.is_set():
-                return "stopped"
             if isinstance(result, str):  # a project secret a command printed does not reach the model or the chat
                 result = project_secrets.mask(session, ctx.project.id, result)
-            add_message(session, ctx.project.id, chat_id=ctx.chat.id, author_bot_id=ctx.bot.id, turn_id=ctx.turn.id,
-                        kind="step", content=f"{name}: {tools.summary(args)}",
-                        meta={"tool": name, "args": args, "output": str(result)})
+            if cancel.is_set():
+                trace.record_tool_call(session, ctx.turn.id, ctx.project.id, name, args, "stopped", str(result),
+                                       started_at=started_at, approval_id=approval_id)
+                return "stopped"
+            step = add_message(session, ctx.project.id, chat_id=ctx.chat.id, author_bot_id=ctx.bot.id,
+                               turn_id=ctx.turn.id, kind="step", content=f"{name}: {tools.summary(args)}",
+                               meta={"tool": name, "args": args, "output": str(result)})
+            trace.record_tool_call(session, ctx.turn.id, ctx.project.id, name, args,
+                                   status or trace.tool_status(result), str(result), started_at=started_at,
+                                   approval_id=approval_id, message_id=step.id)
             set_progress(session, ctx.project.id, ctx.turn, steps=(ctx.turn.progress or {}).get("steps", 0) + 1)
             messages.append({"role": "tool", "tool_call_id": call["id"], "content": str(result)})
             if isinstance(result, tools.ToolImage):
@@ -682,6 +695,11 @@ async def _loop(session: Session, ctx: tools.TurnContext, cancel: asyncio.Event)
     add_message(session, ctx.project.id, chat_id=ctx.chat.id, author_bot_id=ctx.bot.id, turn_id=ctx.turn.id,
                 kind="text", content=f"Gestopt na {config.MAX_STEPS} stappen zonder eindantwoord.")
     return "done"
+
+
+def _latest_approval_id(session: Session, turn_id: int) -> Optional[int]:
+    return session.exec(select(db.Approval.id).where(db.Approval.turn_id == turn_id)
+                        .order_by(db.Approval.id.desc())).first()
 
 
 def resume_note(session: Session, turn: db.Turn) -> str:

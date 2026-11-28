@@ -5,6 +5,7 @@ Chat bots: tokens of every model call times the list price below. Coding bots: C
 counted. Prices are public list prices in USD per million tokens, an estimate: the invoice of the AI Foundry is
 leading.
 """
+import contextvars
 import logging
 
 from sqlmodel import Session
@@ -12,6 +13,9 @@ from sqlmodel import Session
 from . import db, telemetry
 
 log = logging.getLogger(__name__)
+
+# (input, output, cache read, cache write) of the latest model call in this context, for its trace (llm.chat).
+last_counted: contextvars.ContextVar[tuple | None] = contextvars.ContextVar("teambots_last_usage", default=None)
 
 # (input, output, cache read) in USD per million tokens. Longest prefix of the model name wins; cache writes cost
 # 1.25x input (Anthropic). A model without a price gets cost None ("onbekend") but its tokens are still counted.
@@ -65,6 +69,7 @@ def record(model: str, usage: dict | None, span=None, cost_usd: float | None = N
     """Telemetry as before, and a Usage row for the current turn (if any). cost_usd: a total the caller already
     knows (Claude Code); otherwise estimated from the tokens."""
     counted = telemetry.record_usage(model, usage, span)
+    last_counted.set(counted)
     attrs = telemetry._turn_attrs.get()
     project_id = attrs.get("teambots.project.id")
     if project_id is None or (counted is None and cost_usd is None):

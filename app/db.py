@@ -2,7 +2,7 @@
 from datetime import datetime, timezone
 from typing import Optional
 
-from sqlalchemy import Column, JSON
+from sqlalchemy import Column, JSON, LargeBinary
 from sqlmodel import Field, Session, SQLModel, create_engine
 
 from . import config
@@ -167,6 +167,13 @@ class Turn(SQLModel, table=True):
     progress: Optional[dict] = Field(default_factory=dict, sa_column=Column(JSON))
     created_at: datetime = Field(default_factory=now)
     finished_at: Optional[datetime] = None
+    # Traceability (trace.py): the bot turn whose message started this one, what the bot ran with, and how it failed.
+    parent_turn_id: Optional[int] = Field(default=None, index=True)
+    model: str = ""
+    instructions_hash: str = ""  # sha256 of Bot.instructions at the start
+    agents_md_hash: str = ""     # sha256 of Project.agents_md at the start
+    otel_trace_id: str = ""      # the turn's trace in Application Insights
+    error: str = ""
 
 
 class Question(SQLModel, table=True):
@@ -342,6 +349,56 @@ class DocChat(SQLModel, table=True):
     chat_id: int = Field(foreign_key="chat.id")
 
 
+class PromptBlob(SQLModel, table=True):
+    """A long text that repeats across model calls (system prompt, tool definitions), stored once by its sha256
+    (trace.py). Removed when no LlmCall with content still refers to it."""
+    sha256: str = Field(primary_key=True)
+    content: str = ""
+    created_at: datetime = Field(default_factory=now)
+
+
+class LlmCall(SQLModel, table=True):
+    """One model call in a turn: chat bots (llm.chat) and coding bots (through the bridge). The content (request,
+    response) is masked for project secrets, gzipped JSON, and wiped after TB_TRACE_DAYS (trace.purge_expired);
+    the rest stays. request holds only the messages after the first base_count of call base_call_id."""
+    id: Optional[int] = Field(default=None, primary_key=True)
+    turn_id: int = Field(foreign_key="turn.id", index=True)
+    model: str = ""
+    api: str = ""           # openai | anthropic | responses
+    system_sha: str = ""    # PromptBlob
+    tools_sha: str = ""     # PromptBlob
+    base_call_id: Optional[int] = None
+    base_count: int = 0
+    message_count: int = 0  # messages in the whole request
+    request: Optional[bytes] = Field(default=None, sa_column=Column(LargeBinary))
+    response: Optional[bytes] = Field(default=None, sa_column=Column(LargeBinary))
+    input_tokens: int = 0
+    output_tokens: int = 0
+    duration_ms: int = 0
+    error: str = ""
+    created_at: datetime = Field(default_factory=now)
+    content_expires_at: Optional[datetime] = Field(default=None, index=True)  # None: content already wiped
+
+
+class ToolCall(SQLModel, table=True):
+    """One tool call in a turn and how it ended. The step message stays what the chat shows; this row is for
+    finding back what happened. args and output are masked and wiped after TB_TRACE_DAYS; the rest stays."""
+    id: Optional[int] = Field(default=None, primary_key=True)
+    turn_id: int = Field(foreign_key="turn.id", index=True)
+    tool: str = ""
+    tool_use_id: str = ""  # coding bots: Claude Code's id, to match its result
+    args: dict = Field(default_factory=dict, sa_column=Column(JSON))
+    output: str = ""        # at most trace.OUTPUT_LIMIT characters
+    output_sha256: str = ""  # of the whole output
+    output_chars: int = 0
+    status: str = "running"  # running | ok | error | denied | stopped
+    approval_id: Optional[int] = None
+    message_id: Optional[int] = None
+    started_at: datetime = Field(default_factory=now)
+    duration_ms: int = 0
+    content_expires_at: Optional[datetime] = Field(default=None, index=True)
+
+
 class Usage(SQLModel, table=True):
     """Model tokens and their estimated cost (USD), one row per model call or coding run (usage.py).
     Since the project overview; older use is only in Application Insights."""
@@ -388,7 +445,10 @@ _ADDED_COLUMNS = {"membership": {"handle": "VARCHAR NOT NULL DEFAULT ''",
                   "turn": {"progress": "JSON", "waiting_for": "VARCHAR NOT NULL DEFAULT ''", "task_by": "INTEGER",
                            "bot_depth": "INTEGER NOT NULL DEFAULT 0", "resumes": "INTEGER NOT NULL DEFAULT 0",
                            "bridge_key": "VARCHAR NOT NULL DEFAULT ''", "cc_offset": "INTEGER NOT NULL DEFAULT 0",
-                           "voice": "BOOLEAN NOT NULL DEFAULT 0"},
+                           "voice": "BOOLEAN NOT NULL DEFAULT 0", "parent_turn_id": "INTEGER",
+                           "model": "VARCHAR NOT NULL DEFAULT ''", "instructions_hash": "VARCHAR NOT NULL DEFAULT ''",
+                           "agents_md_hash": "VARCHAR NOT NULL DEFAULT ''",
+                           "otel_trace_id": "VARCHAR NOT NULL DEFAULT ''", "error": "VARCHAR NOT NULL DEFAULT ''"},
                   "usertoken": {"account": "VARCHAR NOT NULL DEFAULT ''"},
                   "mcpaudit": {"oauth_grant_id": "INTEGER"}}
 

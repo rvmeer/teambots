@@ -28,3 +28,4 @@ Elk besluit is een los bestand: context, besluit, gevolgen, en waar het in de co
 | [022](022-mcp-server-met-api-keys.md) | MCP-server voor assistenten met persoonlijke API-keys | 27-11 | #33 mcp + oauth |
 | [023](023-alleen-at-als-de-bot-iets-moet-doen.md) | `@handle` alleen als de bot iets moet doen | 27-11 | #45 documentatie |
 | [024](024-projectgeheimen.md) | Geheimen voor bots via Instellingen, niet via de chat | 27-11 | secrets |
+| [025](025-herleidbaarheid.md) | Herleidbaarheid: prompts en toolcalls per beurt, 7 dagen bewaard | 28-11 | herleidbaarheid |
