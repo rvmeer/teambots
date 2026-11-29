@@ -21,6 +21,6 @@ Buiten de VM: **Entra ID** (OIDC-login en gedelegeerd DevOps-token), **AI Foundr
 
 ## Principes
 1. **Namens de aanspreker** — tokens en goedkeuringen horen bij de persoon die de bot aanspreekt ([004](../decisions/004-handelen-namens-de-aanspreker.md)).
-2. **Geen geheimen in de projectcomputer** — modellen via de bridge, git via de git-worker ([007](../decisions/007-coding-bot-via-bridge.md)).
+2. **Geen platform-geheimen in de projectcomputer** — modellen via de bridge, git via de git-worker ([007](../decisions/007-coding-bot-via-bridge.md)). Geheimen die het team zelf geeft staan wel in `/workspace/.secrets` ([024](../decisions/024-projectgeheimen.md)).
 3. **Alles is zichtbaar voor het team** — elke chat is voor alle leden; bots zien niets wat de aanspreker niet ziet ([011](../decisions/011-bots-lezen-en-posten-in-andere-chats.md)).
 4. **Providers achter interfaces** — `ScmProvider`, `Sandbox`, LLM-protocollen; later `NetworkProvider` ([001](../decisions/001-project-pod.md)).

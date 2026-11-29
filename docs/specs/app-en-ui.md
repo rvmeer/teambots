@@ -35,6 +35,7 @@ Code: `inline()` in `app/static/app.js`. PR 97709.
   | Chat | `/?project=12&chat=34` (met `&message=56` scrolt naar dat bericht en licht het op) |
   | Bestanden | `/?project=12&view=files&path=<map>&open=<bestand>` |
   | Documenten | `/?project=12&view=docs&doc=<pad>` |
+  | Overzicht (eigenaars, admins) | `/?project=12&view=overview` |
   | Instellingen / Beheer | `/?project=12&view=settings` / `/?view=admin` |
 - Elke navigatie door de gebruiker (project, chat, pagina, map, bestand, documenttabblad) geeft één history-item; binnenkomende berichten, scrollen en uitklappen niet. Ook de paginatitel volgt (`# chat · project · TeamBots`).
 - *Terug* sluit eerst een overlay: de zijbalk op de telefoon, het **Scherm** en de **draw.io-editor** (bij niet-opgeslagen wijzigingen eerst een vraag). Navigeren vanuit de open zijbalk laat geen loze terug-stap achter.
