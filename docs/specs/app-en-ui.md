@@ -1,6 +1,6 @@
 # App en UI
 
-Wat de webapp zelf doet, los van chats en bots. Stand `main` 27-11-2026.
+Wat de webapp zelf doet, los van chats en bots. Stand `main` 29-11-2026.
 
 ## Installeren als app (PWA)
 - Android (Chrome): menu → *App installeren*. iOS (Safari): deelknop → *Zet op beginscherm*.
@@ -27,6 +27,13 @@ Wat de webapp zelf doet, los van chats en bots. Stand `main` 27-11-2026.
 
 Code: `inline()` in `app/static/app.js`. PR 97709.
 
+## Scherm en projectcomputer
+- Elke projectcomputer heeft een browser (Chromium, Playwright) en een **Scherm** (Xvfb + x11vnc), standaard uit. Een persoon of een bot (`screen`) zet het aan als iemand moet inloggen of wil meekijken; het gaat uit na 30 minuten zonder aanroepen en zonder kijkers. Code: `sandbox/tb-browser`, `app/browser.py`, `app/api/screen.py`.
+- In de app toont noVNC (`/novnc/`) het scherm via de websocket `/api/projects/{id}/screen/ws`; de app controleert lidmaatschap en geeft de bytes door aan sandboxd, die de VNC-server in de container bereikt.
+- Elke bot heeft per chat een eigen tabblad. Het Scherm volgt het tabblad dat het laatst iets deed, tenzij een lid een chat kiest (`POST …/screen/show`; `null` = weer volgen).
+- Zonder viewer (`TB_SANDBOX=local`) geeft `GET …/screen` `viewer: false` en stopt de viewer met opnieuw proberen.
+- Instellingen → **Projectcomputer** toont of er een nieuwere versie (image) is en heeft *Herstarten* (elk lid; lopende beurten stoppen, bestanden blijven). Zonder herstart stopt de app een computer op een oud image zodra geen bot bezig is.
+
 ## URL en terug-knop (chat #51)
 - De URL zegt steeds wat je ziet, zodat *terug*/*vooruit*, vernieuwen en een link delen werken:
 
@@ -35,6 +42,7 @@ Code: `inline()` in `app/static/app.js`. PR 97709.
   | Chat | `/?project=12&chat=34` (met `&message=56` scrolt naar dat bericht en licht het op) |
   | Bestanden | `/?project=12&view=files&path=<map>&open=<bestand>` |
   | Documenten | `/?project=12&view=docs&doc=<pad>` |
+  | Overzicht (eigenaars, admins) | `/?project=12&view=overview` |
   | Instellingen / Beheer | `/?project=12&view=settings` / `/?view=admin` |
 - Elke navigatie door de gebruiker (project, chat, pagina, map, bestand, documenttabblad) geeft één history-item; binnenkomende berichten, scrollen en uitklappen niet. Ook de paginatitel volgt (`# chat · project · TeamBots`).
 - *Terug* sluit eerst een overlay: de zijbalk op de telefoon, het **Scherm** en de **draw.io-editor** (bij niet-opgeslagen wijzigingen eerst een vraag). Navigeren vanuit de open zijbalk laat geen loze terug-stap achter.

@@ -4,7 +4,7 @@ from drawlib import Diagram
 
 OUT = sys.argv[1]
 D = Diagram(1640, 1010, 'TeamBots architectuur')
-D.title('TeamBots - architectuur (main @ 38dd4d5)')
+D.title('TeamBots - architectuur (main @ 5ec2759)')
 
 # Azure
 D.zone(240, 50, 1010, 920, 'Azure - rg-teambots (westeurope)', '#f5f9ff', '#0078d4')
@@ -20,7 +20,7 @@ D.box(300, 250, 620, 140,
       'app (FastAPI, Python 3.12) :8080\n'
       'web-UI + SSE  |  projecten, chats, bots, mensen  |  goedkeuringen\n'
       'agent-loop (chat-bots)  |  coding-runner (coding-bots)  |  auto-mention router\n'
-      'tools: shell, bestanden, chats, scm_*  |  LLM-client\n'
+      'tools: shell, bestanden, browser/scherm, chats, schedule_*, scm_*  |  planner, werkitem-sync\n'
       'bridge :8091 (alleen tb-sandbox): Foundry-proxy + MCP', 'app')
 D.box(720, 420, 200, 55, 'SQLite\n/datadisk/teambots/data', 'store')
 D.box(300, 420, 280, 70, 'sandboxd\nenige met Docker-socket\ngeen netwerk, Unix-socket', 'sbd')
@@ -45,7 +45,7 @@ D.box(1000, 460, 225, 55, 'Managed identities\nVM + id-teambots-deploy', 'azure'
 
 # External
 D.box(1300, 70, 320, 70, 'Entra ID (ICT-tenant)\nOIDC-login + gedelegeerd DevOps-token', 'ext', size=12)
-D.box(1300, 190, 320, 90, 'AI Foundry tandi-openai (swedencentral)\nOpenAI / Sol / Claude-deployments\nrouter-decision (Microsoft-Decision-1.1)', 'ext', size=12)
+D.box(1300, 190, 320, 90, 'AI Foundry tandi-openai (swedencentral)\nOpenAI / Sol / Claude, gpt-live-1 (spraak)\nrouter-decision (Microsoft-Decision-1.1)', 'ext', size=12)
 D.box(1300, 560, 320, 70, 'Azure DevOps (ictnv)\nREST + git  |  pipeline teambots-ci-cd', 'ext', size=12)
 D.box(1300, 680, 320, 70, 'GitHub\nREST + git via GitHub App (per persoon)', 'ext', size=12)
 

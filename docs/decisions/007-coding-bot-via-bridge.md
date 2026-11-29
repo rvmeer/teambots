@@ -10,7 +10,7 @@ Claude Code kan met env-variabelen met AI Foundry praten, maar een Foundry-key i
 ## Besluit
 - De app draait een **bridge** (`TB_BRIDGE`, poort 8091) met:
   - een **proxy** voor Claude-deployments die het token van de app-identiteit erop zet;
-  - een **MCP-server** voor goedkeuringen (dezelfde kaart in de chat), SCM-tools en chat-tools.
+  - een **MCP-server** voor goedkeuringen (dezelfde kaart in de chat), SCM- en werkitem-tools, chat-tools (ook `request_secret` en `schedule_*`) en de browser- en schermtools.
 - De projectcomputer krijgt alleen een **token per beurt**; `sandbox-net.sh` laat alleen de bridge-poort door.
 - Claude Code draait met `-p ... --output-format stream-json`; sessie per bot + chat; stream-events worden voortgang in de chat.
 
