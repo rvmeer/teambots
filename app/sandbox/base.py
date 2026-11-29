@@ -6,6 +6,7 @@ Each bot has one lasting shell per chat in the project's computer: tmux session 
 variables stay between commands, and a bot busy in two chats has two shells that do not mix.
 """
 import json
+import re
 import secrets
 import shlex
 from dataclasses import dataclass
@@ -13,6 +14,14 @@ from typing import Protocol
 
 OUTPUT_LIMIT = 16_000
 POLL_SECONDS = 0.2
+
+
+# One authorized_keys line as TeamBots writes it: key type, base64 blob and a plain comment, never options such as
+# command= or from= (app/ssh_keys.py builds them; sandboxd checks again).
+SSH_KEY_TYPES = ("ssh-ed25519", "ecdsa-sha2-nistp256", "ecdsa-sha2-nistp384", "ecdsa-sha2-nistp521",
+                 "sk-ssh-ed25519@openssh.com", "sk-ecdsa-sha2-nistp256@openssh.com", "ssh-rsa")
+SSH_KEY_LINE = re.compile(r"^(" + "|".join(re.escape(t) for t in SSH_KEY_TYPES) + r") [A-Za-z0-9+/]{20,4000}={0,2}"
+                          r" [A-Za-z0-9._@-]{1,80}$")
 
 
 def cpus_for_memory(gb: int) -> int:
@@ -54,6 +63,8 @@ class Sandbox(Protocol):
     async def write_file(self, project_id: int, path: str, data: bytes) -> None: ...
     async def list_files(self, project_id: int, path: str) -> list[FileEntry]: ...
     async def delete_file(self, project_id: int, path: str) -> None: ...
+    async def set_ssh_keys(self, project_id: int, keys: list[str]) -> dict: ...
+    async def ssh_sessions(self, project_id: int) -> int: ...
 
 
 def clean_path(path: str) -> str:
@@ -138,6 +149,13 @@ class SandboxBase:
 
     def workspace(self, project_id: int) -> str:
         raise NotImplementedError
+
+    async def set_ssh_keys(self, project_id: int, keys: list[str]) -> dict:
+        """SSH for people exists only in the Docker backend (docker.py); elsewhere the keys are only stored."""
+        return {"host_key": ""}
+
+    async def ssh_sessions(self, project_id: int) -> int:
+        return 0
 
     async def _exec(self, project_id: int, argv: list[str], stdin: bytes | None, env: dict[str, str],
                     timeout: float) -> ExecResult:

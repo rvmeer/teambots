@@ -27,6 +27,7 @@
 | `TB_DATA_DIR`, `TB_DB_URL` | Where the app keeps its data and database |
 | `TB_SANDBOXD_SOCKET` | Socket of sandboxd |
 | `TB_SANDBOX_IMAGE`, `TB_SANDBOX_NETWORK`, `TB_SANDBOX_RUNTIME` | Image, Docker network and runtime of the project computers (in sandboxd) |
+| `TB_SSH_LISTEN` | Address sshd in each project computer listens on (port 2222), for VS Code Remote-SSH; empty (default) = no sshd. In sandboxd. See decision 027 |
 | `TB_SCM_URL_PREFIXES` | Git URLs the git-worker may reach (in sandboxd) |
 | `TB_LLM_BASE_URL`, `TB_LLM_API_KEY`, `TB_MODELS` | OpenAI-compatible endpoint instead of Foundry (development, mock LLM) |
 | `TB_MCP_ALLOWED_ORIGINS` | Browser origins allowed on `/mcp` besides the app's own |

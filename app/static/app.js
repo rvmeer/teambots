@@ -422,6 +422,8 @@ function onEvent(e) {
     guard(refreshProject)();
   } else if (e.type === 'secrets' && S.view === 'settings' && !document.querySelector('#secrets form')) {
     guard(renderSecrets)();
+  } else if (e.type === 'ssh_keys' && S.view === 'settings' && !document.querySelector('#sshkeys form')) {
+    guard(renderSshKeys)(S.project?.role === 'owner');
   } else if (e.type === 'screen') {
     if (S.screenOn !== !!e.on) { S.screenOn = !!e.on; renderSide(); }
     if (S.screenView) S.screenView(!!e.on);
@@ -1896,6 +1898,7 @@ function renderSettings() {
     <h2>Coding-runs</h2><div id="coding"></div>
     <h2>Projectcomputer</h2><div id="computer"></div>
     <h2>Geheimen</h2><div id="secrets"></div>
+    <h2>SSH (VS Code) <span class="beta">beta</span></h2><div id="sshkeys"></div>
     <h2>Repo-koppeling</h2><div id="scm"></div>
     <h2>Leden</h2><div id="members"></div>
     ${owner ? '<h2>Uitnodigingslinks</h2><div id="invites"></div><div class="rowbtns"><button class="btn" id="newInvite">Nieuwe link</button></div>' : ''}
@@ -1910,6 +1913,7 @@ function renderSettings() {
   renderCoding(owner);
   guard(renderComputer)();
   guard(renderSecrets)();
+  guard(renderSshKeys)(owner);
   renderScm(owner);
   guard(renderMembers)(owner);
   if (owner) { guard(renderInvites)(); $('#newInvite').onclick = guard(async () => { await api(`/api/projects/${p.id}/invites`, { method: 'POST' }); await renderInvites(); }); }
@@ -2037,6 +2041,44 @@ function secretEditor(anchor, sec) {
   });
   anchor.replaceWith(f);
   (f.name || f.querySelector('[data-v]'))?.focus();
+}
+
+// SSH keys for the project computer (app/api/ssh_keys.py): people open it in VS Code Remote-SSH as user bot.
+// Each member adds their own public keys; everyone sees whose keys there are; an owner can remove any.
+async function renderSshKeys(owner) {
+  const p = S.project;
+  const d = await api(`/api/projects/${p.id}/ssh-keys`);
+  const box = $('#sshkeys'); if (!box || S.project !== p) return;
+  box.replaceChildren(h(`<small class="muted secnote">Met je publieke SSH-sleutel open je de projectcomputer in VS Code (Remote-SSH) als gebruiker <code>bot</code>, poort ${d.port}. Je werkt dan in dezelfde bestanden als de bots. Verbinden kan zodra de projectcomputer een eigen netwerk heeft (Tailscale); de sleutels staan dan al klaar. Agent forwarding staat uit, zodat bots je sleutels niet kunnen gebruiken.</small>`));
+  if (!d.keys.length) box.append(h('<div class="none">Nog geen SSH-sleutels.</div>'));
+  for (const k of d.keys) {
+    const row = h(`<div class="li"><div class="tx">${esc(k.label || k.type)} <small>${esc(k.owner)} · <code>${esc(k.fingerprint)}</code><br>${esc(k.type)}, toegevoegd ${esc(new Date(k.created_at).toLocaleString('nl-NL'))}</small></div>
+      ${k.mine || owner ? '<div class="li-act"><button class="btn sm danger" data-d>Verwijderen</button></div>' : ''}</div>`);
+    const del = row.querySelector('[data-d]');
+    if (del) del.onclick = guard(async () => {
+      if (!confirm(`SSH-sleutel ${k.label || k.fingerprint} verwijderen? Open SSH-sessies op de projectcomputer worden dan gesloten.`)) return;
+      await api(`/api/projects/${p.id}/ssh-keys/${k.id}`, { method: 'DELETE' });
+      toast('Verwijderd'); await renderSshKeys(owner);
+    });
+    box.append(row);
+  }
+  if (d.host_key) box.append(h(`<small class="muted secnote">Hostsleutel van ${esc(d.host)}: <code class="mono">${esc(d.host_key)}</code></small>`));
+  const add = h('<div class="rowbtns"><button class="btn" type="button">SSH-sleutel toevoegen</button></div>');
+  add.firstElementChild.onclick = () => {
+    const f = h(`<form class="secedit" autocomplete="off">
+      <label class="field"><span>Publieke sleutel</span><textarea name="public_key" rows="3" class="mono" required placeholder="ssh-ed25519 AAAA… jij@laptop" spellcheck="false"></textarea>
+        <small>De inhoud van bijvoorbeeld <code>~/.ssh/id_ed25519.pub</code>. Nooit je privésleutel.</small></label>
+      <label class="field"><span>Naam (optioneel)</span><input name="label" maxlength="80" placeholder="laptop"></label>
+      <div class="rowbtns"><button class="btn primary">Toevoegen</button><button type="button" class="btn" data-cancel>Annuleren</button></div></form>`);
+    f.querySelector('[data-cancel]').onclick = () => f.replaceWith(add);
+    f.onsubmit = guard(async (ev) => {
+      ev.preventDefault();
+      await api(`/api/projects/${p.id}/ssh-keys`, { method: 'POST', body: { public_key: f.public_key.value, label: f.label.value } });
+      toast('SSH-sleutel toegevoegd'); await renderSshKeys(owner);
+    });
+    add.replaceWith(f); f.public_key.focus();
+  };
+  box.append(add);
 }
 
 function renderScm(owner) {
