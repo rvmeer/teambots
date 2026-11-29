@@ -32,7 +32,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends xvfb x11vnc fon
     && rm -rf /var/lib/apt/lists/* && command -v Xvfb && command -v x11vnc
 COPY tb-browser /usr/local/bin/tb-browser
 RUN chmod 755 /usr/local/bin/tb-browser && tb-browser --help >/dev/null
-# SSH for people (VS Code Remote-SSH, docs/decisions/027-vscode-via-ssh.md): sshd runs as user bot on port 2222
+# SSH for people (VS Code Remote-SSH, docs/decisions/028-vscode-via-ssh.md): sshd runs as user bot on port 2222
 # (sandbox/tb-sshd), only when sandboxd sets TB_SSH_LISTEN. No host keys in the image: each project gets its own in
 # the read-only volume /etc/tb-ssh, together with the members' public keys.
 RUN apt-get update && apt-get install -y --no-install-recommends openssh-server \

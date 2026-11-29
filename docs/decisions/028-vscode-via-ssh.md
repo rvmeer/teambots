@@ -1,4 +1,4 @@
-# Besluit 027: VS Code op de projectcomputer via SSH (route B)
+# Besluit 028: VS Code op de projectcomputer via SSH (route B)
 
 - **Status:** deel 1 gebouwd (sleutels, sshd, VS Code-volume, idle). Deel 2 (bereikbaar via Tailscale) wacht op de project-pod van [001](001-project-pod.md).
 - **Besloten door:** Koen van Wijk (chat over VS Code en projectcomputers, 29-11-2026)

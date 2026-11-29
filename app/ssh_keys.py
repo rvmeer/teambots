@@ -2,7 +2,7 @@
 
 Every member adds their own public keys in the project settings. The app writes the keys of all current members,
 through sandboxd, into the project's volume `tb-p<id>-ssh`; the computer mounts it read-only at /etc/tb-ssh, so a
-bot can not add a key. sshd runs as user bot (sandbox/tb-sshd). See docs/decisions/027-vscode-via-ssh.md.
+bot can not add a key. sshd runs as user bot (sandbox/tb-sshd). See docs/decisions/028-vscode-via-ssh.md.
 """
 import base64
 import binascii

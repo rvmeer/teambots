@@ -8,7 +8,7 @@
 - **Worktrees**: `tb-worktree <repo> [branch]` geeft elke chat een eigen werkmap en branch.
 - **Browser en scherm**: Chromium (Playwright) en een scherm (Xvfb + x11vnc, standaard uit). VNC luistert alleen in de container; de app bereikt het via sandboxd (`/vnc/{id}`, `docker exec`) en toont het met noVNC.
 - **Projectgeheimen** in `/workspace/.secrets/<naam>.env` (map 700, bestand 600), zie [024](../decisions/024-projectgeheimen.md).
-- **SSH voor mensen (VS Code)**, zie [027](../decisions/027-vscode-via-ssh.md):
+- **SSH voor mensen (VS Code)**, zie [028](../decisions/028-vscode-via-ssh.md):
   - sshd draait als `bot` op poort 2222, maar alleen als sandboxd `TB_SSH_LISTEN` heeft.
   - De sleutels van de leden en de host key staan in volume `tb-p<id>-ssh`, read-only gemount op `/etc/tb-ssh`.
   - `~/.vscode-server` staat op volume `tb-p<id>-vscode`.
