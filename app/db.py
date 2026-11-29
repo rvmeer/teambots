@@ -294,6 +294,44 @@ class McpAudit(SQLModel, table=True):
     duration_ms: int = 0
 
 
+class McpServer(SQLModel, table=True):
+    """An external MCP server the project's bots may use (app/mcp_client.py, besluit 027). It runs in the project
+    computer: stdio as a process started per call, http by a request from there. `tools` is the cached tools/list
+    with per tool the team's choice: enabled and access ("read" needs no approval, "write" does)."""
+    id: Optional[int] = Field(default=None, primary_key=True)
+    project_id: int = Field(foreign_key="project.id", index=True)
+    name: str
+    transport: str = "stdio"  # "stdio" | "http"
+    argv: list = Field(default_factory=list, sa_column=Column(JSON))  # stdio: the command and its arguments
+    url: str = ""  # http: the streamable HTTP endpoint
+    headers: dict = Field(default_factory=dict, sa_column=Column(JSON))  # http: values may hold ${KEY} of the secret
+    secret: str = ""  # name of a ProjectSecret; its keys become the env of a stdio server and ${KEY} in headers
+    owner_id: int = Field(foreign_key="user.id")  # who added it
+    owner_only: bool = True  # the tools exist only in turns where the owner is the one who acts
+    enabled: bool = True
+    tools: list = Field(default_factory=list, sa_column=Column(JSON))
+    tools_at: Optional[datetime] = None
+    error: str = ""  # of the last tools/list
+    created_at: datetime = Field(default_factory=now)
+    updated_at: datetime = Field(default_factory=now)
+
+
+class McpCall(SQLModel, table=True):
+    """One row per call of a bot to an external MCP server: who, which tool, how it ended. No arguments or output."""
+    id: Optional[int] = Field(default=None, primary_key=True)
+    created_at: datetime = Field(default_factory=now, index=True)
+    project_id: int = Field(index=True)
+    server_id: Optional[int] = None
+    server: str = ""
+    tool: str = ""
+    bot_id: Optional[int] = None
+    turn_id: Optional[int] = None
+    user_id: Optional[int] = None
+    outcome: str = ""  # ok | error | unavailable
+    detail: str = ""
+    duration_ms: int = 0
+
+
 class PushAllow(SQLModel, table=True):
     """A person lets this bot push to feature branches under their name without asking each time. Pushes to
     protected branches (scm.tools.PROTECTED_BRANCHES) still ask."""
