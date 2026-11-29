@@ -395,3 +395,8 @@ dialog.dlg.screen .screenmsg { margin:auto; max-width:460px; padding:24px; text-
 .sched-act { display:flex; gap:6px; flex-wrap:wrap; margin-top:8px; }
 .sched-act .btn { padding:4px 10px; font-size:13px; }
 dialog.dlg h3 { font-size:15px; margin:6px 0 12px; }
+.mcptools { padding:4px 0 10px 14px; border-bottom:1px solid var(--line); }
+.mcptool { display:flex; gap:10px; align-items:flex-start; justify-content:space-between; }
+.mcptool .check { flex:1; margin:0 0 8px; min-width:0; }
+.mcptool .check small { overflow-wrap:anywhere; }
+.mcptool select { width:auto; flex:none; height:30px; padding:2px 8px; font-size:13px; }

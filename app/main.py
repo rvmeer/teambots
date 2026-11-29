@@ -10,8 +10,8 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
 from . import agent, auth, config, db, github_auth, telemetry
-from .api import (admin, bots, chats, discovery, docs, events, files, models, overview, project_secrets, projects,
-                  schedules, scm, screen, tree, v1, voice)
+from .api import (admin, bots, chats, discovery, docs, events, files, mcp_servers, models, overview, project_secrets,
+                  projects, schedules, scm, screen, tree, v1, voice)
 from .mcp import keys as mcp_keys, oauth as mcp_oauth, server as mcp_server
 
 STATIC = Path(__file__).parent / "static"
@@ -94,8 +94,8 @@ def create_app() -> FastAPI:
     agent.abandon_unfinished_turns()
     app.include_router(auth.router)
     app.include_router(github_auth.router)
-    for module in (projects, project_secrets, admin, events, models, bots, chats, schedules, files, docs, scm, tree,
-                   screen, v1, voice, overview):
+    for module in (projects, project_secrets, mcp_servers, admin, events, models, bots, chats, schedules, files, docs,
+                   scm, tree, screen, v1, voice, overview):
         app.include_router(module.router)
     app.include_router(v1.pages)
     app.include_router(mcp_keys.router)

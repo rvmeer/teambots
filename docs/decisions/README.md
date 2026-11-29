@@ -30,3 +30,4 @@ Elk besluit is een los bestand: context, besluit, gevolgen, en waar het in de co
 | [024](024-projectgeheimen.md) | Geheimen voor bots via Instellingen, niet via de chat | 27-11 | secrets |
 | [025](025-geplande-opdrachten.md) | Geplande opdrachten (cron en eenmalig) als gewone berichten | 27/28-11 | #50 cron support |
 | [026](026-chats-en-werkitems.md) | Chats gekoppeld aan werkitems, status volgt de PR's | 28-11 | #62 |
+| [027](027-mcp-client.md) | Bots gebruiken externe MCP-servers (MCP-client) | 29-11 | MCP-servers voor bots |

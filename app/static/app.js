@@ -422,6 +422,8 @@ function onEvent(e) {
     guard(refreshProject)();
   } else if (e.type === 'secrets' && S.view === 'settings' && !document.querySelector('#secrets form')) {
     guard(renderSecrets)();
+  } else if (e.type === 'mcp_servers' && S.view === 'settings' && !document.querySelector('#mcpservers form')) {
+    guard(renderMcpServers)(S.project?.role === 'owner');
   } else if (e.type === 'screen') {
     if (S.screenOn !== !!e.on) { S.screenOn = !!e.on; renderSide(); }
     if (S.screenView) S.screenView(!!e.on);
@@ -1896,6 +1898,7 @@ function renderSettings() {
     <h2>Coding-runs</h2><div id="coding"></div>
     <h2>Projectcomputer</h2><div id="computer"></div>
     <h2>Geheimen</h2><div id="secrets"></div>
+    <h2>MCP-servers</h2><div id="mcpservers"></div>
     <h2>Repo-koppeling</h2><div id="scm"></div>
     <h2>Leden</h2><div id="members"></div>
     ${owner ? '<h2>Uitnodigingslinks</h2><div id="invites"></div><div class="rowbtns"><button class="btn" id="newInvite">Nieuwe link</button></div>' : ''}
@@ -1910,6 +1913,7 @@ function renderSettings() {
   renderCoding(owner);
   guard(renderComputer)();
   guard(renderSecrets)();
+  guard(renderMcpServers)(owner);
   renderScm(owner);
   guard(renderMembers)(owner);
   if (owner) { guard(renderInvites)(); $('#newInvite').onclick = guard(async () => { await api(`/api/projects/${p.id}/invites`, { method: 'POST' }); await renderInvites(); }); }
@@ -2037,6 +2041,97 @@ function secretEditor(anchor, sec) {
   });
   anchor.replaceWith(f);
   (f.name || f.querySelector('[data-v]'))?.focus();
+}
+
+// External MCP servers the bots use (app/api/mcp_servers.py, besluit 027). They run in the project computer.
+// Every member sees them and their tools; owners add, change and delete them and choose per tool on/off and
+// read (no approval) or write (asks approval). "Alleen eigenaar": the tools are only there when its owner addresses the bot.
+async function renderMcpServers(owner) {
+  const p = S.project;
+  const list = await api(`/api/projects/${p.id}/mcp-servers`);
+  const box = $('#mcpservers'); if (!box || S.project !== p) return;
+  box.replaceChildren(h(`<small class="muted secnote">Externe MCP-servers waarvan chatbots en coding-bots de tools gebruiken. Ze draaien op de projectcomputer; inloggegevens komen uit een geheim. Een tool op <b>lezen</b> mag zonder goedkeuring, <b>schrijven</b> vraagt eerst goedkeuring.${owner ? '' : ' Alleen een eigenaar kan servers toevoegen of wijzigen.'}</small>`));
+  if (!list.length) box.append(h('<div class="none">Nog geen MCP-servers.</div>'));
+  for (const srv of list) {
+    const where = srv.transport === 'stdio' ? srv.command : srv.url;
+    const row = h(`<div class="mcpsrv"><div class="li"><div class="tx"><code>${esc(srv.name)}</code>${srv.enabled ? '' : ' <small>(uit)</small>'}
+        <small><span class="mono">${esc(where)}</span>${srv.secret ? ` · geheim <code>${esc(srv.secret)}</code>` : ''}<br>
+        van ${esc(srv.owner || '?')}${srv.owner_only ? ' · alleen als die de bot aanspreekt' : ' · voor iedereen in het project'} · ${srv.tools.length} tools</small>
+        ${srv.error ? `<small class="warnnote">Fout bij ophalen van de tools: ${esc(srv.error)}</small>` : ''}</div>
+      <div class="li-act"><button class="btn sm" data-t>Tools</button>${srv.can_edit ? '<button class="btn sm" data-r>Vernieuwen</button><button class="btn sm" data-e>Wijzigen</button><button class="btn sm danger" data-d>Verwijderen</button>' : ''}</div></div>
+      <div class="mcptools" hidden></div></div>`);
+    const toolsBox = row.querySelector('.mcptools');
+    for (const t of srv.tools) {
+      const tr = h(`<div class="mcptool"><label class="check ${srv.can_edit ? '' : 'off'}"><input type="checkbox" ${t.enabled ? 'checked' : ''} ${srv.can_edit ? '' : 'disabled'}><span><code>${esc(t.name)}</code><small>${esc(t.description || '')}</small></span></label>
+        <select ${srv.can_edit ? '' : 'disabled'}><option value="read" ${t.access === 'read' ? 'selected' : ''}>lezen</option><option value="write" ${t.access === 'write' ? 'selected' : ''}>schrijven</option></select></div>`);
+      const patch = (body) => api(`/api/projects/${p.id}/mcp-servers/${encodeURIComponent(srv.name)}/tools/${encodeURIComponent(t.name)}`, { method: 'PATCH', body });
+      tr.querySelector('input').onchange = guard(async (ev) => { await patch({ enabled: ev.target.checked }); toast('Opgeslagen'); });
+      tr.querySelector('select').onchange = guard(async (ev) => { await patch({ access: ev.target.value }); toast('Opgeslagen'); });
+      toolsBox.append(tr);
+    }
+    if (!srv.tools.length) toolsBox.append(h('<div class="none">Geen tools.</div>'));
+    row.querySelector('[data-t]').onclick = () => { toolsBox.hidden = !toolsBox.hidden; };
+    if (srv.can_edit) {
+      row.querySelector('[data-r]').onclick = guard(async (ev) => {
+        ev.target.disabled = true; ev.target.textContent = 'Bezig…';
+        try { await api(`/api/projects/${p.id}/mcp-servers/${encodeURIComponent(srv.name)}/refresh`, { method: 'POST' }); toast('Tools opgehaald'); }
+        finally { await renderMcpServers(owner); }
+      });
+      row.querySelector('[data-e]').onclick = () => mcpEditor(row, srv, owner);
+      row.querySelector('[data-d]').onclick = guard(async () => {
+        if (!confirm(`MCP-server ${srv.name} verwijderen? Bots kunnen de tools dan niet meer gebruiken.`)) return;
+        await api(`/api/projects/${p.id}/mcp-servers/${encodeURIComponent(srv.name)}`, { method: 'DELETE' });
+        toast('Verwijderd'); await renderMcpServers(owner);
+      });
+    }
+    box.append(row);
+  }
+  if (!owner) return;
+  const add = h('<div class="rowbtns"><button class="btn" type="button">Nieuwe MCP-server</button><button class="btn" type="button" data-log>Logboek</button></div>');
+  add.firstElementChild.onclick = () => mcpEditor(add, null, owner);
+  add.querySelector('[data-log]').onclick = guard(async () => {
+    const rows = await api(`/api/projects/${p.id}/mcp-calls`);
+    const old = $('#mcplog'); if (old) { old.remove(); return; }
+    box.append(h(`<div id="mcplog">${rows.length ? rows.map((c) => `<div class="li"><div class="tx"><code>${esc(c.server)}/${esc(c.tool)}</code> ${esc(c.outcome)}<small>${esc(new Date(c.at).toLocaleString('nl-NL'))} · ${esc(c.bot)} voor ${esc(c.user)} · ${c.duration_ms} ms${c.detail ? ' · ' + esc(c.detail) : ''}</small></div></div>`).join('') : '<div class="none">Nog geen aanroepen.</div>'}</div>`));
+  });
+  box.append(add);
+}
+
+function mcpEditor(anchor, srv, owner) {
+  const p = S.project;
+  const open = $('#mcpservers form'); if (open) open.querySelector('[data-cancel]').click();
+  const hdrs = Object.entries(srv?.headers || {}).map(([k, v]) => `${k}: ${v}`).join('\n');
+  const f = h(`<form class="secedit" autocomplete="off">
+    ${srv ? `<div class="sechead"><code>${esc(srv.name)}</code></div>`
+      : '<label class="field"><span>Naam</span><input name="name" required pattern="[a-z0-9][a-z0-9\\-]{0,19}" placeholder="github" autocapitalize="off" spellcheck="false"><small>Kleine letters, cijfers en -. De tools heten mcp__&lt;naam&gt;__&lt;tool&gt;.</small></label>'}
+    <label class="field"><span>Type</span><select name="transport"><option value="stdio">stdio (commando op de projectcomputer)</option><option value="http">http (URL)</option></select></label>
+    <label class="field" data-stdio><span>Commando</span><input name="command" class="mono" placeholder="npx -y @modelcontextprotocol/server-everything" value="${esc(srv?.command || '')}" spellcheck="false"><small>Draait op de projectcomputer, per aanroep. De sleutels van het geheim staan in zijn omgeving.</small></label>
+    <label class="field" data-http><span>URL</span><input name="url" class="mono" placeholder="https://example.org/mcp" value="${esc(srv?.url || '')}" spellcheck="false"></label>
+    <label class="field" data-http><span>Headers</span><textarea name="headers" rows="2" class="mono" placeholder="Authorization: Bearer \${TOKEN}">${esc(hdrs)}</textarea><small>Eén per regel. \${SLEUTEL} wordt de waarde uit het geheim.</small></label>
+    <label class="field"><span>Geheim (optioneel)</span><input name="secret" class="mono" placeholder="naam bij Geheimen" value="${esc(srv?.secret || '')}" autocapitalize="off" spellcheck="false"></label>
+    <label class="check"><input type="checkbox" name="owner_only" ${srv && !srv.owner_only ? '' : 'checked'}><span>Alleen voor de eigenaar<small>De tools zijn er alleen als de eigenaar (${esc(srv?.owner || 'jij')}) de bot aanspreekt. Zet dit aan voor persoonlijke koppelingen, zoals je eigen mail.</small></span></label>
+    <label class="check"><input type="checkbox" name="enabled" ${srv && !srv.enabled ? '' : 'checked'}><span>Aan</span></label>
+    <div class="rowbtns"><button class="btn primary">Opslaan</button><button type="button" class="btn" data-cancel>Annuleren</button></div></form>`);
+  f.transport.value = srv?.transport || 'stdio';
+  const kind = () => { f.querySelectorAll('[data-stdio]').forEach((e) => { e.hidden = f.transport.value !== 'stdio'; }); f.querySelectorAll('[data-http]').forEach((e) => { e.hidden = f.transport.value !== 'http'; }); };
+  f.transport.onchange = kind; kind();
+  f.querySelector('[data-cancel]').onclick = () => f.replaceWith(anchor);
+  f.onsubmit = guard(async (ev) => {
+    ev.preventDefault();
+    const name = srv ? srv.name : f.name.value.trim();
+    const headers = {};
+    for (const line of f.headers.value.split('\n')) { const i = line.indexOf(':'); if (i > 0) headers[line.slice(0, i).trim()] = line.slice(i + 1).trim(); }
+    const btn = f.querySelector('.primary'); btn.disabled = true; btn.textContent = 'Tools ophalen…';
+    try {
+      const r = await api(`/api/projects/${p.id}/mcp-servers/${encodeURIComponent(name)}`, { method: 'PUT', body: {
+        transport: f.transport.value, command: f.command.value, url: f.url.value.trim(), headers,
+        secret: f.secret.value.trim(), owner_only: f.owner_only.checked, enabled: f.enabled.checked } });
+      toast(r.error ? 'Opgeslagen, maar de tools ophalen mislukte' : `Opgeslagen: ${r.tools.length} tools`);
+      await renderMcpServers(owner);
+    } finally { btn.disabled = false; btn.textContent = 'Opslaan'; }
+  });
+  anchor.replaceWith(f);
+  (f.name || f.command)?.focus();
 }
 
 function renderScm(owner) {

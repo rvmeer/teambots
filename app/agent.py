@@ -625,7 +625,7 @@ async def _loop(session: Session, ctx: tools.TurnContext, cancel: asyncio.Event)
     budget = params.context_tokens - REPLY_RESERVE_TOKENS - len(system) // 4
     messages = [{"role": "system", "content": system}] + _history(
         session, ctx.bot, ctx.chat.id, ctx.turn.trigger_message_id, budget)
-    tool_defs = tools.definitions(ctx.bot, ctx.project)
+    tool_defs = tools.definitions(ctx.bot, ctx.project, ctx.requester.id)
     for _ in range(config.MAX_STEPS):
         if cancel.is_set() or _archived(session, ctx.project):
             return "stopped"
