@@ -1,6 +1,6 @@
 # Specificaties
 
-Wat TeamBots doet, per feature: gedrag, regels en waar het in de code zit. Ontwerpkeuzes staan in [../decisions/](../decisions/README.md). Het oorspronkelijke ontwerp (20-11) staat in [../superpowers/specs/2026-11-20-teambots-azure-design.md](../superpowers/specs/2026-11-20-teambots-azure-design.md); deze specs beschrijven de stand van `main` op 27-11-2026 (38dd4d5).
+Wat TeamBots doet, per feature: gedrag, regels en waar het in de code zit. Ontwerpkeuzes staan in [../decisions/](../decisions/README.md). Het oorspronkelijke ontwerp (20-11) staat in [../superpowers/specs/2026-11-20-teambots-azure-design.md](../superpowers/specs/2026-11-20-teambots-azure-design.md); deze specs beschrijven de stand van `main` op 29-11-2026 (5ec2759).
 
 | Spec | Onderwerp |
 |---|---|
@@ -15,5 +15,6 @@ Wat TeamBots doet, per feature: gedrag, regels en waar het in de code zit. Ontwe
 | [api-v1.md](api-v1.md) | Read-only API voor assistenten |
 | [mcp.md](mcp.md) | MCP-server op `/mcp`, API-keys, OAuth, `chat_post`, beveiliging |
 | [spraak.md](spraak.md) | Spraak (beta): praten met een bot via GPT-Live |
-| [app-en-ui.md](app-en-ui.md) | PWA, bezig-bolletje, deploy-overlay, workspace-links, Bestanden-pagina |
+| [app-en-ui.md](app-en-ui.md) | PWA, bezig-bolletje, deploy-overlay, workspace-links, Bestanden-pagina, Scherm en projectcomputer, URL's |
+| [besluit 025](../decisions/025-geplande-opdrachten.md) | Geplande opdrachten (*Gepland*, `schedule_*`); het besluit beschrijft ook het gedrag |
 | [voorstellen.md](voorstellen.md) | Ontwerpen, ideeën en de roadmap (Epic 333053) |

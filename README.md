@@ -13,19 +13,22 @@ Architecture, specs and design decisions are in [docs/](docs/README.md) ([archit
 - **Mentions**: a message from a person or a bot that names someone with `@handle`, and an approval card for the person who has to decide, give that person a red badge with the count on that chat, on the project in the project switcher and in the tab title, until they open the chat. Live for the open project; other projects are checked every minute.
 - **Bots** with their own instructions and a model from AI Foundry `tandi-openai`: OpenAI deployments through chat completions, Sol models through the Responses API (they take tools only there), Claude deployments through the Anthropic Messages API. Each bot has its own terminal session in the project computer. Commands and file writes need approval from the person who addressed the bot, unless the bot has "Commando's automatisch goedkeuren" turned on.
 - **Files** upload to `/workspace/uploads` (max 25 MB).
-- **Documents**: every `.md` file in `/workspace` opens under *Documenten*: tabs, source with line numbers, preview, and an editor that saves with a version check (a change by a bot or colleague in the meantime gives a conflict with a diff, never a silent overwrite). Open documents follow changes live. `docs/plan.md:12` in a chat message opens the file at that line. Files in `/workspace/repos` are read-only there for now (editing goes through a worktree, see `docs/superpowers/specs/2026-11-26-md-editor-design.md`).
+- **Documents**: every `.md` file in `/workspace` opens under *Documenten*: tabs, source with line numbers, preview, and an editor that saves with a version check (a change by a bot or colleague in the meantime gives a conflict with a diff, never a silent overwrite). Open documents follow changes live. `docs/plan.md:12` in a chat message opens the file at that line. Files in `/workspace/repos` are read-only there; *Bewerken in worktree* opens a chat per repo per person with its own worktree and branch, so the edits end up in one PR.
 - **Markdown** in chats: headings, lists, tables, quotes, code blocks, bold, italics, strikethrough and links, for messages from people and bots.
 - **Images** in chats: `![description](/workspace/path.png)` shows a PNG, JPG, GIF or WebP from the project computer, for project members only. Pasting or dropping an image in the message box uploads it and inserts that reference. Bots can look at an image with the `view_image` tool.
 - **Diagrams**: a link `[name](/workspace/path.drawio)` in a chat opens the file in draw.io inside TeamBots (self-hosted, the `drawio` service behind caddy at `/drawio/`). Saving writes the `.drawio` file and a `.png` of the same name; when a bot changed the file in the meantime you are asked before overwriting. The Files page has *Nieuw diagram* and *Bewerken*. Locally (without caddy) the editor is not there.
-- **Shared project instructions** in `AGENTS.md`.
-- **Other chats**: bots read the other chats of their own project with `list_chats` and `read_chat` (text messages only, no deleted chats, no approval needed); coding bots get them through the bridge's MCP server.
+- **Shared project instructions** (AGENTS.md) in the project settings; bots get them in their instructions.
 - **Other chats**: a bot sees only the chat it is addressed in, but can list the chats of its project and read one (`list_chats`, `read_chat`; text messages only, no approval needed). Coding bots get the same tools through the bridge. Every member sees every chat, so this shows nothing the person who addressed the bot could not see.
+- **Project secrets** (Instellingen → Geheimen, `app/project_secrets.py`): API keys the team gives, stored encrypted and placed in the project computer as `/workspace/.secrets/<name>.env`; a bot asks for a missing one with `request_secret` (a card in the chat) and its output is masked. See [decision 024](docs/decisions/024-projectgeheimen.md).
+- **Screen** (*Scherm*): each project computer has a browser and a screen (noVNC in the app) for logging in or watching a bot; bots use `browser_*`, `screen` and `drawio_render`. Instellingen → Projectcomputer restarts it.
+- **Project overview** (owners and admins): costs per bot and model, members, repos, deployments and open work items ([spec](docs/specs/projectoverzicht.md)).
+- **Voice (beta)**: talk with a bot through GPT-Live, per project switched on by an admin ([spec](docs/specs/spraak.md)).
 - **Planned tasks** (*Gepland* in the chat menu ⋯, `app/schedules.py`): a message that TeamBots posts in a chat on a cron (e.g. every weekday at 08:00) or once, as the person who planned it and with `@bot` in front, so the bot starts as if they had typed it. Every member can plan tasks; bots plan them with `schedule_create` (always with approval), `schedule_list` and `schedule_delete`. At most once per 15 minutes and 20 active tasks per project; a moment is skipped when the previous run is still busy or TeamBots was down; a task pauses itself when its creator left, its bot or chat is gone, or 3 runs in a row failed. See decision 025.
-- **Coding bots** run Claude Code in the project computer instead of TeamBots' own tool loop. Claude Code reaches the AI Foundry and TeamBots only through the app's bridge (`app/bridge.py`), with a token per turn: a proxy for Claude deployments with the app's identity, and an MCP server for approvals (the usual card in the chat) and the DevOps tools. TeamBots admins set the memory of each project computer (2, 4 or 8 GB).
+- **Coding bots** run Claude Code in the project computer instead of TeamBots' own tool loop. Claude Code reaches the AI Foundry and TeamBots only through the app's bridge (`app/bridge.py`), with a token per turn: a proxy for Claude deployments with the app's identity, and an MCP server for approvals (the usual card in the chat), the browser and screen, the chat, secret and schedule tools, and the DevOps/GitHub and work-item tools. TeamBots admins set the memory of each project computer (2, 4 or 8 GB).
 - **Azure DevOps** (per bot, "Repo's gebruiken"; on by default for a new bot in a project with a repo link, and turned on for the existing bots when a project gets its first link):
   - the REST API (repos, pull requests, work items, pipelines);
   - clone, fetch and push, using the delegated token of the person who addressed the bot;
-  - any write to DevOps always needs approval.
+  - any write to DevOps always needs approval (except `work_item_note`, a short note on a linked work item, which follows the bot's auto-approve setting).
   - DevOps is one provider behind `ScmProvider` (`app/scm/base.py`): the REST API, git URL, auth header and the texts the bot sees. Tools, the git worker and approvals are shared, so another provider (GitHub, Bitbucket) is one subclass plus its sign-in.
 - **GitHub** (`app/scm/github.py`, `app/github_auth.py`): a project links to a GitHub account or organisation and the repos it chooses there. Each person links their own GitHub account once (project settings, or the card a bot shows), through the TeamBots GitHub App; bots then act on GitHub as whoever addresses them, with the same tools and approvals as DevOps, and only on the linked repos. Setup, once:
   1. Register a GitHub App. The account that owns it manages it (settings, client secret, permissions, callback URLs). Today that is the personal account `koenvanwijk`, so only that account can change the app or renew its client secret; GitHub can transfer an app to an organisation later (app settings, Advanced, Transfer ownership), after which every owner of that organisation can manage it. The secrets and installations stay valid after a transfer. The app's name, and so its slug (`github.com/apps/<slug>`) and client id, are unique on all of GitHub; a free-looking name (404 on `github.com/apps/<name>`) may still be taken by a private app, which you only find out when creating it. Callback URL `https://<fqdn>/auth/github/callback`, "Expire user authorization tokens" on, webhook off, repository permissions Contents and Pull requests read and write (Metadata read). Under "Where can this GitHub App be installed?" choose **Any account**, otherwise it can only be installed on the account that owns the app. No private key is needed: TeamBots only uses tokens per person.
@@ -124,7 +127,7 @@ Open http://localhost:8090 and sign in with the development login. A message lik
 The script runs these steps in order, and is safe to run again:
 
 1. Creates `rg-teambots`.
-2. Deploys `infra/main.bicep`: VM, network, ACR, Key Vault, backup, Log Analytics with Application Insights, and roles on `tandi-openai`.
+2. Deploys `infra/main.bicep`: VM, network, ACR, Key Vault, backup and roles on `tandi-openai` (Log Analytics and Application Insights come with `infra/observability`, not yet on `main`).
 3. Creates the Entra app registration `TeamBots`.
 4. Sets the Key Vault secrets.
 5. Builds the images in ACR.
@@ -152,7 +155,7 @@ A branch policy on `main` requires the same tests on every pull request (build v
 
 A change in `infra/` stops the pipeline's deploy: run `./scripts/deploy.sh` locally as an Owner first. That run records the deployed `infra/` in the tag `teambots-infra-tree` on the resource group; the pipeline compares against it.
 
-Logs, traces and metrics go to Application Insights `appi-teambots` (see [docs/operations/observability.md](docs/operations/observability.md)).
+Logs, traces and metrics go to stdout until the observability infra is deployed, then to Application Insights `appi-teambots` (see [docs/operations/observability.md](docs/operations/observability.md)).
 
 Manage the VM with `az vm run-command invoke -g rg-teambots -n vm-teambots --command-id RunShellScript --scripts "..."`. SSH is closed in the NSG. For real SSH, temporarily add a rule for your own IP; the key is in `.deploy/`.
 
@@ -162,14 +165,14 @@ Manage the VM with `az vm run-command invoke -g rg-teambots -n vm-teambots --com
 | --- | --- |
 | `TB_PUBLIC_URL` | Public address; the redirect URI is `{TB_PUBLIC_URL}/auth/callback` |
 | `TB_TENANT_ID`, `TB_CLIENT_ID` | Entra app registration |
-| `TB_KEYVAULT_URL` | Key Vault holding `teambots-admins`, `teambots-secret-key`, `teambots-entra-client-secret`, `teambots-mcp-key-pepper` (MCP server; without it `/mcp` is off) |
+| `TB_KEYVAULT_URL` | Key Vault holding `teambots-admins`, `teambots-secret-key`, `teambots-entra-client-secret`, `teambots-mcp-key-pepper` (MCP server; without it `/mcp` is off), optionally `teambots-voice-key` and `teambots-github-*` |
 | `TB_MCP_ALLOWED_ORIGINS`, `TB_MCP_RATE_PER_MINUTE`, `TB_MCP_AUTH_FAILURES_PER_MINUTE`, `TB_MCP_WRITES_PER_MINUTE`, `TB_OAUTH_REDIRECT_ALLOWLIST` | MCP server: browser origins besides the app's own, calls per key per minute (60), calls without a valid key per IP per minute (10), chat_post calls per key or grant per minute (10), hosts OAuth clients may redirect to (`grok.com,x.ai,localhost`) |
 | `TB_FOUNDRY_ENDPOINT`, `TB_FOUNDRY_RESOURCE_ID` | AI Foundry for chat and for the list of deployments |
 | `TB_ROUTER_MODEL` | Microsoft-Decision deployment in the same Foundry resource for the automatic @mention (deploy default `router-decision`; empty: off). Per project an owner switches it on |
 | `TB_ROUTER_THRESHOLD_HUMAN`, `TB_ROUTER_THRESHOLD_BOT`, `TB_ROUTER_MARGIN`, `TB_ROUTER_TIMEOUT` | When a guess becomes a mention: 0.75 for a person, 0.85 for a bot, at least 0.2 ahead of number two, within 3 s. Calibrate with `python -m app.eval_router` |
 | `TB_SANDBOX` | `docker` (production, via sandboxd) or `local` (development) |
 | `TB_IDLE_MINUTES` | Stop a project computer after this long without use (default 120) |
-| `TB_APPROVALS` | `1`: bots ask for approval before commands, file writes, DevOps writes and pushes (rules in `app/tools.py`). Default off: every action is allowed |
+| `TB_APPROVALS` | `1`: bots ask for approval before commands, file writes, DevOps writes and pushes (rules in `app/tools.py`). Off by default in the app (every action allowed), but `deploy.sh` sets `1`, so on the VM approvals are on |
 | `TB_DEVOPS_ORG` | Default DevOps organisation (`ictnv`) |
 | `TB_DEV_LOGIN` | `1` enables the development login. Never on a server |
 | `TB_BRIDGE`, `TB_BRIDGE_PORT` | `1` starts the bridge for coding agents (default port 8091) |

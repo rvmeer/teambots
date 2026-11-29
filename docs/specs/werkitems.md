@@ -20,7 +20,7 @@ Elke 10 minuten (`workitems.sync_loop`) voor alle items die nog niet klaar zijn,
 - Fouten (token verlopen, geen rechten, overgang geweigerd) komen op de koppeling (`sync_error`) en het item blijft gevolgd.
 
 ## Notities bij het item
-De tool `work_item_note` (chat- en coding-bots met repo-toegang; goedkeuring zoals andere schrijfacties, tenzij de bot automatisch mag) zet een korte samenvatting bij de gekoppelde items van de chat: een besluit, of wat een merge opleverde. Azure DevOps: in de geschiedenis (`System.History`, tekst ge-escaped); GitHub: een comment. TeamBots voegt toe namens wie en een link naar de chat; het hele verhaal blijft in de chat. Optioneel `ref` voor één item. In de chat komt een melding.
+De tool `work_item_note` (chat- en coding-bots met repo-toegang; niveau `default`: vraagt goedkeuring tenzij de bot "Commando's automatisch goedkeuren" aan heeft, anders dan `scm_api`-schrijfacties en `scm_push`, die altijd vragen; max 4000 tekens) zet een korte samenvatting bij de gekoppelde items van de chat: een besluit, of wat een merge opleverde. Azure DevOps: in de geschiedenis (`System.History`, tekst ge-escaped); GitHub: een comment. TeamBots voegt toe namens wie en een link naar de chat; het hele verhaal blijft in de chat. Optioneel `ref` voor één item. In de chat komt een melding.
 
 ## Archiveren
 Wordt een chat gearchiveerd terwijl een gekoppeld item nog openstaat, dan meldt de chat dat (sluiten, ontkoppelen of terughalen). Het item blijft gevolgd: een latere merge zet het nog steeds op Done.
