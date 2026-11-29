@@ -17,7 +17,7 @@ TeamBots is een chat-app waarin mensen en AI-bots per project samenwerken. Alles
 | **SQLite** | `/datadisk/teambots/data` (SQLModel), dagelijkse VM-backup |
 | **drawio** | Zelf gehoste `jgraph/drawio` |
 
-Buiten de VM: **Entra ID** (OIDC-login en gedelegeerd DevOps-token), **AI Foundry `tandi-openai`** (OpenAI-, Sol- en Claude-deployments en `router-decision`), **Key Vault** (admins, secrets, GitHub App), **ACR**, **Application Insights** (nog niet uitgerold, [observability](../operations/observability.md)), **Azure DevOps** en **GitHub**.
+Buiten de VM: **Entra ID** (OIDC-login en gedelegeerd DevOps-token), **AI Foundry `tandi-openai`** (OpenAI-, Sol- en Claude-deployments, `gpt-live-1` voor spraak en `router-decision`), **Key Vault** (admins, secrets, GitHub App), **ACR**, **Application Insights** (nog niet uitgerold, [observability](../operations/observability.md)), **Azure DevOps** en **GitHub**.
 
 ## Principes
 1. **Namens de aanspreker** — tokens en goedkeuringen horen bij de persoon die de bot aanspreekt ([004](../decisions/004-handelen-namens-de-aanspreker.md)).

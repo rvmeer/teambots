@@ -12,7 +12,7 @@ Eén pagina per project met wat het kost en wat erbij hoort. Te zien voor **eige
 ## Hoe de kosten ontstaan
 
 - Elke modelaanroep binnen een beurt wordt een rij in de tabel `usage` (project, bot, beurt, model, tokens, `cost_usd`). Chatbots: tokens × lijstprijs (cache lezen tegen de cacheprijs, cache schrijven 1,25× input). Coding bots: het `total_cost_usd` dat Claude Code per run meldt; de bridge telt niet apart, dus niets dubbel.
-- Aanroepen buiten een beurt (de router voor auto-mention) tellen niet mee.
+- Aanroepen buiten een beurt (de router voor auto-mention) en spraak (GPT-Live) tellen niet mee.
 - Vastgelegd vanaf deze versie (28-11-2026); gebruik van daarvoor staat alleen in Application Insights.
 
 ## Endpoints

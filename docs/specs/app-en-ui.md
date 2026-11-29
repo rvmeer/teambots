@@ -1,6 +1,6 @@
 # App en UI
 
-Wat de webapp zelf doet, los van chats en bots. Stand `main` 27-11-2026.
+Wat de webapp zelf doet, los van chats en bots. Stand `main` 29-11-2026.
 
 ## Installeren als app (PWA)
 - Android (Chrome): menu → *App installeren*. iOS (Safari): deelknop → *Zet op beginscherm*.
@@ -26,6 +26,13 @@ Wat de webapp zelf doet, los van chats en bots. Stand `main` 27-11-2026.
 | `[naam](/workspace/map/)` | Opent de map op de pagina Bestanden |
 
 Code: `inline()` in `app/static/app.js`. PR 97709.
+
+## Scherm en projectcomputer
+- Elke projectcomputer heeft een browser (Chromium, Playwright) en een **Scherm** (Xvfb + x11vnc), standaard uit. Een persoon of een bot (`screen`) zet het aan als iemand moet inloggen of wil meekijken; het gaat uit na 30 minuten zonder aanroepen en zonder kijkers. Code: `sandbox/tb-browser`, `app/browser.py`, `app/api/screen.py`.
+- In de app toont noVNC (`/novnc/`) het scherm via de websocket `/api/projects/{id}/screen/ws`; de app controleert lidmaatschap en geeft de bytes door aan sandboxd, die de VNC-server in de container bereikt.
+- Elke bot heeft per chat een eigen tabblad. Het Scherm volgt het tabblad dat het laatst iets deed, tenzij een lid een chat kiest (`POST …/screen/show`; `null` = weer volgen).
+- Zonder viewer (`TB_SANDBOX=local`) geeft `GET …/screen` `viewer: false` en stopt de viewer met opnieuw proberen.
+- Instellingen → **Projectcomputer** toont of er een nieuwere versie (image) is en heeft *Herstarten* (elk lid; lopende beurten stoppen, bestanden blijven). Zonder herstart stopt de app een computer op een oud image zodra geen bot bezig is.
 
 ## URL en terug-knop (chat #51)
 - De URL zegt steeds wat je ziet, zodat *terug*/*vooruit*, vernieuwen en een link delen werken:

@@ -23,7 +23,8 @@ Een bot startte alleen als iemand een bericht met `@bot` postte. Teams willen oo
    - Tijden gelden lokaal, standaard in `TB_TIMEZONE` (Europe/Amsterdam). 08:00 blijft 08:00, ook bij zomertijd.
 3. **Grenzen:**
    - hooguit één run per 15 minuten (`TB_SCHEDULE_MIN_MINUTES`);
-   - hooguit 20 actieve opdrachten per project (`TB_SCHEDULE_MAX_PER_PROJECT`).
+   - hooguit 20 actieve opdrachten per project (`TB_SCHEDULE_MAX_PER_PROJECT`);
+   - de opdrachttekst is hooguit 20 000 tekens (`CONTENT_LIMIT`).
 4. **De planner** controleert elke 30 seconden welke opdrachten aan de beurt zijn:
    - **Claimen:** een opdracht wordt pas uitgevoerd na een voorwaardelijke `UPDATE` op `next_run_at`. Een moment draait zo maar één keer, ook met twee processen of tijdens een uitrol. De planner hoort daarom ook in de worker, zodra web en worker gescheiden zijn.
    - **Overslaan in plaats van inhalen:** een moment wordt overgeslagen als de vorige run nog loopt, of als het meer dan een uur geleden is omdat de app plat lag. De reden staat dan in `note`.
