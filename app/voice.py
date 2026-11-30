@@ -30,6 +30,7 @@ VOICE = os.environ.get("TB_VOICE_VOICE", "marin")
 TRANSCRIPT_SETTLE = 0.8   # seconds: the last words of the person arrive just after the delegation event
 TURN_POLL = 0.5
 TURN_TIMEOUT = 15 * 60
+QUIET_EVENTS = {"session.usage.updated", "session.updated", "session.commentary.appended"}
 SPOKEN_LIMIT = 1800       # characters; one commentary event takes up to 500 tokens
 _connect = None           # replaced in tests: async context manager factory (url, headers) -> websocket
 
@@ -101,6 +102,9 @@ class Relay:
         self.project_id, self.chat_id, self.bot_id, self.user_id = project_id, chat_id, bot_id, user_id
         self.heard = ""         # what the person said since the last delegation
         self.tasks: set[asyncio.Task] = set()
+        # For the log line at the end: how many events of each type came from GPT-Live, and how much audio went in.
+        self.counts: dict[str, int] = {}
+        self.audio_in = 0
 
     async def send_browser(self, event: dict) -> None:
         try:
@@ -119,6 +123,7 @@ class Relay:
             if msg["type"] == "websocket.disconnect":
                 return
             if msg.get("bytes"):
+                self.audio_in += len(msg["bytes"])
                 await self.up.send(json.dumps({"type": "session.input_audio.append",
                                                "audio": base64.b64encode(msg["bytes"]).decode()}))
             elif msg.get("text") and json.loads(msg["text"]).get("type") == "stop":
@@ -128,6 +133,7 @@ class Relay:
         async for raw in self.up:
             ev = json.loads(raw)
             t = ev.get("type", "")
+            self.counts[t] = self.counts.get(t, 0) + 1
             if t == "session.output_audio.delta":
                 await self.browser.send_bytes(base64.b64decode(ev.get("audio") or ev.get("delta") or ""))
             elif t == "session.input_transcript.delta":
@@ -146,6 +152,8 @@ class Relay:
             elif "error" in t:
                 log.warning("voice: %s", ev)
                 await self.send_browser({"type": "error", "message": (ev.get("error") or {}).get("message", t)})
+            elif self.counts[t] == 1 and t not in QUIET_EVENTS:
+                log.info("voice: unhandled GPT-Live event %s: %s", t, json.dumps(ev)[:500])
 
     async def delegate(self, delegation_id: str) -> None:
         await asyncio.sleep(TRANSCRIPT_SETTLE)
@@ -175,6 +183,8 @@ class Relay:
             except Exception:
                 pass
             # Turns already started keep running; their answers land in the chat.
+            log.info("voice session ended (chat %s, bot %s): %.1f s audio in, events %s", self.chat_id, self.bot_id,
+                     self.audio_in / 48000, self.counts)
 
 
 def connect(headers: dict):
