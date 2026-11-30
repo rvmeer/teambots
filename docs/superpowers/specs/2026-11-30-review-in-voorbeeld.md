@@ -1,7 +1,7 @@
 # Review in het Voorbeeld: selecteren, rechtermuisknop, opmerking met @persoon en @bot
 
 Datum: 2026-11-30
-Status: voorstel, wacht op akkoord Koen
+Status: gebouwd (akkoord Koen 2026-11-30: draden onder het blok, bots na elkaar, geen mail)
 
 ## Waarom
 
@@ -101,9 +101,19 @@ Nieuw veld `excerpt` op `DocComment` (de geselecteerde tekst, max 1000 tekens). 
 Tests: unit voor regelmapping (`md` met `lines`), API-tests voor mentions (persoon krijgt `Mention`, twee bots →
 twee asks, geen auto-start bij alleen @persoon), UI-test met jsdom via `teambots-local-ui-test`.
 
-## Open vragen
+## Besluiten (Koen, 2026-11-30)
 
-1. Draden **onder het blok** (zoals in Bron, simpel, werkt op telefoon) of in een **kantlijnkolom rechts**
-   zoals Google Docs (mooier, meer werk, alleen op breed scherm)? Voorstel: onder het blok, kantlijn later.
-2. Meerdere bots in één opmerking **na elkaar** (voorstel) of tegelijk?
-3. Moet een @persoon de melding in de **documentchat** krijgen (voorstel, hergebruikt badges) of ook per mail?
+1. Draden onder het blok; geen kantlijnkolom.
+2. Meerdere bots in één opmerking na elkaar.
+3. Een @persoon krijgt de melding in de documentchat, geen mail; zo kan een bot de opmerking later terugvinden.
+
+## Zoals gebouwd
+
+- Een klik op de markering klapt niets open: de draden staan altijd open onder het blok, zoals in Bron.
+- Het bericht aan de bot noemt alleen die bot (de turn wordt direct voor die bot gestart), zodat een opmerking met
+  `@code @opus` niet beide tegelijk start via de tekst. Een extra bot staat als eigen rij zonder tekst in de draad
+  (`waiting` tot de bot ervoor klaar is); na een herstart pakt `resume_waiting_asks` ze weer op.
+- Een opmerking met alleen @personen komt als bericht in de documentchat; met ook een @bot noemt het bericht aan
+  de bot de persoon al, dus komt er geen apart bericht.
+- Bij een alleen-lezen bestand (repo zonder worktree) weigert de server een opmerking die een bot noemt (403).
+- `mentionAuto()` in app.js is de @-aanvulling van het chatvak, nu ook gebruikt in de opmerkingen.

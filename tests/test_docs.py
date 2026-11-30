@@ -195,3 +195,54 @@ def test_doc_worktree_only_for_repo_files(login):
     for bad in ("docs/x.md", "repos/x.md", "repos/../etc/x.md", "repos/.git/x.md"):
         assert a.post(f"/api/projects/{pid}/doc/worktree", json={"path": bad}).status_code == 400, bad
     assert login("c@ict.nl").post(f"/api/projects/{pid}/doc/worktree", json={"path": "repos/r/a.md"}).status_code == 404
+
+
+# ---------------------------------------------------------------- @people and @bots in the text of a remark
+def test_remark_for_a_person_lands_in_the_document_chat(login):
+    (a, b), pid, _ = setup_project(login, "a@ict.nl", "b@ict.nl")
+    _write(a, pid, "docs/plan.md", "# Plan\n\nregel drie\n")
+    t = _comment(a, pid, "@b kijk jij hiernaar?", excerpt="  regel\n drie ").json()
+    assert t["excerpt"] == "regel drie" and t["items"][0]["ask"] is None
+    chat_id = _threads(a, pid)["chat_id"]
+    first = messages(a, chat_id)[0]
+    assert first["content"].startswith("Opmerking bij /workspace/docs/plan.md, regel 3:\n> regel drie\n"
+                                       "Het gaat om dit stuk: \"regel drie\"")
+    assert first["content"].endswith("@b kijk jij hiernaar?") and first["meta"]["doc_comment"]["thread_id"] == t["id"]
+    unread = {c["id"]: c["unread"] for c in b.get(f"/api/projects/{pid}").json()["chats"]}
+    assert unread[chat_id] == 1
+    assert a.get(f"/api/chats/{chat_id}/turns").json() == []
+    # a plain note (no one named) stays in the editor only
+    _comment(a, pid, "alleen een notitie")
+    assert len(messages(a, chat_id)) == 1
+
+
+def test_bots_named_in_a_remark_work_one_after_another(login, agent_env):
+    (a, b), pid, _ = setup_project(login, "a@ict.nl", "b@ict.nl")
+    _write(a, pid, "docs/plan.md", "# Plan\n\nregel drie\n")
+    make_bot(a, pid, name="Dev", auto_approve=True)
+    make_bot(a, pid, name="Rev", auto_approve=True)
+    body = "@b @rev @dev " + tool("write_file", path="docs/plan.md", content="nieuw\n")
+    t = _comment(a, pid, body).json()
+    first, second = t["items"]
+    assert first["body"] == body and first["ask"]["bot"]["handle"] == "rev" and first["ask"]["turn"]
+    assert second["body"] == "" and second["ask"]["bot"]["handle"] == "dev"
+    done = wait_for(lambda: (x := _threads(a, pid)["threads"][0]["items"]) and all(
+        i["ask"]["turn"] and i["ask"]["turn"]["status"] == "done" for i in x) and x, timeout=20)
+    assert done[0]["ask"]["snapshot_id"] != done[1]["ask"]["snapshot_id"]
+    chat_id = done[0]["ask"]["turn"]["chat_id"]
+    texts = [(m["author"]["type"], m["content"]) for m in messages(a, chat_id) if m["kind"] == "text"]
+    order = [c.split(" ")[0] if who == "user" else "bot" for who, c in texts]
+    assert order[:3] == ["@rev", "bot", "@dev"]  # dev starts only after rev answered
+    assert texts[2][1].endswith(body)  # the second bot gets the same remark
+    unread = {c["id"]: c["unread"] for c in b.get(f"/api/projects/{pid}").json()["chats"]}
+    assert unread[chat_id] >= 1  # @b is named in the question to the bot
+
+
+def test_bot_named_on_a_readonly_file_is_refused(login, agent_env):
+    import asyncio
+    from app.sandbox import get_sandbox
+    (a,), pid, _ = setup_project(login, "a@ict.nl")
+    make_bot(a, pid)
+    asyncio.run(get_sandbox().write_file(pid, "repos/r/README.md", b"# R\n"))
+    assert _comment(a, pid, "@dev korter", path="repos/r/README.md").status_code == 403
+    assert _comment(a, pid, "@nobody korter", path="repos/r/README.md").status_code == 200
