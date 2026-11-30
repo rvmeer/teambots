@@ -195,3 +195,21 @@ def test_doc_worktree_only_for_repo_files(login):
     for bad in ("docs/x.md", "repos/x.md", "repos/../etc/x.md", "repos/.git/x.md"):
         assert a.post(f"/api/projects/{pid}/doc/worktree", json={"path": bad}).status_code == 400, bad
     assert login("c@ict.nl").post(f"/api/projects/{pid}/doc/worktree", json={"path": "repos/r/a.md"}).status_code == 404
+
+
+def test_resolve_finds_chat_worktree_then_repo(login):
+    from app.sandbox import get_sandbox
+    import asyncio
+    (a,), pid, chat = setup_project(login, "a@ict.nl")
+    sb = get_sandbox()
+    asyncio.run(sb.write_file(pid, "repos/r/docs/plan.md", b"main"))
+    asyncio.run(sb.write_file(pid, f"work/chat-{chat}/r/docs/plan.md", b"branch"))
+    asyncio.run(sb.write_file(pid, "work/chat-99999/r/docs/other.md", b"other chat"))
+    url = f"/api/projects/{pid}/doc/resolve"
+    assert a.get(url, params={"path": "docs/plan.md", "chat_id": chat}).json() == {"path": f"work/chat-{chat}/r/docs/plan.md"}
+    assert a.get(url, params={"path": "/workspace/docs/plan.md"}).json() == {"path": "repos/r/docs/plan.md"}
+    assert a.get(url, params={"path": "docs/other.md", "chat_id": chat}).status_code == 404
+    _write(a, pid, "docs/plan.md", "top")
+    assert a.get(url, params={"path": "docs/plan.md", "chat_id": chat}).json() == {"path": "docs/plan.md"}
+    assert a.get(url, params={"path": "../x.md"}).status_code == 400
+    assert login("c@ict.nl").get(url, params={"path": "docs/plan.md"}).status_code == 404
