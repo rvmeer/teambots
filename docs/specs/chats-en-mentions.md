@@ -5,6 +5,7 @@
 - **Markdown** voor mensen en bots: koppen, lijsten, tabellen, citaten, codeblokken, vet/cursief/doorhalen, links. Plakken van tekst en emoji wordt goed weergegeven.
 - **Afbeeldingen**: `![beschrijving](/workspace/pad.png)` toont PNG/JPG/GIF/WebP van de projectcomputer, alleen voor leden. Plakken of slepen uploadt en voegt de verwijzing in.
 - **Links naar bestanden**: `[naam](/workspace/pad.drawio)` opent draw.io; `.md`-links (en `docs/x.md:12` als tekst) openen **Documenten**; andere `/workspace`-links worden een 📄-link naar de Bestanden-pagina (PR 97709); zie [app-en-ui.md](app-en-ui.md).
+- **Resultaat** (optioneel, één per chat): het bestand dat de chat oplevert en bijhoudt, zoals een kostenoverzicht, documentatie of een diagram. Titel, pad in `/workspace` en een opdracht (wat erin moet, waar de gegevens vandaan komen). Staat als 🎯-pin in de chatkop en opent zoals een link in de chat (`.drawio` in de editor, `.md` in Documenten, de rest in Bestanden). Instellen via het chatmenu → *Resultaat…* (elk lid) of door een bot met `deliverable_set`, ook ongevraagd als hij ziet dat de chat iets oplevert (goedkeuringskaart tenzij de bot auto-approve heeft). Elke botbeurt in de chat krijgt titel, pad en opdracht in de prompt en werkt het bij als zijn werk het raakt; een bestand onder `repos/<repo>/` via branch en PR. Code: `app/deliverables.py`; plan: [chat-resultaat.md](../plans/chat-resultaat.md).
 - **Archiveren** mag iedereen, **verwijderen** alleen toevoeger en eigenaar: [besluit 016](../decisions/016-archiveren-en-verwijderen.md).
 
 ## Mentions

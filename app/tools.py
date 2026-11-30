@@ -76,7 +76,8 @@ BASE_TOOLS = [
 APPROVAL = {"run_command": "default", "write_file": "default", "read_file": "never", "list_files": "never",
             "view_image": "never", "list_chats": "never", "read_chat": "never",
             "post_chat": "never", "request_secret": "never",
-            "schedule_create": "always", "schedule_list": "never", "schedule_delete": "default"}
+            "schedule_create": "always", "schedule_list": "never", "schedule_delete": "default",
+            "deliverable_set": "default"}
 
 
 def definitions(bot: db.Bot, project: db.Project, requester_id: Optional[int] = None) -> list[dict]:

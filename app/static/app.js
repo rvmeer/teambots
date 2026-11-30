@@ -838,7 +838,7 @@ function renderTop() {
   const titles = { chat: chat ? `# ${chat.name}${chat.archived ? ' (gearchiveerd)' : ''}` : '', files: 'Bestanden', docs: 'Documenten', settings: 'Instellingen', admin: 'Beheer', overview: 'Overzicht', empty: '' };
   top.innerHTML = `<button class="ib" id="menuBtn" title="Menu">☰</button>
     <span class="title">${esc(titles[S.view] || '')}</span>
-    ${S.view === 'chat' && chat ? workItemChips(chat) : ''}
+    ${S.view === 'chat' && chat ? deliverableChip(chat) + workItemChips(chat) : ''}
     <span class="sub grow">${S.view === 'overview' ? esc(S.overviewName || '') : S.project && S.view !== 'admin' ? esc(S.project.name) : ''}</span>
     ${S.view === 'chat' && chat ? '<button class="ib" id="chatMenu" title="Chat-opties">⋯</button>' : ''}`;
   $('#menuBtn').onclick = () => ($('#app').classList.contains('sideopen') ? closeSide() : openSide());
@@ -852,6 +852,41 @@ const prText = (x) => `PR ${x.id} ${PR_STATUS[x.status] || x.status}`;
 function workItemChips(chat) {
   return (chat.work_items || []).map((w) => `<a class="tag wi ${w.done ? 'ok' : ''} ${w.error ? 'warn' : ''}" href="${esc(w.url)}" target="_blank" rel="noopener"
     title="${esc(`${w.label} ${w.title}\nStatus: ${w.state}${w.prs.length ? `\n${w.prs.map(prText).join(', ')}` : ''}${w.error ? `\nBijwerken mislukt: ${w.error}` : ''}`)}">${esc(w.label)} · ${esc(w.state)}</a>`).join('');
+}
+
+// The chat's result (app/deliverables.py): one file the chat delivers and keeps up to date. The pin opens it like a
+// link in the chat would: .drawio in the editor, .md in Documenten, anything else in Bestanden.
+function deliverableChip(chat) {
+  const d = chat.deliverable;
+  if (!d) return '';
+  const p = `/workspace/${d.path}`;
+  const open = /\.drawio$/i.test(d.path) ? `data-drawio="${esc(p)}"` : `data-wsfile="${esc(p)}"`;
+  const tip = `${d.title}\n${p}${d.repo ? ` (repo ${d.repo}, bijwerken via PR)` : ''}${d.brief ? `\n\n${d.brief}` : ''}`;
+  return `<a href="#" class="tag res" ${open} title="${esc(tip)}">🎯 ${esc(d.title)}</a>`;
+}
+
+function deliverableDialog(chat) {
+  const d = chat.deliverable || { title: '', path: '', brief: '' };
+  const dis = chat.archived ? 'disabled' : '';
+  const dl = dialog(`Resultaat van # ${chat.name}`, `
+    <p class="muted">Wat deze chat oplevert en bijhoudt, zoals een kostenoverzicht, documentatie of een diagram. Het staat bovenaan de chat en elke bot hier krijgt de opdracht mee. Niet elke chat heeft er een nodig.</p>
+    <label class="field"><span>Titel</span><input name="title" maxlength="120" value="${esc(d.title)}" placeholder="Kostenoverzicht Azure" ${dis}></label>
+    <label class="field"><span>Bestand in /workspace</span><input name="path" value="${esc(d.path)}" placeholder="reports/kosten.md of repos/teambots/docs/x.md" ${dis}></label>
+    <label class="field"><span>Opdracht</span><textarea name="brief" rows="4" maxlength="2000" placeholder="Wat moet erin en waar komen de gegevens vandaan" ${dis}>${esc(d.brief)}</textarea></label>
+    <p class="muted">Een bestand onder <code>repos/&lt;repo&gt;/</code> werken de bots bij via een pull request.</p>
+    ${chat.deliverable && !chat.archived ? '<button type="button" class="btn sm" data-clear>Resultaat weghalen</button>' : ''}`, {
+    ok: chat.deliverable ? 'Opslaan' : 'Instellen',
+    onOk: chat.archived ? null : async (el) => {
+      const v = (n) => el.querySelector(`[name=${n}]`).value.trim();
+      await api(`/api/chats/${chat.id}/deliverable`, { method: 'PUT', body: { title: v('title'), path: v('path'), brief: v('brief') } });
+      await refreshProject();
+    },
+  });
+  const clear = dl && dl.querySelector('[data-clear]');
+  if (clear) clear.onclick = guard(async () => {
+    await api(`/api/chats/${chat.id}/deliverable`, { method: 'DELETE' });
+    dl.close(); await refreshProject();
+  });
 }
 
 function workItemsDialog(chat) {
@@ -878,6 +913,7 @@ function workItemsDialog(chat) {
 function chatMenu(anchor, chat) {
   popMenu(anchor, [
     ['Hernoemen', () => renameChatDialog(chat)],
+    ['Resultaat…', () => deliverableDialog(chat)],
     ...(S.project.scm ? [[S.project.scm.provider === 'github' ? 'Issues…' : 'Werkitems…', () => workItemsDialog(chat)]] : []),
     ['Gepland', () => guard(schedulesDialog)(chat)],
     chat.archived ? ['Terughalen', () => unarchiveChat(chat)] : ['Archiveren', () => archiveChatDialog(chat)],

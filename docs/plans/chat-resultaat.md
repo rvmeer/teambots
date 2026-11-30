@@ -1,6 +1,6 @@
 # Plan: een resultaat per chat (optioneel)
 
-Status: voorstel (code, 30-11-2026), op vraag van Koen. Keuzes gemaakt door Koen (30-11-2026), nog niet gebouwd.
+Status: voorstel (code, 30-11-2026), op vraag van Koen. Keuzes gemaakt door Koen (30-11-2026). **Stap 1 gebouwd** (zie [spec](../specs/chats-en-mentions.md)); stap 2–4 nog niet.
 
 ## Waarom
 Veel chats leveren iets op dat blijft en af en toe bijgewerkt moet worden: een kostenoverzicht, documentatie, een architectuurdiagram, een vergelijking. Nu zit dat ergens in `/workspace` of in een repo. De chat weet niet dat het er is, een nieuwe beurt weet niet dat hij het moet bijwerken, en wie later binnenkomt moet zoeken. Het resultaat is het **doel** van de chat; de berichten zijn de weg ernaartoe.
@@ -13,7 +13,7 @@ Een chat heeft **nul of één** resultaat:
 | Veld | Betekenis |
 |---|---|
 | `title` | "Kostenoverzicht Azure", "Architectuurdocumentatie" |
-| `path` | bestand in `/workspace` (`.md`, `.drawio`, `.html`, `.csv`/`.xlsx`, `.png`) of een bestand in een repo (`repo:teambots/docs/architecture/x.md`) |
+| `path` | bestand in `/workspace` (`.md`, `.drawio`, `.html`, `.csv`/`.xlsx`, `.png`); onder `repos/<repo>/` is het een repo-bestand (bv. `repos/teambots/docs/architecture/x.md`) |
 | `brief` | wat erin moet staan en waar de gegevens vandaan komen (max ~2000 tekens); dit is de opdracht voor elke update |
 | `bot_id` | welke bot het bijwerkt (standaard: de laatste die het bestand schreef) |
 | `schedule_id` | optioneel: geplande opdracht die het periodiek bijwerkt |
@@ -49,7 +49,7 @@ Datamodel: een tabel `ChatDeliverable` (1-op-1 met `Chat`, zodat later meerdere 
 - **Diagram**: `/workspace/diagrams/azure.drawio`, opdracht "toont de productie-inrichting in rg-teambots".
 
 ## Stappen
-1. **Basis**: `ChatDeliverable`, API (get/set/clear), pin in de chatkop die het bestand opent, regel in de systeemprompt, tool `deliverable_set`. Spec-update in `docs/specs/chats-en-mentions.md`.
+1. **Basis** (gebouwd): `ChatDeliverable`, API (`PUT`/`DELETE /api/chats/{id}/deliverable`, in de chatlijst als `deliverable`), pin in de chatkop die het bestand opent, dialoog *Resultaat…* in het chatmenu, blok in de systeemprompt van chat- en codingbots, tool `deliverable_set`. Nog niet: "bijgewerkt door" in de pin (komt met de sha-detectie in stap 2).
 2. **Bijwerken**: knop Bijwerken, sha-detectie na elke beurt met chatregel, koppeling aan een geplande opdracht.
 3. **Versies en overzicht**: snapshots + geschiedenis/terugzetten voor `/workspace`-bestanden, PR-status voor repo-bestanden, tab Resultaten in het projectoverzicht.
 4. Later, als er vraag naar is: meerdere resultaten per chat; MCP/API (`GET /api/v1/chats/{id}/deliverable`) zodat buiten TeamBots het actuele resultaat op te halen is.
