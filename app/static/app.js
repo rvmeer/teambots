@@ -787,7 +787,7 @@ function buildSide() {
     sc.append(pick);
   }
   if (p) {
-    sc.append(h(`<div class="sec">Chats <button class="ib" id="newChat" title="Nieuwe chat">+</button></div>`));
+    sc.append(h(`<div class="sec">Chats <span class="secbtns"><button class="ib" id="searchChats" title="Zoeken in alle chats (Ctrl+K)" aria-label="Zoeken in alle chats">${SEARCH_ICON}</button><button class="ib" id="newChat" title="Nieuwe chat">+</button></span></div>`));
     const chatItem = (c) => {
       const lead = c.archived ? ARCHIVE_ICON : '#';
       const it = h(`<div class="item ${c.archived ? 'archived' : ''} ${S.view === 'chat' && S.chatId === c.id ? 'on' : ''}"><span class="lead">${lead}</span><span class="grow" title="${esc(c.name)}">${esc(c.name)}</span>
@@ -858,6 +858,7 @@ function buildSide() {
   }
   $('#newProject').onclick = newProjectDialog;
   const nc = $('#newChat'); if (nc) nc.onclick = newChatDialog;
+  const sch = $('#searchChats'); if (sch) sch.onclick = searchDialog;
   const nb = $('#newBot'); if (nb) nb.onclick = () => botDialog(null);
   $('#meBtn').onclick = (ev) => {
     ev.stopPropagation();
@@ -869,6 +870,68 @@ function buildSide() {
     ]);
   };
 }
+
+// Search over all chats of the project (the read-only API's search): type, pick a hit, land on that message.
+const SEARCH_ICON = '<svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true"><circle cx="7" cy="7" r="4.6" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M10.5 10.5L14 14" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>';
+function markHit(snippet, q) {
+  const i = snippet.toLowerCase().indexOf(q.toLowerCase());
+  if (!q || i < 0) return esc(snippet);
+  return esc(snippet.slice(0, i)) + '<mark>' + esc(snippet.slice(i, i + q.length)) + '</mark>' + esc(snippet.slice(i + q.length));
+}
+function searchDialog() {
+  if (!S.project || document.querySelector('dialog.search')) return;
+  const pid = S.project.id;
+  const d = dialog('Zoeken in alle chats', `
+    <input type="search" class="sq" placeholder="Zoek in berichten" autocomplete="off" maxlength="200" aria-label="Zoekterm">
+    <label class="check" style="margin:10px 0 0"><input type="checkbox" class="sarch"> <span>Ook gearchiveerde chats</span></label>
+    <div class="shits" role="list"></div>`);
+  d.classList.add('search');
+  d.querySelector('[data-x]').textContent = 'Sluiten';
+  const input = d.querySelector('.sq'), arch = d.querySelector('.sarch'), box = d.querySelector('.shits');
+  let timer = null, seq = 0;
+  const run = async () => {
+    const q = input.value.trim(), n = ++seq;
+    if (!q) { box.innerHTML = ''; return; }
+    box.innerHTML = '<div class="muted shint">Zoeken…</div>';
+    let r;
+    try {
+      r = await api(`/api/v1/projects/${pid}/search?${new URLSearchParams({ q, include_archived: arch.checked, limit: 50 })}`);
+    } catch (e) { if (n === seq) box.innerHTML = `<div class="muted shint">${esc(e.message)}</div>`; return; }
+    if (n !== seq) return;
+    if (!r.hits.length) { box.innerHTML = '<div class="muted shint">Niets gevonden.</div>'; return; }
+    box.innerHTML = '';
+    for (const hit of r.hits) {
+      const b = h(`<button type="button" class="shit" role="listitem"><span class="shead"><b># ${esc(hit.chat)}</b>
+        <span class="muted">${esc(hit.author)} · ${esc(dateTimeOf(hit.time))}</span></span>
+        <span class="ssnip">${markHit(hit.snippet, q)}</span></button>`);
+      b.onclick = guard(async () => {
+        d.close(); closeSide(true);
+        if (!S.project || S.project.id !== pid) return;
+        if (!chatById(hit.chat_id)) await refreshProject();
+        await openChat(hit.chat_id);
+        showMessage(hit.message_id);
+      });
+      box.append(b);
+    }
+  };
+  input.oninput = () => { clearTimeout(timer); timer = setTimeout(run, 250); };
+  input.onkeydown = (ev) => {
+    if (ev.key === 'Enter') { ev.preventDefault(); clearTimeout(timer); run(); }
+    if (ev.key === 'ArrowDown') { const f = box.querySelector('.shit'); if (f) { ev.preventDefault(); f.focus(); } }
+  };
+  box.onkeydown = (ev) => {
+    const el = document.activeElement;
+    if (ev.key === 'ArrowDown' && el.nextElementSibling) { ev.preventDefault(); el.nextElementSibling.focus(); }
+    if (ev.key === 'ArrowUp') { ev.preventDefault(); (el.previousElementSibling || input).focus(); }
+  };
+  arch.onchange = run;
+  input.focus();
+}
+document.addEventListener('keydown', (ev) => {
+  if ((ev.ctrlKey || ev.metaKey) && !ev.altKey && !ev.shiftKey && ev.key.toLowerCase() === 'k' && S.me && S.project) {
+    ev.preventDefault(); searchDialog();
+  }
+});
 
 // On a phone the sidebar slides over the page; back closes it. navigating: a navigation follows right away.
 function openSide() {
