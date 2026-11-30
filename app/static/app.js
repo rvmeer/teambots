@@ -861,8 +861,26 @@ function deliverableChip(chat) {
   if (!d) return '';
   const p = `/workspace/${d.path}`;
   const open = /\.drawio$/i.test(d.path) ? `data-drawio="${esc(p)}"` : `data-wsfile="${esc(p)}"`;
-  const tip = `${d.title}\n${p}${d.repo ? ` (repo ${d.repo}, bijwerken via PR)` : ''}${d.brief ? `\n\n${d.brief}` : ''}`;
-  return `<a href="#" class="tag res" ${open} title="${esc(tip)}">🎯 ${esc(d.title)}</a>`;
+  const c = d.changed;
+  const who = c ? (c.bot ? `${c.bot}${c.user ? ` namens ${c.user}` : ''}` : c.user || '') : '';
+  const when = c ? new Date(c.at).toLocaleString('nl-NL', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }) : '';
+  const state = c ? `Bijgewerkt door ${who} op ${when}` : d.missing ? 'Het bestand bestaat nog niet' : d.repo ? '' : 'Nog niet bijgewerkt sinds het instellen';
+  const tip = `${d.title}\n${p}${d.repo ? ` (repo ${d.repo}, bijwerken via PR)` : ''}${state ? `\n${state}` : ''}${d.brief ? `\n\n${d.brief}` : ''}`;
+  const short = c ? ` · ${esc(c.bot || c.user || '')} · ${esc(agoText(c.at))}` : d.missing ? ' · nog leeg' : '';
+  return `<a href="#" class="tag res ${d.missing ? 'missing' : ''}" ${open} title="${esc(tip)}">🎯 ${esc(d.title)}<span class="muted">${short}</span></a>`;
+}
+
+// "zojuist", "5 min geleden", "3 uur geleden", "gisteren", "4 dagen geleden", else the date.
+function agoText(iso) {
+  const t = new Date(iso).getTime(); if (!iso || isNaN(t)) return '';
+  const m = Math.floor(Math.max(0, Date.now() - t) / 60000);
+  if (m < 1) return 'zojuist';
+  if (m < 60) return `${m} min geleden`;
+  if (m < 24 * 60) return `${Math.floor(m / 60)} uur geleden`;
+  const days = Math.floor(m / 1440);
+  if (days === 1) return 'gisteren';
+  if (days < 7) return `${days} dagen geleden`;
+  return new Date(t).toLocaleDateString('nl-NL', { day: 'numeric', month: 'short' });
 }
 
 function deliverableDialog(chat) {

@@ -86,7 +86,7 @@ def chat_out(session: Session, c: db.Chat, user: db.User, unread: int = 0, live:
     if items is None:
         items = workitems.chat_items(session, [c.id]).get(c.id, [])
     if result is False:
-        result = deliverables.out(deliverables.get(session, c.id))
+        result = deliverables.out(session, deliverables.get(session, c.id))
     return {"id": c.id, "name": c.name, "created_by": c.created_by, "archived": c.archived_at is not None,
             "can_delete": deletable, "unread": unread, "live_turns": live or [], "work_items": items,
             "deliverable": result}
@@ -383,14 +383,17 @@ async def stop_turn(turn_id: int, user: db.User = Depends(current_user), session
 
 
 @router.put("/chats/{chat_id}/deliverable")
-def set_deliverable(chat_id: int, body: DeliverableIn, user: db.User = Depends(current_user),
-                    session: Session = Depends(db.get_session)):
+async def set_deliverable(chat_id: int, body: DeliverableIn, user: db.User = Depends(current_user),
+                          session: Session = Depends(db.get_session)):
     """Sets or changes the chat's result (deliverables.py); every member may, like linking a work item."""
     c, p = access.member_chat(session, user, chat_id)
     try:
-        return deliverables.out(deliverables.set_(session, c, user, body.title, body.path, body.brief))
+        d = deliverables.set_(session, c, user, body.title, body.path, body.brief)
     except ValueError as e:
         raise HTTPException(409 if c.archived_at else 400, str(e))
+    if not d.sha256:
+        await deliverables.observe(session, d, user.id, baseline=True)
+    return deliverables.out(session, d)
 
 
 @router.delete("/chats/{chat_id}/deliverable")

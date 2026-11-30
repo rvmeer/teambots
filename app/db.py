@@ -485,7 +485,13 @@ class ChatDeliverable(SQLModel, table=True):
     set_by: int = Field(foreign_key="user.id")
     set_by_bot: Optional[int] = Field(default=None, foreign_key="bot.id")
     created_at: datetime = Field(default_factory=now)
-    updated_at: datetime = Field(default_factory=now)
+    updated_at: datetime = Field(default_factory=now)  # title, path or brief changed
+    # The file itself (deliverables.observe): sha256 of what was last seen ("" = not looked yet, "-" = missing), and
+    # who changed it and when: a person, or a bot working for that person.
+    sha256: str = ""
+    changed_at: Optional[datetime] = None
+    changed_by: Optional[int] = Field(default=None, foreign_key="user.id")
+    changed_by_bot: Optional[int] = Field(default=None, foreign_key="bot.id")
 
 
 class PrWatch(SQLModel, table=True):
@@ -583,7 +589,9 @@ _ADDED_COLUMNS = {"membership": {"handle": "VARCHAR NOT NULL DEFAULT ''",
                            "agents_md_hash": "VARCHAR NOT NULL DEFAULT ''",
                            "otel_trace_id": "VARCHAR NOT NULL DEFAULT ''", "error": "VARCHAR NOT NULL DEFAULT ''"},
                   "usertoken": {"account": "VARCHAR NOT NULL DEFAULT ''", "host": "VARCHAR NOT NULL DEFAULT ''"},
-                  "mcpaudit": {"oauth_grant_id": "INTEGER"}}
+                  "mcpaudit": {"oauth_grant_id": "INTEGER"},
+                  "chatdeliverable": {"sha256": "VARCHAR NOT NULL DEFAULT ''", "changed_at": "DATETIME",
+                                      "changed_by": "INTEGER", "changed_by_bot": "INTEGER"}}
 
 
 def init_db() -> None:

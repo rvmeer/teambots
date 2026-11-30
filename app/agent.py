@@ -636,6 +636,11 @@ async def _run_started(session: Session, turn: db.Turn, bot: db.Bot, chat: db.Ch
         add_message(session, project.id, chat_id=chat.id, author_bot_id=bot.id, turn_id=turn.id,
                     kind="error", content=f"Er ging iets mis: {e}")
         status = "error"
+    try:
+        from . import deliverables
+        await deliverables.observe_project(session, project.id, requester.id, bot.id)
+    except Exception:
+        log.exception("could not check the results after turn %s", turn_id)
     _finish(session, turn, status)
 
 
