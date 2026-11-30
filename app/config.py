@@ -25,6 +25,8 @@ SANDBOXD_SOCKET = os.environ.get("TB_SANDBOXD_SOCKET", "")
 IDLE_MINUTES = int(os.environ.get("TB_IDLE_MINUTES", "120"))
 MAX_UPLOAD_MB = int(os.environ.get("TB_MAX_UPLOAD_MB", "25"))
 MAX_STEPS = int(os.environ.get("TB_MAX_STEPS", "40"))
+# Days the content of model calls and tool calls (prompts, arguments, output) is kept for tracing (trace.py).
+TRACE_DAYS = int(os.environ.get("TB_TRACE_DAYS", "7"))
 DEVOPS_ORG = os.environ.get("TB_DEVOPS_ORG", "ictnv")
 TIMEZONE = os.environ.get("TB_TIMEZONE", "Europe/Amsterdam")
 # Planned tasks (schedules.py): at least this many minutes between two runs, and at most this many active per project.

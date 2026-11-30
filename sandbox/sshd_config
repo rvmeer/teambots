@@ -1,0 +1,29 @@
+# sshd of the project computer (sandbox/tb-sshd): runs as user bot, only key logins as bot, keys from
+# /etc/tb-ssh (a read-only volume that sandboxd fills from Instellingen > SSH-sleutels). ListenAddress comes
+# from sandboxd (TB_SSH_LISTEN), later the pod's Tailscale address (besluit 001).
+Port 2222
+HostKey /etc/tb-ssh/ssh_host_ed25519_key
+AuthorizedKeysFile /etc/tb-ssh/authorized_keys
+PidFile /tmp/tb-sshd.pid
+AllowUsers bot
+PubkeyAuthentication yes
+PasswordAuthentication no
+KbdInteractiveAuthentication no
+PermitRootLogin no
+UsePAM no
+StrictModes yes
+MaxAuthTries 3
+LoginGraceTime 30
+ClientAliveInterval 60
+ClientAliveCountMax 3
+# The agent shares this user: nothing from the person's laptop goes in (no ssh-agent, no X11, no tunnels back).
+# Local forwarding stays on: VS Code Remote-SSH talks to its server through it.
+AllowAgentForwarding no
+AllowTcpForwarding local
+AllowStreamLocalForwarding no
+GatewayPorts no
+X11Forwarding no
+PermitTunnel no
+PermitUserEnvironment no
+PermitUserRC no
+Subsystem sftp internal-sftp

@@ -71,7 +71,7 @@ async def download(project_id: int, name: str, user: db.User = Depends(current_u
                    session: Session = Depends(db.get_session)):
     access.member_project(session, user, project_id)
     try:
-        data = await get_sandbox().read_file(project_id, f"{UPLOADS}/{_check_name(name)}")
+        data = await get_sandbox().read_file(project_id, f"{UPLOADS}/{_check_name(name)}", shared=True)
     except (FileNotFoundError, ValueError):
         raise HTTPException(404, "Bestand niet gevonden")
     ctype = mimetypes.guess_type(name)[0] or "application/octet-stream"
@@ -105,7 +105,7 @@ async def workspace_image(project_id: int, path: str, user: db.User = Depends(cu
     if ctype not in IMAGE_TYPES:
         raise HTTPException(415, "Alleen PNG, JPG, GIF en WebP")
     try:
-        data = await get_sandbox().read_file(project_id, path)
+        data = await get_sandbox().read_file(project_id, path, shared=True)
     except (FileNotFoundError, ValueError):
         raise HTTPException(404, "Bestand niet gevonden")
     return Response(data, media_type=ctype, headers={"X-Content-Type-Options": "nosniff",
@@ -141,7 +141,7 @@ def _same_version(tag: str | None, data: bytes) -> bool:
 
 async def _read_or_none(project_id: int, path: str) -> bytes | None:
     try:
-        return await get_sandbox().read_file(project_id, path)
+        return await get_sandbox().read_file(project_id, path, shared=True)
     except FileNotFoundError:
         return None
     except ValueError:
@@ -201,4 +201,6 @@ async def save_diagram(project_id: int, path: str, body: DiagramSave, user: db.U
         png_path = path[: -len(".drawio")] + ".png"
         await get_sandbox().write_file(project_id, png_path, png)
     events.publish(project_id, {"type": "files"})
+    from .. import deliverables
+    await deliverables.observe_project(session, project_id, user.id, path=path)
     return {"path": f"/workspace/{path}", "png": png_path and f"/workspace/{png_path}", "etag": _etag(xml)}

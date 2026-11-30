@@ -71,3 +71,18 @@ def test_path_escape_rejected(sb):
 def test_run_passes_stdin_and_env(sb):
     r = run(sb.run(1, ["sh", "-c", 'read -r x; echo "$x-$TB_U"'], b"geheim\n", {"TB_U": "u"}, 10))
     assert r.output.strip() == "geheim-u" and r.exit_code == 0
+
+
+def test_shared_read_refuses_project_secrets(sb):
+    """What people see in the app (Bestanden, Documenten, images) never contains /workspace/.secrets,
+    also not through a symlink a bot made; bots themselves still read it."""
+    run(sb.write_file(1, ".secrets/api.env", b"KEY=geheim"))
+    assert run(sb.read_file(1, ".secrets/api.env")) == b"KEY=geheim"
+    with pytest.raises(FileNotFoundError):
+        run(sb.read_file(1, ".secrets/api.env", shared=True))
+    run(sb.exec_in_session(1, 7, "ln -sf .secrets/api.env plaatje.png && ln -sfn .secrets geheim", {}, 10))
+    for path in ["plaatje.png", "geheim/api.env"]:
+        with pytest.raises(FileNotFoundError):
+            run(sb.read_file(1, path, shared=True))
+    run(sb.write_file(1, "uploads/b.txt", b"open"))
+    assert run(sb.read_file(1, "uploads/b.txt", shared=True)) == b"open"

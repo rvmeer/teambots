@@ -164,6 +164,8 @@ async def execute_scm(ctx, name: str, args: dict) -> str | None:
             path = args.get("path", "")
             status, text = await provider.api(ctx.requester.id, p.scm_org, args.get("method", "GET"), path,
                                               args.get("body"))
+            from .. import prwatch
+            prwatch.note_api_call(ctx, args.get("method", "GET"), path, status, text)
             repo, denied = _repo_of(path, p.scm_org), provider.denied(status)
             if denied == 404 and not repo:  # a 404 outside a repo is usually just a wrong path
                 denied = 0

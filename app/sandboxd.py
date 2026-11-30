@@ -12,6 +12,7 @@ from typing import Literal
 from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
+from .sandbox.base import SSH_KEY_LINE
 from .sandbox.docker import DockerDirectSandbox, _name
 
 
@@ -35,6 +36,17 @@ class MemoryReq(_Req):
 class InterruptReq(_Req):
     bot_id: int = Field(gt=0)
     chat_id: int | None = Field(None, gt=0)
+
+
+class SshKeysReq(_Req):
+    keys: list[str] = Field(max_length=200)
+
+    @field_validator("keys")
+    @classmethod
+    def _lines(cls, keys: list[str]) -> list[str]:
+        if any(not SSH_KEY_LINE.match(k) for k in keys):
+            raise ValueError("ongeldige SSH-sleutel")
+        return keys
 
 
 class RunReq(_Req):
@@ -76,6 +88,10 @@ class PathReq(_Req):
     path: str
 
 
+class ReadReq(PathReq):
+    shared: bool = False  # for a person in the app: refuses /workspace/.secrets (sandbox/base.py)
+
+
 class WriteReq(PathReq):
     data_b64: str
 
@@ -105,6 +121,14 @@ def create_app() -> FastAPI:
     async def memory(req: MemoryReq):
         await sb.set_memory(req.project_id, req.gb)
         return {"ok": True}
+
+    @app.post("/ssh_keys")
+    async def ssh_keys(req: SshKeysReq):
+        return await sb.set_ssh_keys(req.project_id, req.keys)
+
+    @app.post("/ssh_sessions")
+    async def ssh_sessions(req: _Req):
+        return {"sessions": await sb.ssh_sessions(req.project_id)}
 
     @app.post("/stop")
     async def stop(req: _Req):
@@ -138,8 +162,9 @@ def create_app() -> FastAPI:
                                    base64.b64decode(req.auth_header_b64).decode()))
 
     @app.post("/read")
-    async def read(req: PathReq):
-        return {"data_b64": base64.b64encode(await files(sb.read_file(req.project_id, req.path))).decode()}
+    async def read(req: ReadReq):
+        data = await files(sb.read_file(req.project_id, req.path, shared=req.shared))
+        return {"data_b64": base64.b64encode(data).decode()}
 
     @app.post("/write")
     async def write(req: WriteReq):

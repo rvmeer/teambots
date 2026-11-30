@@ -137,8 +137,7 @@ def test_relogin_card_on_missing_token(login, devops, agent_env, monkeypatch):
     assert "verlopen" in reply
     cards = [m for m in messages(a, chat) if m["kind"] == "relogin"]
     assert len(cards) == 1 and cards[0]["meta"]["user_id"] == a.get("/api/me").json()["id"]
-    turns = a.get(f"/api/chats/{chat}/turns").json()
-    assert turns[0]["status"] == "done"
+    wait_for(lambda: a.get(f"/api/chats/{chat}/turns").json()[0]["status"] == "done")  # done follows the reply
 
 
 def _ctx(sandbox):

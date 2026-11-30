@@ -6,6 +6,7 @@ Each bot has one lasting shell per chat in the project's computer: tmux session 
 variables stay between commands, and a bot busy in two chats has two shells that do not mix.
 """
 import json
+import re
 import secrets
 import shlex
 from dataclasses import dataclass
@@ -13,6 +14,14 @@ from typing import Protocol
 
 OUTPUT_LIMIT = 16_000
 POLL_SECONDS = 0.2
+
+
+# One authorized_keys line as TeamBots writes it: key type, base64 blob and a plain comment, never options such as
+# command= or from= (app/ssh_keys.py builds them; sandboxd checks again).
+SSH_KEY_TYPES = ("ssh-ed25519", "ecdsa-sha2-nistp256", "ecdsa-sha2-nistp384", "ecdsa-sha2-nistp521",
+                 "sk-ssh-ed25519@openssh.com", "sk-ecdsa-sha2-nistp256@openssh.com", "ssh-rsa")
+SSH_KEY_LINE = re.compile(r"^(" + "|".join(re.escape(t) for t in SSH_KEY_TYPES) + r") [A-Za-z0-9+/]{20,4000}={0,2}"
+                          r" [A-Za-z0-9._@-]{1,80}$")
 
 
 def cpus_for_memory(gb: int) -> int:
@@ -50,10 +59,12 @@ class Sandbox(Protocol):
     async def interrupt(self, project_id: int, bot_id: int, chat_id: int | None = None) -> None: ...
     async def git(self, project_id: int, op: str, repo: str, url: str, branch: str,
                   auth_header: str) -> ExecResult: ...
-    async def read_file(self, project_id: int, path: str) -> bytes: ...
+    async def read_file(self, project_id: int, path: str, shared: bool = False) -> bytes: ...
     async def write_file(self, project_id: int, path: str, data: bytes) -> None: ...
     async def list_files(self, project_id: int, path: str) -> list[FileEntry]: ...
     async def delete_file(self, project_id: int, path: str) -> None: ...
+    async def set_ssh_keys(self, project_id: int, keys: list[str]) -> dict: ...
+    async def ssh_sessions(self, project_id: int) -> int: ...
 
 
 def clean_path(path: str) -> str:
@@ -75,6 +86,11 @@ op, ws, rel = sys.argv[1], os.path.realpath(sys.argv[2]), sys.argv[3]
 target = os.path.realpath(os.path.join(ws, rel))
 if target != ws and not target.startswith(ws + os.sep):
     print("OUTSIDE"); sys.exit(3)
+if op == "read_shared":  # a read for people in the app: never the project secrets, also not through a symlink
+    secrets = os.path.join(ws, ".secrets")
+    if target == secrets or target.startswith(secrets + os.sep):
+        print("SECRET"); sys.exit(5)
+    op = "read"
 if op == "read":
     sys.stdout.buffer.write(open(target, "rb").read())
 elif op == "write":
@@ -138,6 +154,13 @@ class SandboxBase:
 
     def workspace(self, project_id: int) -> str:
         raise NotImplementedError
+
+    async def set_ssh_keys(self, project_id: int, keys: list[str]) -> dict:
+        """SSH for people exists only in the Docker backend (docker.py); elsewhere the keys are only stored."""
+        return {"host_key": ""}
+
+    async def ssh_sessions(self, project_id: int) -> int:
+        return 0
 
     async def _exec(self, project_id: int, argv: list[str], stdin: bytes | None, env: dict[str, str],
                     timeout: float) -> ExecResult:
@@ -208,8 +231,11 @@ class SandboxBase:
             raise FileNotFoundError(r.output.strip().splitlines()[-1] if r.output.strip() else path)
         return r
 
-    async def read_file(self, project_id, path) -> bytes:
-        return (await self._file_op(project_id, "read", path)).output.encode("utf-8", "surrogateescape")
+    async def read_file(self, project_id, path, shared=False) -> bytes:
+        """shared: the bytes go to a person in the app (Bestanden, Documenten, images), so /workspace/.secrets
+        is refused (FileNotFoundError), also through a symlink. Bots read with shared=False."""
+        op = "read_shared" if shared else "read"
+        return (await self._file_op(project_id, op, path)).output.encode("utf-8", "surrogateescape")
 
     async def write_file(self, project_id, path, data) -> None:
         await self._file_op(project_id, "write", path, data)

@@ -1,9 +1,9 @@
 # Werkitems en issues bij chats
 
-Een chat kan gekoppeld zijn aan een Azure DevOps-werkitem of een GitHub-issue; de status van het item volgt dan de pull requests. Ontwerpkeuzes: [besluit 026](../decisions/026-chats-en-werkitems.md).
+Een chat kan gekoppeld zijn aan een Azure DevOps-werkitem of een GitHub-issue; de status van het item volgt dan de pull requests. Ontwerpkeuzes: [besluit 029](../decisions/026-chats-en-werkitems.md).
 
 ## Koppelen
-- **Chatmenu ⋯ → Werkitems…** (GitHub: Issues…): lijst met gekoppelde items (status, PR's, fout) en een veld om te koppelen: `AB#123`, `123`, of de link; op GitHub `repo#12`, `#12` (bij één repo) of de link. Ontkoppelen kan daar ook. Elk lid mag het; niet in een gearchiveerde chat.
+- **Chatmenu ⋯ → Instellingen… → Werkitems** (GitHub: Issues): lijst met gekoppelde items (status, PR's, fout) en een veld om te koppelen: `AB#123`, `123`, of de link; op GitHub `repo#12`, `#12` (bij één repo) of de link. Ontkoppelen kan daar ook. Elk lid mag het; niet in een gearchiveerde chat.
 - **Nieuwe chat → Of vanuit een werkitem**: opent de chat die al aan dat item hangt, of maakt een chat met de naam `AB#123 <titel>` en koppelt die.
 - **Bots** met repo-toegang hebben de tool `link_work_item` (geen goedkeuring: leest alleen, met het token van de aanspreker).
 - Het item wordt bij het koppelen gelezen met het token van wie koppelt; wat je niet kunt zien, kun je niet koppelen.

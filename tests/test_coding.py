@@ -133,7 +133,9 @@ info = {"prompt": prompt, "resume": opt("--resume"), "model": opt("--model"),
         "conf": conf, "sid": sid, "tasks": os.environ.get("CLAUDE_CODE_ENABLE_TODO_TOOLS"),
         "mcp_timeout": os.environ.get("MCP_TOOL_TIMEOUT"),
         "chat": os.environ.get("TB_CHAT_ID"), "handle": os.environ.get("TB_BOT_HANDLE"),
-        "worktree_rule": "tb-worktree" in opt("--append-system-prompt")}
+        "worktree_rule": "tb-worktree" in opt("--append-system-prompt"),
+        "hook": json.load(open(opt("--settings")))["hooks"]["PreToolUse"][0]["hooks"][0]["command"]}
+info["hook_src"] = open(info["hook"].split()[1]).read()  # the turn's folder is gone once it ends
 out({"type": "result", "subtype": "success", "is_error": False, "session_id": sid, "result": "KLAAR " + json.dumps(info)})
 '''
 
@@ -161,7 +163,7 @@ def _result(text):
     return json.loads(text[6:])
 
 
-def test_coding_bot_runs_claude_code_and_resumes(login, fake_claude):
+def test_coding_bot_runs_claude_code_and_resumes(login, fake_claude, tmp_path):
     from app import bridge
     (a,), pid, chat = setup_project(login, "a@ict.nl")
     _coder(a, pid)
@@ -174,12 +176,30 @@ def test_coding_bot_runs_claude_code_and_resumes(login, fake_claude):
     assert int(first["mcp_timeout"]) >= 60 * 60 * 1000  # waiting for a person's approval must not time out
     assert first["foundry"] == "1" and first["base"].endswith(":8091/anthropic") and first["key"] == "tbt_"
     assert first["chat"] == str(chat) and first["handle"] == "coder" and first["worktree_rule"]
+    _check_no_wait_hook(first["hook"], first["hook_src"], tmp_path)
     steps = [m for m in messages(a, chat) if m["kind"] == "step" and not m["meta"].get("note")]
     assert steps and steps[0]["meta"]["tool"] == "Bash" and steps[0]["meta"]["output"] == "a.txt"
     assert bridge._turns == {}  # the turn's token is revoked
     a.post(f"/api/chats/{chat}/messages", json={"content": "@coder en nu tests"})
     second = _result(wait_for(lambda: len(bot_texts(a, chat)) == 2 and bot_texts(a, chat))[1])
     assert second["resume"] == first["sid"] and "en nu tests" in second["prompt"]
+
+
+def _check_no_wait_hook(command, source, tmp_path):
+    """The PreToolUse hook refuses long waits (a bot waiting for a build hangs for everyone) and allows the rest."""
+    import json
+    import shlex
+    import subprocess
+
+    python, path, *args = shlex.split(command)
+    (tmp_path / "no_wait.py").write_text(source)
+
+    def decide(cmd):
+        out = subprocess.run([python, str(tmp_path / "no_wait.py"), *args], input=json.dumps({"tool_name": "Bash", "tool_input": {"command": cmd}}),
+                             capture_output=True, text=True, check=True).stdout
+        return json.loads(out)["hookSpecificOutput"]["permissionDecision"] if out.strip() else "allow"
+    assert decide("sleep 420") == decide("ls && sleep 5m") == decide("timeout 200 tail -f /dev/null") == "deny"
+    assert decide("sleep 2; pytest -x") == decide("tail -f app.log") == "allow"
 
 
 def test_auto_approve_skips_permission_prompts(login, fake_claude):
@@ -338,6 +358,11 @@ def test_out_of_memory_explains_the_limit(login, fake_claude):
     a.post(f"/api/chats/{chat}/messages", json={"content": "@coder OOM"})
     text = wait_for(lambda: bot_texts(a, chat))[0]
     assert "geheugentekort" in text and "exit 137" in text and "advies: 1" in text
+    from sqlmodel import Session
+    from app import db
+    turn = wait_for(lambda: next((t for t in a.get(f"/api/chats/{chat}/turns").json() if t["status"] == "done"), None))
+    with Session(db.get_engine()) as s:
+        assert "geheugentekort" in s.get(db.Turn, turn["id"]).error
 
 
 def _bash_major() -> int:
@@ -460,6 +485,7 @@ def test_delete_chat_api_cleans_up_its_worktree(login, tmp_path):
     _git("clone", "-q", str(origin), str(ws / "repos" / "app"))
     path = _tb_worktree(ws, chat2, "app").stdout.strip()
     assert os.path.isdir(path)
+    assert a.post(f"/api/chats/{chat2}/archive").status_code == 200
     assert a.delete(f"/api/chats/{chat2}").status_code == 200
     wait_for(lambda: not os.path.exists(path))
 
@@ -485,6 +511,16 @@ def test_coding_bot_reports_progress(login, fake_claude, monkeypatch):
     # In-between texts are steps too, the final answer only once.
     notes = [m["content"] for m in messages(a, chat) if m["kind"] == "step" and m["meta"].get("note")]
     assert notes == ["ik kijk even", "Backend klaar. Nu de frontend."]
+    # Every tool call is in the trace, paired with its result (trace.py).
+    from sqlmodel import Session, select
+    from app import db
+    with Session(db.get_engine()) as s:
+        calls = s.exec(select(db.ToolCall).where(db.ToolCall.turn_id == turn["id"]).order_by(db.ToolCall.id)).all()
+        assert s.get(db.Turn, turn["id"]).model == "claude-opus-5-5"
+    assert [(c.tool, c.tool_use_id, c.status) for c in calls] == [
+        ("Bash", "tu1", "ok"), ("TaskCreate", "tc1", "ok"), ("TaskCreate", "tc2", "ok"), ("TaskUpdate", "tu2", "ok"),
+        ("Bash", "tu3", "ok")]
+    assert calls[0].output == "a.txt" and calls[0].args == {"command": "ls"} and calls[0].message_id
 
 
 def test_progress_follows_todowrite():

@@ -2,7 +2,7 @@
 from datetime import datetime, timezone
 from typing import Optional
 
-from sqlalchemy import Column, JSON
+from sqlalchemy import Column, JSON, LargeBinary
 from sqlmodel import Field, Session, SQLModel, create_engine
 
 from . import config
@@ -49,6 +49,7 @@ class UserToken(SQLModel, table=True):
     provider: str  # "azure-devops"
     refresh_token_enc: str
     account: str = ""  # the person's login at the provider, where it differs from TeamBots (GitHub)
+    host: str = ""  # GitHub: "" is github.com, else a GHE host such as ictgroup.ghe.com (github_auth)
     updated_at: datetime = Field(default_factory=now)
 
 
@@ -69,6 +70,8 @@ class Project(SQLModel, table=True):
     max_parallel_coding: Optional[int] = None  # coding runs at the same time; None follows the advice (coding.py)
     auto_mention: bool = False  # a message without @ gets one when the router model is sure enough (router.py)
     voice_beta: bool = False  # talk to bots through GPT-Live (voice.py); set by TeamBots admins
+    github_models_org: Optional[str] = None  # GitHub Models calls billed to this organisation (llm.py); owner sets it
+    ssh_host_key: str = ""  # public host key of the project computer's sshd (ssh_keys.py), for known_hosts
 
 
 class ProjectSecret(SQLModel, table=True):
@@ -81,6 +84,18 @@ class ProjectSecret(SQLModel, table=True):
     values_enc: str = ""  # Fernet(JSON {key: value}), secrets.encrypt
     updated_by: Optional[int] = Field(default=None, foreign_key="user.id")
     updated_at: datetime = Field(default_factory=now)
+
+
+class SshKey(SQLModel, table=True):
+    """A member's public SSH key for the project computer (VS Code Remote-SSH, ssh_keys.py). Only keys of current
+    members go into its authorized_keys."""
+    id: Optional[int] = Field(default=None, primary_key=True)
+    project_id: int = Field(foreign_key="project.id", index=True)
+    user_id: int = Field(foreign_key="user.id", index=True)
+    key: str  # "<type> <base64>", without comment or options
+    label: str = ""
+    fingerprint: str = ""  # SHA256:..., as ssh-keygen -l shows it
+    created_at: datetime = Field(default_factory=now)
 
 
 class Membership(SQLModel, table=True):
@@ -113,6 +128,9 @@ class Bot(SQLModel, table=True):
     scm_enabled: bool = False
     kind: str = "chat"  # "chat": TeamBots' own tool loop; "coding": a coding agent (engine) in the project computer
     engine: str = ""    # for kind "coding": "claude-code"
+    # A personal bot: only this person sees, sets and addresses it, and it runs on their own GitHub account
+    # (GitHub models, besluit 031). None: a project bot, for everyone and paid by the project.
+    owner_user_id: Optional[int] = Field(default=None, foreign_key="user.id")
     deleted_at: Optional[datetime] = None
     created_at: datetime = Field(default_factory=now)
 
@@ -125,6 +143,13 @@ class Chat(SQLModel, table=True):
     archived_at: Optional[datetime] = None  # read-only and listed apart; can be brought back
     deleted_at: Optional[datetime] = None
     created_at: datetime = Field(default_factory=now)
+    # What the chat is for and what it must deliver (chat_notes.py); only people change it, every bot gets it.
+    intent: str = ""
+    # Running notes of people and bots, e.g. merged PRs or a summary; bots append without approval.
+    notes: str = ""
+    notes_updated_at: Optional[datetime] = None
+    notes_updated_by: Optional[int] = Field(default=None, foreign_key="user.id")
+    notes_updated_by_bot: Optional[int] = Field(default=None, foreign_key="bot.id")
 
 
 class Message(SQLModel, table=True):
@@ -167,6 +192,13 @@ class Turn(SQLModel, table=True):
     progress: Optional[dict] = Field(default_factory=dict, sa_column=Column(JSON))
     created_at: datetime = Field(default_factory=now)
     finished_at: Optional[datetime] = None
+    # Traceability (trace.py): the bot turn whose message started this one, what the bot ran with, and how it failed.
+    parent_turn_id: Optional[int] = Field(default=None, index=True)
+    model: str = ""
+    instructions_hash: str = ""  # sha256 of Bot.instructions at the start
+    agents_md_hash: str = ""     # sha256 of Project.agents_md at the start
+    otel_trace_id: str = ""      # the turn's trace in Application Insights
+    error: str = ""
 
 
 class Question(SQLModel, table=True):
@@ -294,6 +326,44 @@ class McpAudit(SQLModel, table=True):
     duration_ms: int = 0
 
 
+class McpServer(SQLModel, table=True):
+    """An external MCP server the project's bots may use (app/mcp_client.py, besluit 027). It runs in the project
+    computer: stdio as a process started per call, http by a request from there. `tools` is the cached tools/list
+    with per tool the team's choice: enabled and access ("read" needs no approval, "write" does)."""
+    id: Optional[int] = Field(default=None, primary_key=True)
+    project_id: int = Field(foreign_key="project.id", index=True)
+    name: str
+    transport: str = "stdio"  # "stdio" | "http"
+    argv: list = Field(default_factory=list, sa_column=Column(JSON))  # stdio: the command and its arguments
+    url: str = ""  # http: the streamable HTTP endpoint
+    headers: dict = Field(default_factory=dict, sa_column=Column(JSON))  # http: values may hold ${KEY} of the secret
+    secret: str = ""  # name of a ProjectSecret; its keys become the env of a stdio server and ${KEY} in headers
+    owner_id: int = Field(foreign_key="user.id")  # who added it
+    owner_only: bool = True  # the tools exist only in turns where the owner is the one who acts
+    enabled: bool = True
+    tools: list = Field(default_factory=list, sa_column=Column(JSON))
+    tools_at: Optional[datetime] = None
+    error: str = ""  # of the last tools/list
+    created_at: datetime = Field(default_factory=now)
+    updated_at: datetime = Field(default_factory=now)
+
+
+class McpCall(SQLModel, table=True):
+    """One row per call of a bot to an external MCP server: who, which tool, how it ended. No arguments or output."""
+    id: Optional[int] = Field(default=None, primary_key=True)
+    created_at: datetime = Field(default_factory=now, index=True)
+    project_id: int = Field(index=True)
+    server_id: Optional[int] = None
+    server: str = ""
+    tool: str = ""
+    bot_id: Optional[int] = None
+    turn_id: Optional[int] = None
+    user_id: Optional[int] = None
+    outcome: str = ""  # ok | error | unavailable
+    detail: str = ""
+    duration_ms: int = 0
+
+
 class PushAllow(SQLModel, table=True):
     """A person lets this bot push to feature branches under their name without asking each time. Pushes to
     protected branches (scm.tools.PROTECTED_BRANCHES) still ask."""
@@ -307,7 +377,9 @@ class PushAllow(SQLModel, table=True):
 class DocComment(SQLModel, table=True):
     """A remark on lines of a .md file in the editor. The first row of a thread has thread_id None and holds the
     anchor (lines and the quoted text, so it can follow the text when the file changes) and the status; replies
-    point to it. A row that asked a bot carries the bot, its turn and the snapshot taken just before."""
+    point to it. A row that asked a bot carries the bot, its turn and the snapshot taken just before; a row with a
+    bot but no snapshot yet waits for an earlier bot in the same thread (several bots work one after another). Such
+    a row has no body when it belongs to the remark above it that named more than one bot."""
     id: Optional[int] = Field(default=None, primary_key=True)
     project_id: int = Field(foreign_key="project.id", index=True)
     path: str = Field(index=True)
@@ -315,6 +387,7 @@ class DocComment(SQLModel, table=True):
     line_start: int = 0
     line_end: int = 0
     quote: str = ""
+    excerpt: str = ""  # the text selected in the preview, within the quoted lines (first row of a thread only)
     body: str = ""
     author_user_id: int = Field(foreign_key="user.id")
     bot_id: Optional[int] = Field(default=None, foreign_key="bot.id")
@@ -342,6 +415,56 @@ class DocChat(SQLModel, table=True):
     chat_id: int = Field(foreign_key="chat.id")
 
 
+class PromptBlob(SQLModel, table=True):
+    """A long text that repeats across model calls (system prompt, tool definitions), stored once by its sha256
+    (trace.py). Removed when no LlmCall with content still refers to it."""
+    sha256: str = Field(primary_key=True)
+    content: str = ""
+    created_at: datetime = Field(default_factory=now)
+
+
+class LlmCall(SQLModel, table=True):
+    """One model call in a turn: chat bots (llm.chat) and coding bots (through the bridge). The content (request,
+    response) is masked for project secrets, gzipped JSON, and wiped after TB_TRACE_DAYS (trace.purge_expired);
+    the rest stays. request holds only the messages after the first base_count of call base_call_id."""
+    id: Optional[int] = Field(default=None, primary_key=True)
+    turn_id: int = Field(foreign_key="turn.id", index=True)
+    model: str = ""
+    api: str = ""           # openai | anthropic | responses
+    system_sha: str = ""    # PromptBlob
+    tools_sha: str = ""     # PromptBlob
+    base_call_id: Optional[int] = None
+    base_count: int = 0
+    message_count: int = 0  # messages in the whole request
+    request: Optional[bytes] = Field(default=None, sa_column=Column(LargeBinary))
+    response: Optional[bytes] = Field(default=None, sa_column=Column(LargeBinary))
+    input_tokens: int = 0
+    output_tokens: int = 0
+    duration_ms: int = 0
+    error: str = ""
+    created_at: datetime = Field(default_factory=now)
+    content_expires_at: Optional[datetime] = Field(default=None, index=True)  # None: content already wiped
+
+
+class ToolCall(SQLModel, table=True):
+    """One tool call in a turn and how it ended. The step message stays what the chat shows; this row is for
+    finding back what happened. args and output are masked and wiped after TB_TRACE_DAYS; the rest stays."""
+    id: Optional[int] = Field(default=None, primary_key=True)
+    turn_id: int = Field(foreign_key="turn.id", index=True)
+    tool: str = ""
+    tool_use_id: str = ""  # coding bots: Claude Code's id, to match its result
+    args: dict = Field(default_factory=dict, sa_column=Column(JSON))
+    output: str = ""        # at most trace.OUTPUT_LIMIT characters
+    output_sha256: str = ""  # of the whole output
+    output_chars: int = 0
+    status: str = "running"  # running | ok | error | denied | stopped
+    approval_id: Optional[int] = None
+    message_id: Optional[int] = None
+    started_at: datetime = Field(default_factory=now)
+    duration_ms: int = 0
+    content_expires_at: Optional[datetime] = Field(default=None, index=True)
+
+
 class ChatWorkItem(SQLModel, table=True):
     """A chat linked to an Azure DevOps work item or GitHub issue; its status follows the PRs (workitems.py)."""
     id: Optional[int] = Field(default=None, primary_key=True)
@@ -357,6 +480,47 @@ class ChatWorkItem(SQLModel, table=True):
     sync_error: str = ""
     synced_at: Optional[datetime] = None
     done_at: Optional[datetime] = None  # done, closed or removed: no longer followed
+    created_at: datetime = Field(default_factory=now)
+
+
+class ChatDeliverable(SQLModel, table=True):
+    """What a chat delivers and keeps up to date (deliverables.py): a cost overview, documentation, a diagram. At most
+    one per chat; bots get its brief in their prompt and update the file when their work touches it."""
+    id: Optional[int] = Field(default=None, primary_key=True)
+    project_id: int = Field(foreign_key="project.id", index=True)
+    chat_id: int = Field(foreign_key="chat.id", unique=True)
+    title: str
+    path: str  # relative to /workspace; under repos/<repo>/ it is a repo file, changed through a pull request
+    brief: str = ""  # what it must contain and where the data comes from: the instruction for every update
+    set_by: int = Field(foreign_key="user.id")
+    set_by_bot: Optional[int] = Field(default=None, foreign_key="bot.id")
+    created_at: datetime = Field(default_factory=now)
+    updated_at: datetime = Field(default_factory=now)  # title, path or brief changed
+    # The file itself (deliverables.observe): sha256 of what was last seen ("" = not looked yet, "-" = missing), and
+    # who changed it and when: a person, or a bot working for that person.
+    sha256: str = ""
+    changed_at: Optional[datetime] = None
+    changed_by: Optional[int] = Field(default=None, foreign_key="user.id")
+    changed_by_bot: Optional[int] = Field(default=None, foreign_key="bot.id")
+
+
+class PrWatch(SQLModel, table=True):
+    """A pull request a bot created or set autocomplete on (prwatch.py): TeamBots wakes the bot in its chat when the
+    PR is merged or its build fails, so the bot never has to wait for it in its turn."""
+    id: Optional[int] = Field(default=None, primary_key=True)
+    project_id: int = Field(foreign_key="project.id", index=True)
+    chat_id: int = Field(foreign_key="chat.id", index=True)
+    bot_id: int = Field(foreign_key="bot.id")
+    user_id: int = Field(foreign_key="user.id")  # whose token reads the PR; the wake-up message is theirs
+    provider: str  # Project.scm_provider
+    repo: str = ""
+    pr_id: int
+    url: str = ""
+    seen: list = Field(default_factory=list, sa_column=Column(JSON))  # events already reported, e.g. "build:123"
+    wakes: int = 0
+    sync_error: str = ""
+    synced_at: Optional[datetime] = None
+    done_at: Optional[datetime] = None  # merged, abandoned, given up: no longer followed
     created_at: datetime = Field(default_factory=now)
 
 
@@ -420,17 +584,28 @@ def get_engine():
 # Columns added after the first release; create_all does not add columns to existing tables.
 _ADDED_COLUMNS = {"membership": {"handle": "VARCHAR NOT NULL DEFAULT ''",
                                  "description": "VARCHAR NOT NULL DEFAULT ''"},
-                  "bot": {"kind": "VARCHAR NOT NULL DEFAULT 'chat'", "engine": "VARCHAR NOT NULL DEFAULT ''"},
+                  "bot": {"kind": "VARCHAR NOT NULL DEFAULT 'chat'", "engine": "VARCHAR NOT NULL DEFAULT ''",
+                          "owner_user_id": "INTEGER"},
                   "project": {"memory_gb": "INTEGER NOT NULL DEFAULT 2", "max_parallel_coding": "INTEGER",
                               "auto_mention": "BOOLEAN NOT NULL DEFAULT 0",
-                              "voice_beta": "BOOLEAN NOT NULL DEFAULT 0"},
-                  "chat": {"deleted_at": "DATETIME", "created_by": "INTEGER", "archived_at": "DATETIME"},
+                              "voice_beta": "BOOLEAN NOT NULL DEFAULT 0", "github_models_org": "VARCHAR",
+                              "ssh_host_key": "VARCHAR NOT NULL DEFAULT ''"},
+                  "chat": {"deleted_at": "DATETIME", "created_by": "INTEGER", "archived_at": "DATETIME",
+                           "intent": "VARCHAR NOT NULL DEFAULT ''", "notes": "VARCHAR NOT NULL DEFAULT ''",
+                           "notes_updated_at": "DATETIME", "notes_updated_by": "INTEGER",
+                           "notes_updated_by_bot": "INTEGER"},
                   "turn": {"progress": "JSON", "waiting_for": "VARCHAR NOT NULL DEFAULT ''", "task_by": "INTEGER",
                            "bot_depth": "INTEGER NOT NULL DEFAULT 0", "resumes": "INTEGER NOT NULL DEFAULT 0",
                            "bridge_key": "VARCHAR NOT NULL DEFAULT ''", "cc_offset": "INTEGER NOT NULL DEFAULT 0",
-                           "voice": "BOOLEAN NOT NULL DEFAULT 0"},
-                  "usertoken": {"account": "VARCHAR NOT NULL DEFAULT ''"},
-                  "mcpaudit": {"oauth_grant_id": "INTEGER"}}
+                           "voice": "BOOLEAN NOT NULL DEFAULT 0", "parent_turn_id": "INTEGER",
+                           "model": "VARCHAR NOT NULL DEFAULT ''", "instructions_hash": "VARCHAR NOT NULL DEFAULT ''",
+                           "agents_md_hash": "VARCHAR NOT NULL DEFAULT ''",
+                           "otel_trace_id": "VARCHAR NOT NULL DEFAULT ''", "error": "VARCHAR NOT NULL DEFAULT ''"},
+                  "usertoken": {"account": "VARCHAR NOT NULL DEFAULT ''", "host": "VARCHAR NOT NULL DEFAULT ''"},
+                  "mcpaudit": {"oauth_grant_id": "INTEGER"},
+                  "doccomment": {"excerpt": "VARCHAR NOT NULL DEFAULT ''"},
+                  "chatdeliverable": {"sha256": "VARCHAR NOT NULL DEFAULT ''", "changed_at": "DATETIME",
+                                      "changed_by": "INTEGER", "changed_by_bot": "INTEGER"}}
 
 
 def init_db() -> None:
