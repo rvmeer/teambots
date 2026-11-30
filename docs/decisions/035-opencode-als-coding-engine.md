@@ -27,6 +27,8 @@ is een modelonafhankelijke harness nodig, zonder persoonlijke accounts of Foundr
 - JSON-events worden naar de bestaande runner vertaald. Coding-slots, stoppen, heraansluiten na een app-herstart,
   tooltraces en voortgang worden gedeeld met Claude Code. Agentdata staat op het projectvolume onder
   `.teambots/opencode`; sessie-id's blijven per bot en chat in `CodingSession`.
+- Zonder nieuwe JSON-events stopt OpenCode na tien minuten met een expliciete foutmelding. Tijdens tooluitvoering
+  of wachten op de goedkeuringskaart wordt deze stilstandtimer gepauzeerd; de totale limiet blijft negentig minuten.
 - Wisselen van engine verwijdert de oude sessiekoppelingen. Dit kan alleen als de bot geen actieve beurten heeft.
 
 ## Gevolgen

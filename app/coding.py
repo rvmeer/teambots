@@ -32,6 +32,7 @@ BRIDGE_URL = os.environ.get("TB_BRIDGE_URL", f"http://172.30.0.1:{bridge.PORT}")
 RUN_ROOT = "/tmp/tb-cc"
 POLL_SECONDS = 1.0
 MAX_MINUTES = 90
+OPENCODE_IDLE_SECONDS = 10 * 60
 OUTPUT_LIMIT = 4000  # characters of a tool result kept on its step message
 NOTE_LIMIT = 500  # characters of an in-between text shown in the run bar
 THINKING = "denkt na…"
@@ -452,6 +453,7 @@ async def run(session: Session, ctx: tools.TurnContext, cancel: asyncio.Event) -
                            "stderr=subprocess.DEVNULL).pid)' "
                            + shlex.quote(f"sh {d}/run.sh; echo $? > {d}/exit") + f" > {d}/pid")
         deadline = time.monotonic() + MAX_MINUTES * 60
+        last_event = time.monotonic()
         while True:
             if cancel.is_set() or time.monotonic() > deadline:
                 await _sh(ctx, f"kill -TERM -- -$(cat {d}/pid) 2>/dev/null; sleep 1; kill -KILL -- -$(cat {d}/pid) "
@@ -473,6 +475,7 @@ async def run(session: Session, ctx: tools.TurnContext, cancel: asyncio.Event) -
                     event = json.loads(line)
                 except ValueError:
                     continue
+                last_event = time.monotonic()
                 parsed.extend(events.handle(event) if events else [event])
             for event in parsed:
                 session_id = event.get("session_id") or session_id
@@ -543,6 +546,17 @@ async def run(session: Session, ctx: tools.TurnContext, cancel: asyncio.Event) -
                 ctx.turn.error = final[:2000]
             if final is not None and (done or not chunk):
                 break
+            if events:
+                # The hook reports tool starts before waiting for approval or running a long command.
+                if events.running:
+                    last_event = time.monotonic()
+                elif not done and time.monotonic() - last_event >= OPENCODE_IDLE_SECONDS:
+                    err = (await _sh(ctx, f"tail -c 1500 {d}/err.log 2>/dev/null")).output.strip()
+                    final = (f"OpenCode is gestopt: {OPENCODE_IDLE_SECONDS:g} seconden geen events ontvangen. "
+                             "De modelprovider reageert mogelijk niet of blijft opnieuw proberen."
+                             + (f"\n\n```\n{err}\n```" if err else ""))
+                    ctx.turn.error = final[:2000]
+                    break
             await asyncio.sleep(POLL_SECONDS)
         if session_id:
             if stored is None:

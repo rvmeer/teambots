@@ -29,7 +29,12 @@ with sqlite3.connect(os.environ["XDG_DATA_HOME"] + "/opencode/opencode.db") as d
 def out(kind, part):
     print(json.dumps({"type": kind, "sessionID": sid, "part": part}), flush=True)
 out("step_start", {})
+if "SILENT" in prompt:
+    print("provider unavailable; retrying", file=sys.stderr, flush=True)
+    time.sleep(60)
 out("teambots_tool_start", {"callID": "t1", "tool": "bash", "state": {"input": {"command": "ls"}}})
+if "WAITINGTOOL" in prompt:
+    time.sleep(0.7)
 out("tool_use", {"callID": "t1", "tool": "bash", "state": {"status": "completed", "input": {"command": "ls"}, "output": "a.txt"}})
 out("step_finish", {"reason": "tool-calls", "tokens": {"input": 10, "output": 2, "cache": {"read": 3, "write": 0}}})
 out("step_start", {})
@@ -146,6 +151,36 @@ def test_opencode_stop_revokes_token(login, fake_opencode):
     assert a.post(f"/api/turns/{turn['id']}/stop").status_code == 200
     wait_for(lambda: a.get(f"/api/chats/{chat}/turns").json()[0]["status"] == "stopped")
     assert bridge._turns == {}
+
+
+@pytest.mark.parametrize("prompt", ["SILENT", "SLOW"])
+def test_opencode_idle_watchdog_stops_retries_and_cleans_up(login, fake_opencode, monkeypatch, prompt):
+    from app import coding
+    from pathlib import Path
+    monkeypatch.setattr(coding, "OPENCODE_IDLE_SECONDS", 0.3)
+    (a,), pid, chat = setup_project(login, "a@ict.nl")
+    _coder(a, pid)
+    a.post(f"/api/chats/{chat}/messages", json={"content": "@opencoder " + prompt})
+    reply = wait_for(lambda: bot_texts(a, chat))[0]
+    assert "geen events" in reply
+    if prompt == "SILENT":
+        assert "provider unavailable" in reply
+    wait_for(lambda: a.get(f"/api/chats/{chat}/turns").json()[0]["status"] == "done")
+    with Session(db.get_engine()) as s:
+        turn = s.exec(select(db.Turn)).one()
+        assert "geen events" in turn.error
+    assert not (Path(coding.RUN_ROOT) / str(turn.id)).exists() and not bridge._turns
+
+
+def test_opencode_idle_watchdog_allows_tool_and_approval_waits(login, fake_opencode, monkeypatch):
+    from app import coding
+    monkeypatch.setattr(coding, "OPENCODE_IDLE_SECONDS", 0.3)
+    (a,), pid, chat = setup_project(login, "a@ict.nl")
+    _coder(a, pid)
+    a.post(f"/api/chats/{chat}/messages", json={"content": "@opencoder WAITINGTOOL"})
+    reply = wait_for(lambda: bot_texts(a, chat))[0]
+    assert reply.startswith("KLAAR "), reply
+    wait_for(lambda: not bridge._turns)
 
 
 @pytest.mark.parametrize("info,package,path", [
