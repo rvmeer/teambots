@@ -16,4 +16,4 @@ Projectbots zijn van iedereen: het project betaalt (AI Foundry) en iedereen stel
 
 ## Gevolgen
 - Handles van persoonlijke bots delen de naamruimte van het project; een bezette naam zegt dus dat er een bot met die naam is, ook als je hem niet ziet.
-- Inloggen bij GitHub en ghe.com gaat via de browser (Ralf, 30-11). Voor github.com is dat de bestaande GitHub App; voor ghe.com vraagt dat een eigen app-registratie op die host. Tot die er is, koppel je ghe.com met een geplakt token.
+- Inloggen bij GitHub en ghe.com gaat via de browser (Ralf, 30-11). github.com: de bestaande GitHub App. **ghe.com: device login van de officiële Copilot CLI** (`copilot login --device-code` met `GH_HOST=<host>`, getest op ictgroup.ghe.com 30-11) in de eigen container van de persoon; TeamBots toont de code, de token blijft in die container. Daarom lopen persoonlijke bots op ghe.com, ook chatbots, via de Copilot CLI in die container; er komt geen eigen app-registratie op ghe.com (Ralf, 30-11). Het geplakte token voor ghe.com blijft tot dan de tussenoplossing.

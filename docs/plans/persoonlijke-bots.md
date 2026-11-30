@@ -16,7 +16,7 @@
 3. **Handle-namespace:** persoonlijke bots delen de @namen van het project (geen botsing met mensen/projectbots); de UI raadt een naam als `dev-koen` aan.
 4. **Modellen:** persoonlijke chatbots gebruiken `github:`-modellen (besluit 029), persoonlijke coding-bots de Copilot CLI (`copilot:<model>`). Projectbots blijven op de Foundry. GitHub-modellen verdwijnen dan uit de keuze voor projectbots; `fallback_model` is niet meer nodig.
 5. **Persoonlijke container:** per (project, persoon) een container met hetzelfde image, het projectvolume (zelfde repos en bestanden) en eigen `/tmp`; het token alleen in die container (`--env-file`, 0600 op de host, direct weg). Start/stop via sandboxd zoals de projectcomputer (idle-stop, `Herstarten`). Ziet geen processen of localhost van de projectcomputer.
-6. **Copilot-engine** in `coding.py`: zelfde loop als Claude (JSONL meelezen, stappen, hervatten na herstart), goedkeuring via een `preToolUse`-hook naar de bridge (timeout > wachttijd, anders voert de CLI uit). Tokens per host (github.com via de app als de CLI dat accepteert, ghe.com via geplakt token met **Copilot Requests**).
+6. **Copilot-engine** in `coding.py`: zelfde loop als Claude (JSONL meelezen, stappen, hervatten na herstart), goedkeuring via een `preToolUse`-hook naar de bridge (timeout > wachttijd, anders voert de CLI uit). Inloggen: github.com via de app als de CLI dat accepteert; ghe.com via **device login van de Copilot CLI** in de eigen container (TeamBots toont de code). Persoonlijke chatbots op ghe.com lopen ook via de CLI in die container (Ralf, 30-11), zodat geen app-registratie op ghe.com nodig is.
 7. **Docs:** besluit "Persoonlijke bots", specs `bots.md`, `coding-bots.md`, `chats-en-mentions.md`.
 
 ## Open vragen
