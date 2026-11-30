@@ -65,7 +65,7 @@ async def _check_model(model: str, kind: str, user_id: int, personal: bool, proj
     if personal and kind == "coding" and not model.startswith(copilot.PREFIX):
         raise HTTPException(400, "Een persoonlijke coding-bot draait op de Copilot CLI: kies een copilot:-model")
     if model.startswith(copilot.PREFIX):  # personal: the models of the person's own Copilot plan
-        if model not in await copilot.models_for(project_id, user_id):
+        if not copilot.valid(model, copilot.hosts()) or model not in await copilot.models_for(project_id, user_id):
             raise HTTPException(400, f"Model '{model}' zit niet in jouw Copilot-abonnement")
         return
     try:

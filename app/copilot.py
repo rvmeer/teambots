@@ -22,6 +22,7 @@ import os
 import re
 import shlex
 import time
+from dataclasses import dataclass
 
 PREFIX = "copilot:"
 HOME = "/home/bot/.copilot"  # the person's login volume in their own computer; TB_COPILOT_HOME replaces it (tests)
@@ -79,23 +80,34 @@ user = get(api + "/copilot_internal/user")
 print(json.dumps(get(user["endpoints"]["api"].rstrip("/") + "/models").get("data", [])))
 """
 ACCOUNT_CACHE_SECONDS = 600
-_account_cache: dict[tuple[int, str], tuple[float, list[str]]] = {}
 
 
-def pick(data: list) -> list[str]:
-    """The chat models of the API's list that the plan allows and that Copilot offers to choose; "auto" first."""
-    out = ["auto"]
+@dataclass
+class ModelGroups:
+    standard: list[str]
+    extra: list[str]
+
+
+_account_cache: dict[tuple[int, str], tuple[float, ModelGroups]] = {}
+
+
+def pick(data: list) -> ModelGroups:
+    """Allowed chat models: Copilot's own picker ("auto" first), and those it does not offer in its picker."""
+    out = ModelGroups(["auto"], [])
     for m in data if isinstance(data, list) else []:
-        if not isinstance(m, dict) or not isinstance(m.get("id"), str) or not _MODEL.match(m["id"]):
+        if not isinstance(m, dict) or not isinstance(m.get("id"), str) or not _MODEL.fullmatch(m["id"]):
             continue
         state = (m.get("policy") or {}).get("state")
-        if (m.get("capabilities") or {}).get("type") == "chat" and m.get("model_picker_enabled") \
-                and state in (None, "enabled") and m["id"] not in out:
-            out.append(m["id"])
+        if (m.get("capabilities") or {}).get("type") == "chat" and state in (None, "enabled") \
+                and m["id"] not in out.standard and m["id"] not in out.extra:
+            if m.get("model_picker_enabled"):
+                out.standard.append(m["id"])
+            elif m.get("model_picker_enabled") is False:
+                out.extra.append(m["id"])
     return out
 
 
-async def account_models(project_id: int, user_id: int, host: str) -> list[str] | None:
+async def account_models(project_id: int, user_id: int, host: str) -> ModelGroups | None:
     """The models of this person's own Copilot plan at host; None when not logged in there or the lookup failed."""
     from .sandbox import get_sandbox
     cached = _account_cache.get((user_id, host))
@@ -107,20 +119,29 @@ async def account_models(project_id: int, user_id: int, host: str) -> list[str] 
         found = pick(json.loads(r.output.strip().splitlines()[-1])) if r.exit_code == 0 else None
     except Exception:
         found = None
-    if found and len(found) > 1:
+    if found and len(found.standard) + len(found.extra) > 1:
         _account_cache[(user_id, host)] = (time.monotonic(), found)
         return found
     return None  # not cached: a login later on should show at once
 
 
-async def models_for(project_id: int, user_id: int) -> list[str]:
-    """Per host: the models of the person's own plan when logged in there, else MODELS; [] when off."""
+async def model_choices_for(project_id: int, user_id: int) -> list[dict]:
+    """Per host: the plan's model groups, or explicitly marked defaults until a login."""
     if not enabled():
         return []
     out = []
     for h in hosts():
-        out += [name(h, m) for m in (await account_models(project_id, user_id, h) or MODELS)]
+        found = await account_models(project_id, user_id, h)
+        groups = (("standard", found.standard), ("extra", found.extra)) if found else (("default", MODELS),)
+        for group, models in groups:
+            out += [{"name": name(h, m), "model": name(h, m)[len(PREFIX):], "format": "Copilot", "group": group}
+                    for m in models]
     return out
+
+
+async def models_for(project_id: int, user_id: int) -> list[str]:
+    """All allowed choices, including the extra subscription models and the defaults before login."""
+    return [m["name"] for m in await model_choices_for(project_id, user_id)]
 
 
 def forget(user_id: int, host: str) -> None:
@@ -139,7 +160,7 @@ def valid(model: str, hosts: list[str]) -> bool:
     if not model.startswith(PREFIX):
         return False
     host, name = parse(model)
-    return host in hosts and bool(_MODEL.match(name))
+    return host in hosts and bool(_MODEL.fullmatch(name))
 
 
 def name(host: str, model: str) -> str:

@@ -1900,7 +1900,24 @@ async function botDialog(bot) {
     return list;
   };
   const opt = (m, sel) => `<option ${sel === m ? 'selected' : ''}>${esc(m)}</option>`;
-  const options = (k, personal) => modelsFor(k, personal).map((m) => opt(m, bot && bot.model)).join('');
+  const options = (k, personal) => {
+    const list = modelsFor(k, personal);
+    const group = (name) => (S.models.find((m) => m.name === name) || {}).group;
+    const regular = list.filter((m) => group(m) !== 'extra' && group(m) !== 'default');
+    const extra = list.filter((m) => group(m) === 'extra');
+    const defaults = list.filter((m) => group(m) === 'default');
+    const opts = (names) => names.map((m) => opt(m, bot && bot.model)).join('');
+    return opts(regular)
+      + (extra.length ? `<optgroup label="Overige modellen van je abonnement">${opts(extra)}</optgroup>` : '')
+      + (defaults.length ? `<optgroup label="Standaard, nog niet ingelogd">${opts(defaults)}</optgroup>` : '');
+  };
+  const modelHint = (personal) => {
+    if (!personal) return 'Deployments in AI Foundry tandi-openai, betaald door het project.';
+    let text = 'Van je eigen account: github:… via GitHub Models, copilot:… via de Copilot CLI (log in bij Instellingen → Copilot).';
+    if (S.models.some((m) => m.group === 'extra')) text += ' Overige modellen van je abonnement: Copilot biedt deze niet in zijn eigen keuzelijst aan.';
+    if (S.models.some((m) => m.group === 'default')) text += ' Standaard, nog niet ingelogd: dit is geen bevestiging dat deze modellen voor jou werken. Log eerst in om je abonnementsmodellen op te halen.';
+    return text;
+  };
   const personal0 = !!(bot && bot.personal);
   const scm = S.project.scm;
   const linked = !!scm;
@@ -1915,7 +1932,7 @@ async function botDialog(bot) {
       : `<label class="check ${canPersonal ? '' : 'off'}"><input type="checkbox" name="personal" ${canPersonal ? '' : 'disabled'}><span>Persoonlijke bot
       <small>${canPersonal ? 'Alleen voor jou, op je eigen GitHub-account en kosten (GitHub-modellen of Copilot). Anderen zien zijn antwoorden in de chat, maar kunnen hem niet aanspreken of instellen.' : 'Koppel eerst GitHub of log in bij Copilot (Instellingen) om een persoonlijke bot op je eigen account te maken.'}</small></span></label>`}
     <label class="field"><span>Model</span><select name="model">${options(kind, personal0)}</select>
-      <small data-modelhint>${personal0 ? 'Van je eigen account: github:… via GitHub Models, copilot:… via de Copilot CLI (log in bij Instellingen → Copilot).' : 'Deployments in AI Foundry tandi-openai, betaald door het project.'}</small></label>
+      <small data-modelhint>${modelHint(personal0)}</small></label>
     <label class="field"><span>Instructies</span><textarea name="instructions" rows="5">${esc(bot ? bot.instructions : '')}</textarea></label>
     <label class="check"><input type="checkbox" name="auto_approve" ${bot && bot.auto_approve ? 'checked' : ''}><span>Commando's automatisch goedkeuren
       <small>Terminal-commando's en het schrijven van bestanden vragen dan geen goedkeuring. Dit geldt niet voor pushes en andere wijzigingen in de repo's: die vragen om goedkeuring van wie de bot aanspreekt.</small></span></label>
@@ -1947,7 +1964,7 @@ async function botDialog(bot) {
   const refill = () => {
     const personal = personalCb ? personalCb.checked : personal0;
     modelSel.innerHTML = options(kindSel.value, personal);
-    d.querySelector('[data-modelhint]').textContent = personal ? 'Van je eigen account: github:… via GitHub Models, copilot:… via de Copilot CLI (log in bij Instellingen → Copilot).' : 'Deployments in AI Foundry tandi-openai, betaald door het project.';
+    d.querySelector('[data-modelhint]').textContent = modelHint(personal);
   };
   kindSel.onchange = refill;
   if (personalCb) personalCb.onchange = refill;
@@ -2404,6 +2421,7 @@ function renderCopilotLogin() {
   clearTimeout(copilotPoll);
   guard(async () => {
     const hosts = await api(`/api/projects/${pid}/copilot`);
+    const models = hosts.length ? await api(`/api/projects/${pid}/copilot/models`) : [];
     if (!hosts.length || !$('#copilotlogin') || S.project.id !== pid) { box.innerHTML = ''; return; }
     box.innerHTML = '<h2>Copilot (persoonlijke bots)</h2>';
     let waiting = false;
@@ -2423,6 +2441,9 @@ function renderCopilotLogin() {
           + 'Je logt in met een code op de site van GitHub; TeamBots krijgt je wachtwoord niet te zien.';
         btns = '<button class="btn sm primary" data-in>Inloggen met code</button>';
       }
+      const defaults = models.filter((m) => m.group === 'default'
+        && (m.model.includes('/') ? m.model.split('/')[0] : 'github.com') === x.host);
+      if (defaults.length) text += `<br><b>Standaard, nog niet ingelogd</b>: ${defaults.map((m) => esc(m.model)).join(', ')}. Dit is een vaste voorbeeldlijst, geen bevestiging dat deze modellen voor jou werken. Log in om de modellen van je abonnement op te halen.`;
       const row = h(`<div class="li"><div class="tx">${esc(x.host)}<small>${text}</small></div><div class="li-act">${btns}</div></div>`);
       const inBtn = row.querySelector('[data-in]');
       if (inBtn) inBtn.onclick = guard(async () => {
