@@ -938,7 +938,7 @@ function deliverableDialog(chat) {
   const dl = dialog(`Resultaat van # ${chat.name}`, `
     <p class="muted">Wat deze chat oplevert en bijhoudt, zoals een kostenoverzicht, documentatie of een diagram. Het staat bovenaan de chat en elke bot hier krijgt de opdracht mee. Niet elke chat heeft er een nodig.</p>
     <label class="field"><span>Titel</span><input name="title" maxlength="120" value="${esc(d.title)}" placeholder="Kostenoverzicht Azure" ${dis}></label>
-    <label class="field"><span>Bestand in /workspace</span><input name="path" value="${esc(d.path)}" placeholder="reports/kosten.md of repos/teambots/docs/x.md" ${dis}></label>
+    <label class="field"><span>Bestand in /workspace</span><input name="path" list="dlvfiles" autocomplete="off" value="${esc(d.path)}" placeholder="typ om te zoeken, bv. kosten" ${dis}><datalist id="dlvfiles"></datalist></label>
     <label class="field"><span>Opdracht</span><textarea name="brief" rows="4" maxlength="2000" placeholder="Wat moet erin en waar komen de gegevens vandaan" ${dis}>${esc(d.brief)}</textarea></label>
     <p class="muted">Een bestand onder <code>repos/&lt;repo&gt;/</code> werken de bots bij via een pull request.</p>
     ${chat.deliverable && !chat.archived ? '<button type="button" class="btn sm" data-clear>Resultaat weghalen</button>' : ''}`, {
@@ -949,11 +949,77 @@ function deliverableDialog(chat) {
       await refreshProject();
     },
   });
+  if (dl) {
+    const pathIn = dl.querySelector('[name=path]'); const titleIn = dl.querySelector('[name=title]');
+    // Suggestions: every .md in /workspace (Documenten's list) and the results of other chats (also .drawio).
+    guard(async () => {
+      const docs = D.list && D.pid === S.project.id ? D.list : await api(`/api/projects/${S.project.id}/docs`);
+      const paths = new Set([...S.project.chats.map((c) => c.deliverable && c.deliverable.path).filter(Boolean), ...docs.map((x) => x.path)]);
+      dl.querySelector('#dlvfiles').innerHTML = [...paths].map((x) => `<option value="${esc(x)}">`).join('');
+    })();
+    let auto = !titleIn.value;
+    titleIn.oninput = () => { auto = !titleIn.value; };
+    pathIn.oninput = () => {  // the title another chat gave this file, else one from its name
+      if (!auto) return;
+      const v = pathIn.value.trim().replace(/^\/workspace\//, '');
+      const other = S.project.chats.find((c) => c.deliverable && c.deliverable.path === v);
+      titleIn.value = other ? other.deliverable.title : titleFromPath(v);
+    };
+  }
   const clear = dl && dl.querySelector('[data-clear]');
   if (clear) clear.onclick = guard(async () => {
     await api(`/api/chats/${chat.id}/deliverable`, { method: 'DELETE' });
     dl.close(); await refreshProject();
   });
+}
+
+// "kosten-overzicht.md" -> "Kosten overzicht"; with the file's text, its first heading wins.
+function titleFromPath(path, text = '') {
+  const head = /^#\s+(.+)$/m.exec(text || '');
+  if (head) return head[1].trim().slice(0, 120);
+  const base = (path.split('/').pop() || '').replace(/\.[^.]+$/, '').replace(/[-_]+/g, ' ').trim();
+  return base ? base[0].toUpperCase() + base.slice(1) : '';
+}
+
+// The other way round: the chats that have this file as their result, as tags that open the chat.
+const resultChats = (path) => (S.project ? S.project.chats.filter((c) => c.deliverable && c.deliverable.path === path) : []);
+function resultChatTags(path) {
+  return resultChats(path).map((c) => `<button type="button" class="tag res" data-reschat="${c.id}" title="Resultaat van deze chat; openen">🎯 # ${esc(c.name)}</button>`).join('');
+}
+document.addEventListener('click', (ev) => {
+  const b = ev.target.closest && ev.target.closest('[data-reschat]');
+  if (b) { ev.preventDefault(); guard(openChat)(+b.dataset.reschat); }
+});
+
+// Attach a file (Documenten, Bestanden) to a chat as its result: pick the chat, the title comes from the file.
+function attachResultDialog(path, text = '') {
+  path = String(path).replace(/^\/workspace\//, '');
+  const chats = S.project.chats.filter((c) => !c.archived);
+  if (!chats.length) { toast('Dit project heeft geen open chats', true); return; }
+  const cur = chats.find((c) => c.id === S.chatId) || chats[0];
+  const opts = chats.map((c) => `<option value="${c.id}" ${c.id === cur.id ? 'selected' : ''}>#\u00a0${esc(c.name)}${c.deliverable ? ` (nu: ${esc(c.deliverable.title)})` : ''}</option>`).join('');
+  const d = dialog('Aan een chat hangen', `
+    <p class="muted"><code>${esc(path)}</code> wordt het resultaat (🎯) van de chat: bovenaan vastgezet, en de bots daar houden het bij.</p>
+    <label class="field"><span>Chat</span><select name="chat">${opts}</select></label>
+    <p class="muted" data-replace hidden></p>
+    <label class="field"><span>Titel</span><input name="title" maxlength="120" value="${esc(titleFromPath(path, text))}"></label>
+    <label class="field"><span>Opdracht (optioneel)</span><textarea name="brief" rows="3" maxlength="2000" placeholder="Wat moet erin en waar komen de gegevens vandaan"></textarea></label>`, {
+    ok: 'Aan chat hangen',
+    onOk: async (el) => {
+      const v = (n) => el.querySelector(`[name=${n}]`).value.trim();
+      await api(`/api/chats/${v('chat')}/deliverable`, { method: 'PUT', body: { title: v('title'), path, brief: v('brief') } });
+      await refreshProject();
+      if (S.view === 'docs') renderDocs(); else if (S.view === 'files') guard(showFiles)();
+      toast('Aan de chat gehangen');
+    },
+  });
+  const sel = d && d.querySelector('[name=chat]'); const note = d && d.querySelector('[data-replace]');
+  const warn = () => {
+    const c = chats.find((x) => x.id === +sel.value);
+    note.hidden = !(c && c.deliverable && c.deliverable.path !== path);
+    if (!note.hidden) note.textContent = `Dit vervangt het huidige resultaat van die chat: ${c.deliverable.title} (${c.deliverable.path}). Dat bestand blijft bestaan.`;
+  };
+  if (sel) { sel.onchange = warn; warn(); }
 }
 
 function workItemsDialog(chat) {
@@ -2121,10 +2187,12 @@ async function showFileIn(el, path) {
   const base = `/api/projects/${S.project.id}/tree/file?path=${encodeURIComponent(path)}`;
   const box = h(`<div class="fview"><div class="rowbtns"><button class="btn sm" id="fclose">Terug naar de map</button>
     ${/\.md$/i.test(path) ? '<button class="btn sm primary" id="fdoc">Bewerken en opmerkingen</button>' : ''}
-    <a class="btn sm" href="${base}&download=1">Downloaden</a></div><div class="fbody"><div class="spin"></div></div></div>`);
+    <a class="btn sm" href="${base}&download=1">Downloaden</a>
+    <button class="btn sm" id="fres" title="Maak dit het resultaat van een chat">🎯 Aan chat hangen</button>${resultChatTags(path)}</div><div class="fbody"><div class="spin"></div></div></div>`);
   el.append(box);
   box.querySelector('#fclose').onclick = () => { FILES.open = null; guard(showFiles)(); };
   const fdoc = box.querySelector('#fdoc'); if (fdoc) fdoc.onclick = () => guard(openDoc)(path);
+  box.querySelector('#fres').onclick = () => attachResultDialog(path);
   const body = box.querySelector('.fbody');
   const r = await fetch(base, { credentials: 'same-origin' });
   const ctype = r.headers.get('Content-Type') || '';
