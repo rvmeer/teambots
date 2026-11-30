@@ -4,7 +4,7 @@ Praten met een bot in een chat, als een telefoongesprek. Code: `app/voice.py`, `
 
 ## Gedrag
 
-- **Aanzetten**: alleen een TeamBots-admin, per project, via Beheer → vinkje *Spraak (beta)* (`Project.voice_beta`, `PATCH /api/admin/projects/{id}`). Het project laat het zien als `voice.enabled`; dan krijgt de composer een 🎙-knop.
+- **Aanzetten**: alleen een TeamBots-admin, per project, via Beheer → vinkje *Spraak (beta)*; Instellingen van het project laat zien of het aan staat en waar het zit (`Project.voice_beta`, `PATCH /api/admin/projects/{id}`). Het project laat het zien als `voice.enabled`; dan krijgt de composer een 🎙-knop.
 - **Starten**: 🎙 kiest de bot die in de getypte tekst met @ genoemd staat, de enige bot van het project, of anders uit een lijstje. Boven de composer staat een balk met status, ondertitels en *Ophangen*. Naar een andere chat gaan hangt op.
 - **Gesprek**: GPT-Live (full duplex) luistert, praat en doet de beurtwisseling zelf. Begroeten, doorvragen en bevestigen doet het zelf; elke vraag of opdracht delegeert het naar de bot ("ik kijk even").
 - **Delegatie = gewone beurt**: wat de persoon zei wordt hun bericht `@bot …` in de chat (🎙, `meta.via.client = "spraak"`; de bot ziet "(via spraak)"). De bot draait een normale beurt met eigen model, tools en chatgeschiedenis. Het laatste tekstbericht van die beurt gaat terug naar GPT-Live (`session.commentary.append`, max ~1800 tekens; langer: "het volledige antwoord staat in de chat") en wordt uitgesproken. Er zit dus geen extra model tussen; GPT-Live is alleen mond en oren.
