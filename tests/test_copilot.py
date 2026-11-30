@@ -223,10 +223,16 @@ def test_pick_keeps_the_chat_models_of_the_plan():
             {"id": "gemini-x", "model_picker_enabled": True, "policy": {"state": "disabled"},
              "capabilities": {"type": "chat"}},
             {"id": "gpt-4", "model_picker_enabled": False, "capabilities": {"type": "chat"}},
+            {"id": "gpt-4", "model_picker_enabled": False, "capabilities": {"type": "chat"}},
+            {"id": "blocked", "model_picker_enabled": False, "policy": {"state": "disabled"},
+             "capabilities": {"type": "chat"}},
+            {"id": "embedding", "model_picker_enabled": False, "capabilities": {"type": "embeddings"}},
+            {"id": "bad id", "model_picker_enabled": False, "capabilities": {"type": "chat"}},
+            {"id": "newline\n", "model_picker_enabled": False, "capabilities": {"type": "chat"}},
             {"id": "text-embedding-3-small", "model_picker_enabled": True, "capabilities": {"type": "embeddings"}},
             {"id": "bad id; rm -rf", "model_picker_enabled": True, "capabilities": {"type": "chat"}}]
-    assert copilot.pick(data) == ["auto", "claude-opus-5.5", "gpt-5.3-codex"]
-    assert copilot.pick("nonsense") == ["auto"]
+    assert copilot.pick(data) == copilot.ModelGroups(["auto", "claude-opus-5.5", "gpt-5.3-codex"], ["gpt-4"])
+    assert copilot.pick("nonsense") == copilot.ModelGroups(["auto"], [])
 
 
 def test_the_models_script_without_a_login(tmp_path):
@@ -237,19 +243,37 @@ def test_the_models_script_without_a_login(tmp_path):
     assert r.returncode == 3  # a login at another host only
 
 
-def test_after_the_login_the_models_of_the_own_plan(login, fake_copilot, monkeypatch):
+def test_model_list_without_login_is_marked_as_defaults(login, fake_copilot, monkeypatch):
+    monkeypatch.setenv("TB_GITHUB_HOSTS", '{"acme.ghe.com": {}}')
+    (a,), pid, _ = setup_project(login, "a@ict.nl")
+    models = a.get(f"/api/projects/{pid}/copilot/models").json()
+    assert [m["name"] for m in models] == copilot.models()
+    assert all(m["group"] == "default" for m in models)
+    assert a.get(f"/api/projects/{pid}/copilot").json() == [
+        {"host": "github.com", "state": "none"}, {"host": "acme.ghe.com", "state": "none"}]
+
+
+@pytest.mark.parametrize("picker_enabled", [True, False])
+def test_after_the_login_the_models_of_the_own_plan(login, fake_copilot, monkeypatch, picker_enabled):
     (a,), pid, _ = setup_project(login, "a@ict.nl")
     names = [m["name"] for m in a.get(f"/api/projects/{pid}/copilot/models").json()]
     assert names == copilot.models()  # not logged in: the fixed list
-    plan = [{"id": "claude-opus-5.5", "model_picker_enabled": True, "capabilities": {"type": "chat"}}]
+    plan = [{"id": "claude-opus-5.5", "model_picker_enabled": picker_enabled, "capabilities": {"type": "chat"}}]
     monkeypatch.setattr(copilot, "MODELS_SCRIPT", f"print({json.dumps(json.dumps(plan))})")
-    assert a.get(f"/api/projects/{pid}/copilot/models").json() == [
-        {"name": "copilot:auto", "model": "auto", "format": "Copilot"},
-        {"name": "copilot:claude-opus-5.5", "model": "claude-opus-5.5", "format": "Copilot"}]
-    _personal_coder(a, pid, model="copilot:claude-opus-5.5")
+    expected = [
+        {"name": "copilot:auto", "model": "auto", "format": "Copilot", "group": "standard"},
+        {"name": "copilot:claude-opus-5.5", "model": "claude-opus-5.5", "format": "Copilot",
+         "group": "standard" if picker_enabled else "extra"}]
+    assert a.get(f"/api/projects/{pid}/copilot/models").json() == expected
+    monkeypatch.setattr(copilot, "MODELS_SCRIPT", "raise RuntimeError('use cached groups')")
+    assert a.get(f"/api/projects/{pid}/copilot/models").json() == expected
+    coder = _personal_coder(a, pid, model="copilot:claude-opus-5.5")
+    assert a.patch(f"/api/bots/{coder['id']}", json={"model": "copilot:auto"}).status_code == 200
+    assert a.patch(f"/api/bots/{coder['id']}", json={"model": "copilot:claude-opus-5.5"}).status_code == 200
     r = a.post(f"/api/projects/{pid}/bots", json={"name": "Other", "model": "copilot:gpt-6.2-sol", "kind": "coding",
                                                    "personal": True})
     assert r.status_code == 400 and "Copilot-abonnement" in r.json()["detail"]
+    assert a.patch(f"/api/bots/{coder['id']}", json={"model": "copilot:claude-opus-5.5\n"}).status_code == 400
 
 
 def test_the_mcp_client_calls_the_bridge_directly(tmp_path):

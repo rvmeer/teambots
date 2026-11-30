@@ -56,8 +56,7 @@ async def logins(project_id: int, user: db.User = Depends(current_user), session
 async def models(project_id: int, user: db.User = Depends(current_user), session: Session = Depends(db.get_session)):
     """The Copilot models for this person's personal bots: per host those of their own plan once logged in there."""
     p = access.member_project(session, user, project_id)
-    return [{"name": m, "model": m[len(copilot.PREFIX):], "format": "Copilot"}
-            for m in await copilot.models_for(p.id, user.id)]
+    return await copilot.model_choices_for(p.id, user.id)
 
 
 @router.post("/projects/{project_id}/copilot/{host}/login")
