@@ -77,7 +77,8 @@ APPROVAL = {"run_command": "default", "write_file": "default", "read_file": "nev
             "view_image": "never", "list_chats": "never", "read_chat": "never",
             "post_chat": "never", "request_secret": "never",
             "schedule_create": "always", "schedule_list": "never", "schedule_delete": "default",
-            "use_skill": "never", "skill_manage": "default"}
+            "use_skill": "never", "skill_manage": "default",
+            "deliverable_set": "default"}
 
 
 def definitions(bot: db.Bot, project: db.Project, requester_id: Optional[int] = None) -> list[dict]:

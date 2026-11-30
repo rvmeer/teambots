@@ -366,6 +366,8 @@ def _system_prompt(session: Session, bot: db.Bot, project: db.Project, requester
         items = workitems.prompt(session, bot, project, chat_id)
         if items:
             parts.append(items)
+        from . import deliverables
+        parts.append(deliverables.prompt(session, chat_id))
     now = datetime.now(ZoneInfo(config.TIMEZONE))
     parts.append(f"Current date and time: {now:%A %d %B %Y %H:%M} ({config.TIMEZONE}).")
     return "\n\n".join(parts)

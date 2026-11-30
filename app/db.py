@@ -484,6 +484,21 @@ class ChatWorkItem(SQLModel, table=True):
     created_at: datetime = Field(default_factory=now)
 
 
+class ChatDeliverable(SQLModel, table=True):
+    """What a chat delivers and keeps up to date (deliverables.py): a cost overview, documentation, a diagram. At most
+    one per chat; bots get its brief in their prompt and update the file when their work touches it."""
+    id: Optional[int] = Field(default=None, primary_key=True)
+    project_id: int = Field(foreign_key="project.id", index=True)
+    chat_id: int = Field(foreign_key="chat.id", unique=True)
+    title: str
+    path: str  # relative to /workspace; under repos/<repo>/ it is a repo file, changed through a pull request
+    brief: str = ""  # what it must contain and where the data comes from: the instruction for every update
+    set_by: int = Field(foreign_key="user.id")
+    set_by_bot: Optional[int] = Field(default=None, foreign_key="bot.id")
+    created_at: datetime = Field(default_factory=now)
+    updated_at: datetime = Field(default_factory=now)
+
+
 class PrWatch(SQLModel, table=True):
     """A pull request a bot created or set autocomplete on (prwatch.py): TeamBots wakes the bot in its chat when the
     PR is merged or its build fails, so the bot never has to wait for it in its turn."""
