@@ -6,7 +6,7 @@ from typing import Literal
 from pydantic import BaseModel
 from sqlmodel import Session, select
 
-from .. import access, db, events, llm, people
+from .. import access, copilot, db, events, llm, people
 from ..auth import current_user
 from ..people import handle_for
 
@@ -47,13 +47,27 @@ def _push_allowed(session: Session, user: db.User, bot_ids: list[int]) -> set[in
                                                              db.PushAllow.bot_id.in_(bot_ids))).all())
 
 
-async def _check_model(model: str, kind: str, user_id: int, personal: bool) -> None:
-    """A project bot runs on the project's Foundry deployments; a personal bot on a GitHub model of its owner."""
-    if personal != model.startswith(llm.GITHUB_PREFIX):
-        raise HTTPException(400, "Een persoonlijke bot gebruikt een GitHub-model van je eigen account" if personal
-                            else "Een GitHub-model kan alleen in een persoonlijke bot (op je eigen account)")
-    if personal and kind == "coding":
-        raise HTTPException(400, "Een persoonlijke coding-bot kan nog niet")
+def _engine(model: str, kind: str) -> str:
+    """copilot: the owner's Copilot CLI (personal bots, besluit 033); claude-code for a coding bot; "" a chat bot."""
+    if model.startswith(copilot.PREFIX):
+        return "copilot"
+    return "claude-code" if kind == "coding" else ""
+
+
+async def _check_model(model: str, kind: str, user_id: int, personal: bool, project_id: int) -> None:
+    """A project bot runs on the project's Foundry deployments; a personal bot on a GitHub model or the Copilot CLI of
+    its owner. A personal coding bot needs the Copilot CLI."""
+    own = model.startswith(llm.GITHUB_PREFIX) or model.startswith(copilot.PREFIX)
+    if personal != own:
+        raise HTTPException(400, "Een persoonlijke bot gebruikt een GitHub- of Copilot-model van je eigen account"
+                            if personal else "Een GitHub- of Copilot-model kan alleen in een persoonlijke bot "
+                            "(op je eigen account)")
+    if personal and kind == "coding" and not model.startswith(copilot.PREFIX):
+        raise HTTPException(400, "Een persoonlijke coding-bot draait op de Copilot CLI: kies een copilot:-model")
+    if model.startswith(copilot.PREFIX):  # personal: the models of the person's own Copilot plan
+        if not copilot.valid(model, copilot.hosts()) or model not in await copilot.models_for(project_id, user_id):
+            raise HTTPException(400, f"Model '{model}' zit niet in jouw Copilot-abonnement")
+        return
     try:
         deployments = {m.name: m for m in await llm.models_for(user_id if personal else None)}
     except Exception as e:
@@ -62,7 +76,7 @@ async def _check_model(model: str, kind: str, user_id: int, personal: bool) -> N
         if personal:
             raise HTTPException(400, f"Model '{model}' is niet beschikbaar via jouw GitHub-account")
         raise HTTPException(400, f"Model '{model}' is geen deployment in de AI Foundry")
-    if kind == "coding" and deployments[model].format != "Anthropic":
+    if kind == "coding" and deployments[model].format not in ("Anthropic", "Copilot"):
         raise HTTPException(400, "Een coding-bot (Claude Code) heeft een Claude-model nodig")
 
 
@@ -95,12 +109,12 @@ async def create_bot(project_id: int, body: BotIn, user: db.User = Depends(curre
     p = access.member_project(session, user, project_id)
     handle = handle_for(body.name)
     _check_handle(session, p.id, handle)
-    await _check_model(body.model, body.kind, user.id, body.personal)
+    await _check_model(body.model, body.kind, user.id, body.personal, p.id)
     b = db.Bot(project_id=p.id, name=body.name.strip(), handle=handle, model=body.model,
                instructions=body.instructions, auto_approve=body.auto_approve,
                owner_user_id=user.id if body.personal else None,
                scm_enabled=bool(p.scm_provider) if body.scm_enabled is None else body.scm_enabled,
-               kind=body.kind, engine="claude-code" if body.kind == "coding" else "")
+               kind=body.kind, engine=_engine(body.model, body.kind))
     session.add(b)
     session.commit()
     session.refresh(b)
@@ -114,7 +128,8 @@ async def patch_bot(bot_id: int, body: BotPatch, user: db.User = Depends(current
     b, p = access.member_bot(session, user, bot_id)
     data = body.model_dump(exclude_none=True)
     if "model" in data:
-        await _check_model(data["model"], b.kind, user.id, b.owner_user_id is not None)
+        await _check_model(data["model"], b.kind, user.id, b.owner_user_id is not None, p.id)
+        b.engine = _engine(data["model"], b.kind)
     if "name" in data:
         handle = handle_for(data["name"])
         _check_handle(session, p.id, handle, b.id)

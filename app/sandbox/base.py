@@ -52,6 +52,7 @@ class Sandbox(Protocol):
     async def stop(self, project_id: int) -> None: ...
     async def outdated(self, project_id: int) -> bool: ...
     async def set_memory(self, project_id: int, gb: int) -> None: ...
+    async def set_image(self, project_id: int, image: str, token: str = "") -> dict: ...
     async def exec_in_session(self, project_id: int, bot_id: int, command: str, env: dict[str, str],
                               timeout: float, chat_id: int | None = None) -> ExecResult: ...
     async def run(self, project_id: int, argv: list[str], stdin: bytes | None, env: dict[str, str],
@@ -65,6 +66,8 @@ class Sandbox(Protocol):
     async def delete_file(self, project_id: int, path: str) -> None: ...
     async def set_ssh_keys(self, project_id: int, keys: list[str]) -> dict: ...
     async def ssh_sessions(self, project_id: int) -> int: ...
+    async def run_personal(self, project_id: int, user_id: int, argv: list[str], stdin: bytes | None,
+                           env: dict[str, str], timeout: float) -> ExecResult: ...
 
 
 def clean_path(path: str) -> str:
@@ -173,6 +176,13 @@ class SandboxBase:
         return await self._exec(project_id, ["bash", "-c", script], stdin, {}, timeout)
 
     async def run(self, project_id, argv, stdin, env, timeout) -> ExecResult:
+        await self.ensure(project_id)
+        return await self._exec(project_id, argv, stdin, env, timeout)
+
+    async def run_personal(self, project_id, user_id, argv, stdin, env, timeout) -> ExecResult:
+        """In the person's own computer for this project (personal bots, besluit 031): same image and workspace,
+        but their login (Copilot CLI) lives only there, out of sight of the project computer's processes. The local
+        backend has no isolation and runs it like `run`."""
         await self.ensure(project_id)
         return await self._exec(project_id, argv, stdin, env, timeout)
 

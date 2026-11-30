@@ -1,0 +1,40 @@
+# Local with Docker: the whole stack on your own machine, for development and trying things out.
+# Use it through local.sh (docs/operations/self-host.md, "Lokaal met Docker"); settings come from local.env.
+#
+# Differences with the server setup: caddy serves plain HTTP on localhost only (no domain, no certificate),
+# development login instead of Entra, and the scripted mock LLM (tests/mock_llm.py) unless you pass a real
+# OpenAI-compatible endpoint in TB_LLM_BASE_URL/TB_LLM_API_KEY/TB_MODELS.
+# Never expose this on a network: anyone who reaches it can log in as anyone.
+services:
+  mock-llm:
+    image: ${TB_APP_IMAGE:-teambots-app:local}
+    pull_policy: never
+    depends_on:
+      app-image:
+        condition: service_completed_successfully
+    working_dir: /mock
+    command: ["uvicorn", "mock_llm:app", "--host", "0.0.0.0", "--port", "8791"]
+    volumes:
+      - ../../tests/mock_llm.py:/mock/mock_llm.py:ro
+    networks: [tb-app]
+    restart: unless-stopped
+
+  app:
+    depends_on:
+      mock-llm:
+        condition: service_started
+    environment:
+      TB_DEV_LOGIN: "1"
+      TB_APPROVALS: "0"
+      TB_PUBLIC_URL: ${TB_PUBLIC_URL}
+      TB_LLM_BASE_URL: ${TB_LLM_BASE_URL:-http://mock-llm:8791}
+      TB_LLM_API_KEY: ${TB_LLM_API_KEY:-test-key}
+      TB_MODELS: ${TB_MODELS:-gpt-4o}
+      TB_SECRET_TEAMBOTS_ADMINS: ${TB_LOCAL_ADMINS:-dev@localhost}
+      TB_SECRET_TEAMBOTS_SECRET_KEY: local-dev-secret-key
+      TB_SECRET_TEAMBOTS_MCP_KEY_PEPPER: local-dev-pepper
+      TB_SECRET_TEAMBOTS_ENTRA_CLIENT_SECRET: unused
+
+  caddy:
+    # Plain HTTP, reachable from this machine only.
+    ports: ["127.0.0.1:${TB_LOCAL_PORT:-8080}:80"]

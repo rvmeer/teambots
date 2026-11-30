@@ -1,0 +1,133 @@
+# TeamBots self-hosted: one machine with Docker (a VPS, a home server, a NAS, Coolify/Dokploy).
+# See docs/operations/self-host.md. Settings and secrets come from .env next to this file (.env.example).
+#
+# Same layout as the Azure VM (../../docker-compose.yml), but the images are built here from the repo and
+# secrets come from .env instead of Key Vault:
+#  - sandbox-image builds the project computer image once and exits; sandboxd starts after it.
+#  - only sandboxd holds the Docker socket; it has no network and talks to the app over a Unix socket.
+#  - project containers (tb-p<id>) run on tb-sandbox, which this file creates and ../sandbox-net.sh isolates.
+#  - caddy routes /drawio/ and the app (../Caddyfile). Ports 80/443 and HTTPS come from compose.https.yml;
+#    behind the proxy of a PaaS (Coolify, Dokploy, CapRover) caddy listens on :80 inside only.
+name: teambots
+
+services:
+  sandbox-image:
+    build:
+      context: ../../sandbox
+    image: ${TB_SANDBOX_IMAGE:-teambots-sandbox:local}
+    command: ["true"]
+    restart: "no"
+    # Only here so compose creates tb-sandbox before the app publishes the bridge on its gateway.
+    networks: [tb-sandbox]
+
+  sandboxd:
+    image: ${TB_APP_IMAGE:-teambots-app:local}
+    pull_policy: never
+    command: ["sh", "-c", "rm -f /run/teambots/sandboxd.sock && exec uvicorn app.sandboxd:app --uds /run/teambots/sandboxd.sock"]
+    depends_on:
+      sandbox-image:
+        condition: service_completed_successfully
+      app-image:
+        condition: service_completed_successfully
+    environment:
+      TB_SANDBOX_IMAGE: ${TB_SANDBOX_IMAGE:-teambots-sandbox:local}
+      TB_SANDBOX_NETWORK: tb-sandbox
+      TB_DATA_DIR: /tmp/sandboxd
+      TB_SCM_URL_PREFIXES: ${TB_SCM_URL_PREFIXES:-https://dev.azure.com/,https://github.com/}
+    volumes:
+      - sandboxd-run:/run/teambots
+      - /var/run/docker.sock:/var/run/docker.sock
+    network_mode: none
+    healthcheck:
+      test: ["CMD", "python", "-c", "import httpx; httpx.Client(transport=httpx.HTTPTransport(uds='/run/teambots/sandboxd.sock'), timeout=5).get('http://s/health').raise_for_status()"]
+      interval: 15s
+      timeout: 5s
+      retries: 10
+      start_period: 10s
+    restart: unless-stopped
+
+  # Builds the app image (also used by sandboxd) and exits.
+  app-image:
+    build:
+      context: ../..
+    image: ${TB_APP_IMAGE:-teambots-app:local}
+    command: ["true"]
+    restart: "no"
+    network_mode: none
+
+  app:
+    image: ${TB_APP_IMAGE:-teambots-app:local}
+    pull_policy: never
+    depends_on:
+      sandboxd:
+        condition: service_healthy
+    env_file:
+      - path: .env
+        required: false  # a PaaS may pass the settings itself
+    stop_grace_period: 30s
+    environment:
+      TB_DATA_DIR: /data
+      TB_SANDBOX: docker
+      TB_SANDBOXD_SOCKET: /run/teambots/sandboxd.sock
+      TB_BRIDGE: "1"
+    # The bridge for coding agents, on the tb-sandbox gateway only: project containers reach it, nothing else.
+    ports: ["172.30.0.1:8091:8091"]
+    volumes:
+      - ${TB_DATA_PATH:-./data}:/data
+      - sandboxd-run:/run/teambots
+    networks: [tb-app]
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/healthz', timeout=5)"]
+      interval: 15s
+      timeout: 5s
+      retries: 10
+      start_period: 20s
+    restart: unless-stopped
+
+  drawio:
+    image: jgraph/drawio:32.7.7
+    environment:
+      DRAWIO_SERVER_URL: ${TB_PUBLIC_URL:?set TB_PUBLIC_URL in .env}/drawio/
+      DRAWIO_LANG: nl
+      DRAWIO_CSP_HEADER: "default-src 'self'; script-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' data: blob:; font-src 'self' data:; style-src 'self' 'unsafe-inline'; frame-src 'self'; worker-src 'self' blob:"
+    mem_limit: 768m
+    networks: [tb-app]
+    restart: unless-stopped
+
+  caddy:
+    image: caddy:2.8
+    depends_on: [app, drawio]
+    # The site address: the domain (caddy fetches the certificate itself, compose.https.yml) or ":80" behind
+    # the proxy of a PaaS, which then does HTTPS.
+    environment:
+      TB_DOMAIN: ${TB_CADDY_ADDRESS:-${TB_DOMAIN}}
+    expose: ["80"]
+    volumes:
+      - ../Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+    networks: [tb-app]
+    restart: unless-stopped
+
+networks:
+  tb-app:
+    name: tb-app
+    ipam:
+      config:
+        - subnet: 172.31.0.0/16
+  # The project computers' network; ../sandbox-net.sh adds the firewall rules (run by install.sh and at boot).
+  tb-sandbox:
+    name: tb-sandbox
+    driver: bridge
+    driver_opts:
+      com.docker.network.bridge.name: br-tbsandbox
+      com.docker.network.bridge.enable_icc: "false"
+    ipam:
+      config:
+        - subnet: 172.30.0.0/16
+          gateway: 172.30.0.1
+
+volumes:
+  sandboxd-run:
+  caddy-data:
+  caddy-config:

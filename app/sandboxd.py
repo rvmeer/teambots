@@ -41,6 +41,11 @@ class MemoryReq(_Req):
     gb: int = Field(ge=1, le=8)
 
 
+class ImageReq(_Req):
+    image: str = Field("", max_length=300)  # checked in DockerDirectSandbox.set_image: only the project's own
+    token: str = Field("", max_length=8000)
+
+
 class InterruptReq(_Req):
     bot_id: int = Field(gt=0)
     chat_id: int | None = Field(None, gt=0)
@@ -62,6 +67,10 @@ class RunReq(_Req):
     stdin_b64: str = ""
     env: dict[str, str] = {}
     timeout: float = Field(60, gt=0, le=600)
+
+
+class PersonalRunReq(RunReq):
+    user_id: int = Field(gt=0, strict=True)
 
 
 def _url_prefixes() -> list[str]:
@@ -155,6 +164,13 @@ def create_app() -> FastAPI:
         await sb.set_memory(req.project_id, req.gb)
         return {"ok": True}
 
+    @app.post("/image")
+    async def image(req: ImageReq):
+        try:
+            return await sb.set_image(req.project_id, req.image, req.token)
+        except ValueError as e:
+            raise HTTPException(400, str(e))
+
     @app.post("/ssh_keys")
     async def ssh_keys(req: SshKeysReq):
         return await sb.set_ssh_keys(req.project_id, req.keys)
@@ -186,6 +202,11 @@ def create_app() -> FastAPI:
     async def run(req: RunReq):
         return asdict(await sb.run(req.project_id, req.argv, base64.b64decode(req.stdin_b64) or None, req.env,
                                    req.timeout))
+
+    @app.post("/run_personal")
+    async def run_personal(req: PersonalRunReq):
+        return asdict(await sb.run_personal(req.project_id, req.user_id, req.argv,
+                                            base64.b64decode(req.stdin_b64) or None, req.env, req.timeout))
 
     @app.post("/git")
     async def git(req: GitReq):

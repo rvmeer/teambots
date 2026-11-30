@@ -380,6 +380,28 @@ class ChatRef(BaseModel):
     url: str
 
 
+class ResultRef(BaseModel):
+    id: int
+    title: str
+    kind: str = Field(description="file (a file in /workspace) or url (a link to an app)")
+    path: str = ""
+    url: str = ""
+    brief: str = ""
+    updated_at: Optional[str]
+
+
+class ChatInfo(Generated):
+    project_id: int
+    chat_id: int
+    chat: str
+    archived: bool
+    intent: str = Field(description="What the chat is for and must deliver; set by people")
+    notes: str = Field(description="Running notes of people and bots, oldest first")
+    notes_updated_at: Optional[str]
+    results: list[ResultRef]
+    results_url: str
+
+
 class ChatList(Generated):
     project_id: int
     chats: list[ChatRef]
@@ -407,7 +429,7 @@ class ChatMessages(Generated):
 class SearchHit(BaseModel):
     chat_id: int
     chat: str
-    message_id: int
+    message_id: Optional[int] = Field(description="Null for a chat title match; open the chat instead of a message")
     time: Optional[str]
     author: str
     snippet: str
@@ -416,7 +438,7 @@ class SearchHit(BaseModel):
 class SearchResult(Generated):
     project_id: int
     query: str
-    hits: list[SearchHit] = Field(description="Newest first")
+    hits: list[SearchHit] = Field(description="Matching chat titles first (alphabetically), then messages newest first")
 
 
 class OpenItems(Generated):
@@ -521,6 +543,20 @@ def chat_messages_data(session: Session, user: db.User, project_id: int, chat_id
             "before_id": rows[0].id if more and rows else None}
 
 
+def chat_info_data(session: Session, user: db.User, project_id: int, chat_id: int) -> dict:
+    """A chat's intent, notes and results (chat_notes.py, deliverables.py); a chat named by id may be archived."""
+    from .. import deliverables
+    p = access.member_project(session, user, project_id)
+    chat = access.project_chat(session, p, chat_id)
+    results = [{"id": d.id, "title": d.title, "kind": d.kind, "path": d.path, "url": d.url,
+                "brief": _clip(d.brief, MESSAGE_LIMIT), "updated_at": db.iso_z(d.changed_at or d.updated_at)}
+               for d in deliverables.list_(session, chat.id)]
+    return {"generated_at": db.iso_z(db.now()), "project_id": p.id, "chat_id": chat.id, "chat": chat.name,
+            "archived": chat.archived_at is not None, "intent": chat.intent, "notes": chat.notes,
+            "notes_updated_at": db.iso_z(chat.notes_updated_at), "results": results,
+            "results_url": f"/p/{p.id}/c/{chat.id}/resultaten"}
+
+
 def _snippet(text: str, query: str) -> str:
     flat = " ".join((text or "").split())
     i = flat.lower().find(query.lower())
@@ -540,15 +576,19 @@ def search_data(session: Session, user: db.User, project_id: int, query: str, ch
         chats = {chat_id: access.project_chat(session, p, chat_id)}
     else:
         chats = _live_chats(session, p.id, archived=include_archived)
-    hits = []
-    if chats:
+    limit = _limit(limit, SEARCH_DEFAULT, SEARCH_MAX)
+    hits = [{"chat_id": c.id, "chat": c.name, "message_id": None, "time": None,
+             "author": "", "snippet": _snippet(c.name, query)}
+            for c in sorted(chats.values(), key=lambda c: (c.name.casefold(), c.id))
+            if query.casefold() in c.name.casefold()][:limit]
+    if chats and len(hits) < limit:
         pattern = "%" + query.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
         rows = session.exec(select(db.Message).where(
             db.Message.chat_id.in_(list(chats)), db.Message.kind == "text",
             db.Message.content.ilike(pattern, escape="\\")).order_by(db.Message.id.desc())
-            .limit(_limit(limit, SEARCH_DEFAULT, SEARCH_MAX))).all()
+            .limit(limit - len(hits))).all()
         author = _authors(session, p.id)
-        hits = [{"chat_id": m.chat_id, "chat": chats[m.chat_id].name, "message_id": m.id,
+        hits += [{"chat_id": m.chat_id, "chat": chats[m.chat_id].name, "message_id": m.id,
                  "time": db.iso_z(m.created_at), "author": author(m)["name"], "snippet": _snippet(m.content, query)}
                 for m in rows]
     return {"generated_at": db.iso_z(db.now()), "project_id": p.id, "query": query, "hits": hits}
@@ -700,6 +740,12 @@ def chats(project_id: int, include_archived: bool = False, user: db.User = Depen
 def chat_messages(project_id: int, chat_id: int, before_id: Optional[int] = None, limit: Optional[int] = None,
                   user: db.User = Depends(current_user), session: Session = Depends(db.get_session)):
     return chat_messages_data(session, user, project_id, chat_id, before_id, limit)
+
+
+@router.get("/projects/{project_id}/chats/{chat_id}/info", response_model=ChatInfo)
+def chat_info(project_id: int, chat_id: int, user: db.User = Depends(current_user),
+              session: Session = Depends(db.get_session)):
+    return chat_info_data(session, user, project_id, chat_id)
 
 
 @router.get("/projects/{project_id}/search", response_model=SearchResult)

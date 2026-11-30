@@ -15,6 +15,8 @@ ARG NOVNC_SHA256=5066103959ef4e9b10f37e5a148627360dd8414e4cf8a7db92bdbd022e728aa
 COPY scripts/fetch-novnc.py /tmp/fetch-novnc.py
 RUN python /tmp/fetch-novnc.py /opt/novnc && rm /tmp/fetch-novnc.py
 COPY app ./app
+# The TeamBots layer of a project computer built from a repo's devcontainer.json (app/devcontainer.py) uses these
+COPY sandbox/Dockerfile sandbox/tb-worktree sandbox/tb-browser sandbox/tb-sshd sandbox/sshd_config ./sandbox/
 ENV TB_DATA_DIR=/data TB_SANDBOX=docker PYTHONUNBUFFERED=1
 EXPOSE 8080
 # Open event streams never end by themselves: stop waiting for them after a few seconds so the app's shutdown

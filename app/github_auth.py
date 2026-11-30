@@ -1,6 +1,6 @@
 """Linking a person's GitHub account through the TeamBots GitHub App (OAuth, user-to-server tokens).
 
-Sign-in to TeamBots stays Entra; this only gets a GitHub token for the person, so bots act on GitHub as them.
+Sign-in to TeamBots is Entra, Google or GitHub (social_login.py, its own OAuth App); this only gets a GitHub token for the person, so bots act on GitHub as them.
 The app registration lives on GitHub. Its client id, slug (the app's URL name) and client secret come from Key Vault
 (`teambots-github-client-id`, `teambots-github-app-slug`, `teambots-github-client-secret`); TB_GITHUB_CLIENT_ID
 and TB_GITHUB_APP_SLUG override the first two. Without a client id GitHub stays hidden. With "Expire user authorization tokens" on, an access token
