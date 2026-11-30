@@ -11,7 +11,7 @@ from fastapi.staticfiles import StaticFiles
 
 from . import agent, auth, config, db, github_auth, telemetry
 from .api import (admin, bots, chats, discovery, docs, events, files, mcp_servers, models, overview, project_secrets,
-                  projects, schedules, scm, screen, tree, v1, voice)
+                  projects, schedules, scm, screen, ssh_keys, tree, v1, voice)
 from .mcp import keys as mcp_keys, oauth as mcp_oauth, server as mcp_server
 
 STATIC = Path(__file__).parent / "static"
@@ -54,10 +54,23 @@ async def _send_memory_settings() -> None:
             log.exception("could not set memory for project %s", p.id)
 
 
+async def _resync_ssh_keys() -> None:
+    """Rewrite the SSH keys of projects that have any, so a change sandboxd missed (a member left while it was
+    restarting) is corrected."""
+    from sqlmodel import Session, select
+    from . import ssh_keys as sk
+    with Session(db.get_engine()) as session:
+        for pid in set(session.exec(select(db.SshKey.project_id)).all()):
+            p = session.get(db.Project, pid)
+            if p is not None and p.archived_at is None:
+                await sk.sync_quietly(session, p)
+
+
 @asynccontextmanager
 async def _lifespan(app: FastAPI):
     app.state.loop = asyncio.get_running_loop()
     await _send_memory_settings()
+    app.state.ssh_resync = asyncio.create_task(_resync_ssh_keys())  # in the background: sandboxd may be restarting
     agent.accept_turns()
     resumed = agent.resume_unfinished_turns()
     if resumed:
@@ -94,8 +107,8 @@ def create_app() -> FastAPI:
     agent.abandon_unfinished_turns()
     app.include_router(auth.router)
     app.include_router(github_auth.router)
-    for module in (projects, project_secrets, mcp_servers, admin, events, models, bots, chats, schedules, files, docs,
-                   scm, tree, screen, v1, voice, overview):
+    for module in (projects, project_secrets, mcp_servers, ssh_keys, admin, events, models, bots, chats, schedules,
+                   files, docs, scm, tree, screen, v1, voice, overview):
         app.include_router(module.router)
     app.include_router(v1.pages)
     app.include_router(mcp_keys.router)

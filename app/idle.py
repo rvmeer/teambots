@@ -2,7 +2,10 @@
 start fresh on the next use.
 
 A computer still running on an older image (after a deploy changed sandbox/) is stopped as soon as no bot works
-in its project, so its next use starts it on the new image."""
+in its project, so its next use starts it on the new image.
+
+Someone logged in over SSH (VS Code Remote-SSH, ssh_keys.py) also uses the computer: it then counts as used now
+and is not stopped for a new image either."""
 import logging
 from datetime import timedelta
 
@@ -23,11 +26,31 @@ async def stop_idle_projects(sandbox) -> None:
         last = db.naive_utc(p.last_used_at)
         if last >= db.naive_utc(cutoff) or _stopped.get(p.id) == last:
             continue
+        if await ssh_in_use(sandbox, p.id):
+            _touch(p.id)
+            continue
         try:
             await sandbox.stop(p.id)
             _stopped[p.id] = last
         except Exception:
             log.exception("could not stop idle project %s", p.id)
+
+
+async def ssh_in_use(sandbox, project_id: int) -> bool:
+    try:
+        return await sandbox.ssh_sessions(project_id) > 0
+    except Exception:
+        log.exception("could not count the SSH sessions of project %s", project_id)
+        return False
+
+
+def _touch(project_id: int) -> None:
+    with Session(db.get_engine()) as session:
+        p = session.get(db.Project, project_id)
+        if p is not None:
+            p.last_used_at = db.now()
+            session.add(p)
+            session.commit()
 
 
 def busy(session: Session, project_id: int) -> bool:
@@ -44,6 +67,8 @@ async def refresh_outdated_projects(sandbox) -> list[int]:
     for pid in ids:
         try:
             if not await sandbox.outdated(pid):
+                continue
+            if await ssh_in_use(sandbox, pid):
                 continue
             with Session(db.get_engine()) as session:  # checked right before the stop: a turn may just have started
                 if busy(session, pid):

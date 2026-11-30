@@ -69,6 +69,7 @@ class Project(SQLModel, table=True):
     max_parallel_coding: Optional[int] = None  # coding runs at the same time; None follows the advice (coding.py)
     auto_mention: bool = False  # a message without @ gets one when the router model is sure enough (router.py)
     voice_beta: bool = False  # talk to bots through GPT-Live (voice.py); set by TeamBots admins
+    ssh_host_key: str = ""  # public host key of the project computer's sshd (ssh_keys.py), for known_hosts
 
 
 class ProjectSecret(SQLModel, table=True):
@@ -81,6 +82,18 @@ class ProjectSecret(SQLModel, table=True):
     values_enc: str = ""  # Fernet(JSON {key: value}), secrets.encrypt
     updated_by: Optional[int] = Field(default=None, foreign_key="user.id")
     updated_at: datetime = Field(default_factory=now)
+
+
+class SshKey(SQLModel, table=True):
+    """A member's public SSH key for the project computer (VS Code Remote-SSH, ssh_keys.py). Only keys of current
+    members go into its authorized_keys."""
+    id: Optional[int] = Field(default=None, primary_key=True)
+    project_id: int = Field(foreign_key="project.id", index=True)
+    user_id: int = Field(foreign_key="user.id", index=True)
+    key: str  # "<type> <base64>", without comment or options
+    label: str = ""
+    fingerprint: str = ""  # SHA256:..., as ssh-keygen -l shows it
+    created_at: datetime = Field(default_factory=now)
 
 
 class Membership(SQLModel, table=True):
@@ -461,7 +474,8 @@ _ADDED_COLUMNS = {"membership": {"handle": "VARCHAR NOT NULL DEFAULT ''",
                   "bot": {"kind": "VARCHAR NOT NULL DEFAULT 'chat'", "engine": "VARCHAR NOT NULL DEFAULT ''"},
                   "project": {"memory_gb": "INTEGER NOT NULL DEFAULT 2", "max_parallel_coding": "INTEGER",
                               "auto_mention": "BOOLEAN NOT NULL DEFAULT 0",
-                              "voice_beta": "BOOLEAN NOT NULL DEFAULT 0"},
+                              "voice_beta": "BOOLEAN NOT NULL DEFAULT 0",
+                              "ssh_host_key": "VARCHAR NOT NULL DEFAULT ''"},
                   "chat": {"deleted_at": "DATETIME", "created_by": "INTEGER", "archived_at": "DATETIME"},
                   "turn": {"progress": "JSON", "waiting_for": "VARCHAR NOT NULL DEFAULT ''", "task_by": "INTEGER",
                            "bot_depth": "INTEGER NOT NULL DEFAULT 0", "resumes": "INTEGER NOT NULL DEFAULT 0",

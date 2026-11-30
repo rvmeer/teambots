@@ -32,7 +32,18 @@ RUN apt-get update && apt-get install -y --no-install-recommends xvfb x11vnc fon
     && rm -rf /var/lib/apt/lists/* && command -v Xvfb && command -v x11vnc
 COPY tb-browser /usr/local/bin/tb-browser
 RUN chmod 755 /usr/local/bin/tb-browser && tb-browser --help >/dev/null
-RUN useradd -m -u 1000 bot && mkdir /workspace && chown bot:bot /workspace
+# SSH for people (VS Code Remote-SSH, docs/decisions/028-vscode-via-ssh.md): sshd runs as user bot on port 2222
+# (sandbox/tb-sshd), only when sandboxd sets TB_SSH_LISTEN. No host keys in the image: each project gets its own in
+# the read-only volume /etc/tb-ssh, together with the members' public keys.
+RUN apt-get update && apt-get install -y --no-install-recommends openssh-server \
+    && rm -rf /var/lib/apt/lists/* /etc/ssh/ssh_host_* && command -v sshd && command -v ssh-keygen
+COPY sshd_config /etc/tb-sshd/sshd_config
+COPY tb-sshd /usr/local/bin/tb-sshd
+RUN chmod 644 /etc/tb-sshd/sshd_config && chmod 755 /usr/local/bin/tb-sshd && mkdir -m 755 /etc/tb-ssh
+# ~/.vscode-server is its own volume (tb-p<id>-vscode), so VS Code's server survives a new image; the folder exists
+# here so the new volume gets bot as owner.
+RUN useradd -m -u 1000 bot && mkdir /workspace /home/bot/.vscode-server \
+    && chown bot:bot /workspace /home/bot/.vscode-server
 USER bot
 WORKDIR /workspace
 CMD ["sleep", "infinity"]

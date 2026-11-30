@@ -1,0 +1,27 @@
+#!/bin/sh
+# SSH into the project computer for people (VS Code Remote-SSH), started by sandboxd as user bot.
+#   tb-sshd start <listen-address>   start sshd on port 2222 if it does not run yet and keys are set
+#   tb-sshd sessions                 number of logged-in SSH sessions (idle-stop counts them as use)
+#   tb-sshd stop [--sessions]        stop sshd; --sessions also closes every open session (a key was removed)
+# Keys and host key are in /etc/tb-ssh, a volume mounted read-only: the agent can not add keys.
+set -eu
+CONF=${TB_SSHD_CONFIG:-/etc/tb-sshd/sshd_config}
+KEYS=${TB_SSH_DIR:-/etc/tb-ssh}
+PID=/tmp/tb-sshd.pid
+running() { [ -s "$PID" ] && kill -0 "$(cat "$PID")" 2>/dev/null; }
+case "${1:-}" in
+  start)
+    addr=${2:?listen address}
+    if running; then echo running; exit 0; fi
+    if [ ! -s "$KEYS/authorized_keys" ] || [ ! -s "$KEYS/ssh_host_ed25519_key" ]; then echo "no keys"; exit 0; fi
+    ${TB_SSHD:-/usr/sbin/sshd} -f "$CONF" -o "ListenAddress=$addr" -E /tmp/tb-sshd.log
+    echo started ;;
+  sessions)
+    # Per logged-in connection sshd-session renames itself "sshd-session: bot@pts/0" or "... bot@notty".
+    n=$(pgrep -u "$(id -u)" -f '^sshd-session: [a-z]+@' | wc -l)
+    echo "$n" ;;
+  stop)
+    if running; then kill "$(cat "$PID")"; fi
+    if [ "${2:-}" = --sessions ]; then pkill -u "$(id -u)" -f '^sshd-session' || true; fi ;;
+  *) echo "usage: tb-sshd start <address> | sessions | stop" >&2; exit 2 ;;
+esac
