@@ -1,9 +1,13 @@
-"""deploy/selfhost local profile (compose.local.yml + local.sh): static checks, Docker is not needed here.
+"""Self-host configuration and installer checks, without a Docker daemon.
 
 The real smoke test is `sh deploy/selfhost/local.sh up` on a machine with Docker: it builds, starts and checks
 /healthz, the page and a development login through caddy."""
+import os
+import shutil
 import subprocess
 from pathlib import Path
+
+import pytest
 
 SELFHOST = Path(__file__).resolve().parent.parent / "deploy" / "selfhost"
 
@@ -26,3 +30,69 @@ def test_local_overlay_mounts_existing_mock_and_stays_on_localhost():
     assert (SELFHOST / mount).resolve().is_file()
     assert '"127.0.0.1:${TB_LOCAL_PORT:-8080}:80"' in overlay
     assert "compose.https.yml" not in (SELFHOST / "local.sh").read_text()
+
+
+def test_selfhost_enables_copilot_but_allows_an_override():
+    compose = (SELFHOST / "docker-compose.yml").read_text()
+    app = compose.split("\n  app:\n", 1)[1].split("\n  drawio:\n", 1)[0]
+    assert "TB_COPILOT_CLI: ${TB_COPILOT_CLI:-1}" in app
+    assert "TB_COPILOT_CLI=1" in (SELFHOST / ".env.example").read_text()
+
+
+@pytest.fixture
+def installer(tmp_path, monkeypatch):
+    directory = tmp_path / "selfhost"
+    directory.mkdir()
+    shutil.copy2(SELFHOST / "install.sh", directory)
+    shutil.copy2(SELFHOST / ".env.example", directory)
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    docker = bin_dir / "docker"
+    docker.write_text('#!/bin/sh\nprintf "%s\\n" "$*" >> "$DOCKER_CALLS"\n')
+    docker.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{bin_dir}:{os.environ['PATH']}")
+    monkeypatch.setenv("SKIP_FIREWALL", "1")
+    calls = tmp_path / "docker-calls"
+    monkeypatch.setenv("DOCKER_CALLS", str(calls))
+
+    def install(login):
+        settings = {
+            "TB_PUBLIC_URL": "https://bots.example.org",
+            "TB_SECRET_TEAMBOTS_ADMINS": "owner@example.org",
+            "TB_LLM_BASE_URL": "https://models.example.org",
+            "TB_LLM_API_KEY": "test-key",
+            "TB_MODELS": "test-deployment",
+            **login,
+        }
+        (directory / ".env").write_text("".join(f"{key}={value}\n" for key, value in settings.items()))
+        result = subprocess.run(["sh", str(directory / "install.sh")], capture_output=True, text=True, timeout=10)
+        return result, calls.read_text()
+
+    return install
+
+
+@pytest.mark.parametrize("login", [
+    {"TB_TENANT_ID": "tenant", "TB_CLIENT_ID": "client", "TB_SECRET_TEAMBOTS_ENTRA_CLIENT_SECRET": "test"},
+    {"TB_GOOGLE_CLIENT_ID": "client", "TB_SECRET_TEAMBOTS_GOOGLE_CLIENT_SECRET": "test"},
+    {"TB_SECRET_TEAMBOTS_GOOGLE_CLIENT_ID": "client", "TB_SECRET_TEAMBOTS_GOOGLE_CLIENT_SECRET": "test"},
+    {"TB_GITHUB_LOGIN_CLIENT_ID": "client", "TB_SECRET_TEAMBOTS_GITHUB_LOGIN_CLIENT_SECRET": "test"},
+    {"TB_SECRET_TEAMBOTS_GITHUB_LOGIN_CLIENT_ID": "client", "TB_SECRET_TEAMBOTS_GITHUB_LOGIN_CLIENT_SECRET": "test"},
+])
+def test_installer_accepts_each_complete_login_provider(installer, login):
+    result, calls = installer(login)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "compose build\n" in calls and "compose up -d --remove-orphans\n" in calls
+
+
+@pytest.mark.parametrize("login", [
+    {},
+    {"TB_TENANT_ID": "tenant", "TB_CLIENT_ID": "client"},
+    {"TB_GOOGLE_CLIENT_ID": "client"},
+    {"TB_SECRET_TEAMBOTS_GITHUB_LOGIN_CLIENT_SECRET": "test"},
+    {"TB_SECRET_TEAMBOTS_GITHUB_CLIENT_ID": "repo-client", "TB_SECRET_TEAMBOTS_GITHUB_CLIENT_SECRET": "test"},
+])
+def test_installer_refuses_missing_or_incomplete_login(installer, login):
+    result, calls = installer(login)
+    assert result.returncode == 2
+    assert "login: volledige Entra-, Google- of GitHub-configuratie" in result.stdout
+    assert "compose build" not in calls and "compose up" not in calls

@@ -32,10 +32,19 @@ gen TB_SECRET_TEAMBOTS_SECRET_KEY
 gen TB_SECRET_TEAMBOTS_MCP_KEY_PEPPER
 
 missing=""
-for k in TB_PUBLIC_URL TB_TENANT_ID TB_CLIENT_ID TB_SECRET_TEAMBOTS_ENTRA_CLIENT_SECRET TB_SECRET_TEAMBOTS_ADMINS \
-         TB_LLM_BASE_URL TB_LLM_API_KEY TB_MODELS; do
+for k in TB_PUBLIC_URL TB_SECRET_TEAMBOTS_ADMINS TB_LLM_BASE_URL TB_LLM_API_KEY TB_MODELS; do
   grep -q "^$k=..*" .env || missing="$missing $k"
 done
+has() { grep -q "^$1=..*" .env; }
+login=0
+if has TB_TENANT_ID && has TB_CLIENT_ID && has TB_SECRET_TEAMBOTS_ENTRA_CLIENT_SECRET; then login=1; fi
+if { has TB_GOOGLE_CLIENT_ID || has TB_SECRET_TEAMBOTS_GOOGLE_CLIENT_ID; } \
+   && has TB_SECRET_TEAMBOTS_GOOGLE_CLIENT_SECRET; then login=1; fi
+if { has TB_GITHUB_LOGIN_CLIENT_ID || has TB_SECRET_TEAMBOTS_GITHUB_LOGIN_CLIENT_ID; } \
+   && has TB_SECRET_TEAMBOTS_GITHUB_LOGIN_CLIENT_SECRET; then login=1; fi
+if [ "$login" = 0 ]; then
+  missing="$missing (login: volledige Entra-, Google- of GitHub-configuratie; zie .env.example)"
+fi
 if grep -q "example.nl\|<resource>" .env; then missing="$missing (voorbeeldwaarden)"; fi
 if [ -n "$missing" ]; then
   echo "Vul eerst in $DIR/.env in:$missing"

@@ -17,7 +17,7 @@ Het verschil met de Azure-VM ([uitrollen.md](uitrollen.md)): secrets staan als `
 
 - Linux met Docker en de compose-plugin, x86-64. Minimaal 2 vCPU, 4 GB RAM en 40 GB schijf; reken met 1 GB RAM per actieve projectcomputer (Chromium voor Scherm).
 - Een domeinnaam met een A-record naar de server (voor het certificaat).
-- **Login**: een Entra-app-registratie, in een willekeurige tenant. Redirect-URI `https://<domein>/auth/callback`, met een client secret. Andere loginproviders (Google, GitHub, OIDC) komen later.
+- **Login**: minstens één volledig ingestelde provider: Entra (tenant-id, client-id en secret), Google of GitHub (client-id en secret). Entra gebruikt `https://<domein>/auth/callback`; Google en GitHub hebben eigen callbacks. Zie [inloggen-google-github.md](inloggen-google-github.md). Een Google/GitHub-login levert geen Azure DevOps-token.
 - **Modellen**: een Azure AI Foundry- of Azure OpenAI-resource met een API-key. `TB_MODELS` noemt de deployments; namen die met `claude` beginnen gaan via de Anthropic-API, ook voor de coding-bots. OpenAI of Anthropic rechtstreeks werkt nog niet: de app gebruikt de Azure-paden (`/openai/deployments/...`).
 - Niet beschikbaar zonder Azure-identity: de automatische @mention (`TB_ROUTER_MODEL`), Spraak, de deploymentlijst uit ARM (vervangen door `TB_MODELS`) en Application Insights (zet zelf `APPLICATIONINSIGHTS_CONNECTION_STRING` als je dat wilt).
 
@@ -31,7 +31,7 @@ Het verschil met de Azure-VM ([uitrollen.md](uitrollen.md)): secrets staan als `
    ```sh
    sudo sh /opt/teambots/deploy/selfhost/install.sh
    ```
-   De eerste build duurt 5 tot 15 minuten (het projectimage bevat Chromium en Claude Code).
+   De eerste build duurt 5 tot 15 minuten (het projectimage bevat Chromium, Claude Code en Copilot CLI).
 4. Open `https://<domein>` en log in met een adres uit `TB_SECRET_TEAMBOTS_ADMINS`.
 
 Alleen poort 22, 80 en 443 hoeven open. De bridge voor coding-bots (8091) luistert alleen op het projectnetwerk.
@@ -39,6 +39,45 @@ Alleen poort 22, 80 en 443 hoeven open. De bridge voor coding-bots (8091) luiste
 **Bijwerken**: `cd /opt/teambots && git pull && sudo sh deploy/selfhost/install.sh`. Lopende beurten worden na de herstart hervat, net als op de VM.
 
 **Back-up**: de map `TB_DATA_PATH` (standaard `deploy/selfhost/data`: database en bestanden), `.env` (de `TB_SECRET_TEAMBOTS_SECRET_KEY` ontsleutelt opgeslagen tokens) en de Docker-volumes `tb-p<id>` (de werkmap van elke projectcomputer).
+
+### Hetzner: configuratie en controle
+
+Gebruik de bestaande `.env.example` en `install.sh`; een apart Hetzner-script of tweede env-template is niet nodig. Vul in `.env` je eigen domein, adminadres, modelendpoint, API-key en de **werkelijke deploymentnamen** in. `gpt-6.2-sol` en `claude-sonnet-5-5` zijn voorbeelden, geen deployments die de installer voor je aanmaakt.
+
+Voor Google of GitHub zijn dit de variabelen (laat de andere provider weg als je die niet gebruikt):
+
+```dotenv
+TB_SECRET_TEAMBOTS_GOOGLE_CLIENT_ID=<google-client-id>
+TB_SECRET_TEAMBOTS_GOOGLE_CLIENT_SECRET=<google-client-secret>
+TB_SECRET_TEAMBOTS_GITHUB_LOGIN_CLIENT_ID=<github-oauth-client-id>
+TB_SECRET_TEAMBOTS_GITHUB_LOGIN_CLIENT_SECRET=<github-oauth-client-secret>
+```
+
+Registreer `https://<domein>/auth/login/google/callback` en `https://<domein>/auth/login/github/callback` bij de betreffende provider. Standaard krijgen alleen admins, bekende accounts en mensen met een geldige uitnodiging toegang; `TB_LOGIN_ALLOW=@jouwdomein.nl` kan dat uitbreiden. Gebruik `*` alleen als open registratie bewust gewenst is.
+
+De GitHub App voor **repositorytoegang** is iets anders dan GitHub-login: daarvoor gebruik je `TB_SECRET_TEAMBOTS_GITHUB_CLIENT_ID`, `TB_SECRET_TEAMBOTS_GITHUB_CLIENT_SECRET` en `TB_SECRET_TEAMBOTS_GITHUB_APP_SLUG` (zie [github-app.md](github-app.md)).
+
+Voer na de installatie deze checklist uit op de echte server. Dit is een acceptatiechecklist, geen bewijs dat een Hetzner-installatie al is getest:
+
+- [ ] `docker compose ps` in `deploy/selfhost` toont de verwachte services; `curl -fsS https://<domein>/healthz` geeft `"ok"`.
+- [ ] HTTPS heeft een geldig certificaat; de browser toont de app zonder certificaatwaarschuwing.
+- [ ] Elke geconfigureerde loginprovider werkt, een niet-toegestaan nieuw account wordt geweigerd.
+- [ ] Een projectbot kan in zijn projectcomputer een bestand maken en teruglezen.
+- [ ] Een persoonlijke Copilot-bot werkt na de eigen device-login, op de juiste GitHub-host (zie hieronder).
+- [ ] Zoeken en de resultatenpagina werken; na opnieuw draaien van `install.sh` blijven projecten en logins behouden.
+- [ ] Back-up en herstel van de appdata, `.env`, projectvolumes en persoonlijke volumes zijn gecontroleerd.
+
+### Copilot (persoonlijke bots)
+
+De self-host-compose zet `TB_COPILOT_CLI=1` standaard aan; de CLI zit al in het sandbox-image. Met `TB_COPILOT_CLI=0` in `.env` en opnieuw draaien van `install.sh` zet je hem uit. Dat installeert geen Copilot-abonnement: elke gebruiker heeft een eigen geldig abonnement nodig.
+
+1. Voor een enterprise-host zet je eerst bijvoorbeeld `TB_GITHUB_HOSTS={"ictgroup.ghe.com": {}}` in `.env` en herstart je de app via `install.sh`. Voor github.com is dat niet nodig.
+2. Open in het project **Instellingen → Copilot** en log met de device-code in bij de gewenste GitHub-host.
+3. Maak een **persoonlijke** bot en kies een model van diezelfde host. `copilot:<model>` gebruikt github.com; `copilot:ictgroup.ghe.com/<model>` gebruikt ictgroup.ghe.com. Een login bij de ene host geldt niet voor de andere. Gebruik de modellen die het eigen abonnement aanbiedt; de standaardlijst zonder login bewijst geen toegang.
+
+De Copilot-login staat per persoon in diens eigen projectcomputer, niet in het gedeelde browserprofiel of als algemene app-secret. Bewaar bij een back-up ook de bijbehorende persoonlijke Docker-volumes naast de gedeelde projectvolumes; behandel die als secrets. Het vervangen van containers is geen reden om volumes te verwijderen.
+
+Copilot-login, Google/GitHub-login op de app en GitHub-repokoppeling zijn drie aparte verbindingen. Voor zelfgehoste projectbots blijft de Foundry-configuratie uit `.env.example` nodig; Copilot-modellen horen niet in `TB_MODELS`.
 
 ## B. Self-host-PaaS en NAS
 
