@@ -11,6 +11,8 @@ import base64
 import json
 import logging
 import os
+import re
+import tempfile
 import time
 from collections import defaultdict
 
@@ -24,12 +26,20 @@ RUNNING_CACHE_SECONDS = 10
 _running: dict[int, float] = {}  # project id -> when it was last seen running
 _memory_gb: dict[int, int] = {}  # project id -> memory in GB, sent by the app (default 2)
 _ensure_locks: dict[int, asyncio.Lock] = defaultdict(asyncio.Lock)  # one docker run per project at a time
+# Image per project from its devcontainer (app/devcontainer.py), sent by the app; "" is the standard image. A project
+# missing here (sandboxd restarted) keeps the devcontainer image its container has until the app sends it again.
+_images: dict[int, str] = {}
+_registry_tokens: dict[int, str] = {}  # ACR refresh token per project, for docker pull (about 3 hours)
+_pull_failed: dict[int, str] = {}  # project id -> devcontainer image that did not pull or start; runs the standard
+_personal_running: dict[tuple[int, int], float] = {}  # (project id, user id) -> when last seen running
+_personal_locks: dict[tuple[int, int], asyncio.Lock] = defaultdict(asyncio.Lock)
 
 
-async def docker(args: list[str], stdin: bytes | None = None, timeout: float = 60) -> ExecResult:
+async def docker(args: list[str], stdin: bytes | None = None, timeout: float = 60,
+                 env: dict[str, str] | None = None) -> ExecResult:
     proc = await asyncio.create_subprocess_exec(
         "docker", *args, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
-        stderr=asyncio.subprocess.STDOUT)
+        stderr=asyncio.subprocess.STDOUT, env={**os.environ, **env} if env else None)
     try:
         out, _ = await asyncio.wait_for(proc.communicate(stdin), timeout)
     except asyncio.TimeoutError:
@@ -46,8 +56,41 @@ def _name(project_id: int) -> str:
     return f"tb-p{project_id}"
 
 
+def _personal_name(project_id: int, user_id: int) -> str:
+    """The personal computer of a person in a project (personal bots, besluit 031)."""
+    user_id = int(user_id)
+    if user_id <= 0:
+        raise ValueError("ongeldige gebruiker")
+    return f"{_name(project_id)}-u{user_id}"
+
+
 def _image() -> str:
     return os.environ.get("TB_SANDBOX_IMAGE", "teambots-sandbox:latest")
+
+
+def _devcontainer_prefix() -> str:
+    """`<acr>/tb-devcontainer/`: the only repository sandboxd runs devcontainer images from. Empty: off."""
+    return os.environ.get("TB_DEVCONTAINER_PREFIX", "").strip()
+
+
+def _is_devcontainer(image: str, project_id: int | None = None) -> bool:
+    """Whether image is a devcontainer image built by TeamBots, and (with project_id) one of that project."""
+    prefix = _devcontainer_prefix()
+    if not prefix or not image.startswith(prefix):
+        return False
+    m = re.fullmatch(r"p(\d+):[A-Za-z0-9._-]{1,128}", image[len(prefix):])
+    return m is not None and (project_id is None or int(m.group(1)) == int(project_id))
+
+
+def _wanted(project_id: int, current: str = "") -> str:
+    """The image this project's computer should run. Unknown project: its current devcontainer image stays."""
+    if project_id in _images:
+        image = _images[project_id]
+    else:
+        image = current if _is_devcontainer(current, project_id) else ""
+    if not image or _pull_failed.get(project_id) == image:
+        return _image()
+    return image
 
 
 def _ssh_listen() -> str:
@@ -84,7 +127,7 @@ class DockerDirectSandbox(SandboxBase):
     def workspace(self, project_id: int) -> str:
         return "/workspace"
 
-    def _run_args(self, project_id: int) -> list[str]:
+    def _run_args(self, project_id: int, image: str | None = None) -> list[str]:
         name = _name(project_id)
         gb = _memory_gb.get(project_id, 2)
         mem, cpus = f"{gb}g", str(cpus_for_memory(gb))
@@ -97,7 +140,49 @@ class DockerDirectSandbox(SandboxBase):
         runtime = os.environ.get("TB_SANDBOX_RUNTIME", "")
         if runtime:
             args += ["--runtime", runtime]
+        return args + [image or _image(), "sleep", "infinity"]
+
+    def _personal_args(self, project_id: int, user_id: int) -> list[str]:
+        """Like the project computer, with the same workspace volume, but its own container and its own home for
+        the Copilot CLI login (volume per person, so one login holds for all projects). No SSH or VS Code."""
+        name, personal = _name(project_id), _personal_name(project_id, user_id)
+        args = ["run", "-d", "--init", "--name", personal, "--hostname", personal, "--memory", "2g",
+                "--memory-swap", "2g", "--cpus", "2", "--pids-limit", "512", "--cap-drop", "ALL",
+                "--security-opt", "no-new-privileges", "--network", os.environ.get("TB_SANDBOX_NETWORK", "tb-sandbox"),
+                "-v", f"{name}:/workspace", "-v", f"tb-u{int(user_id)}-copilot:/home/bot/.copilot",
+                "--label", "teambots=1", "--label", f"tb-personal-of={name}", "--restart", "no"]
+        runtime = os.environ.get("TB_SANDBOX_RUNTIME", "")
+        if runtime:
+            args += ["--runtime", runtime]
         return args + [_image(), "sleep", "infinity"]
+
+    async def _ensure_personal(self, project_id: int, user_id: int) -> str:
+        key, personal = (project_id, user_id), _personal_name(project_id, user_id)
+        async with _personal_locks[key]:
+            if time.monotonic() - _personal_running.get(key, -1e9) < RUNNING_CACHE_SECONDS:
+                return personal
+            state = await docker(["inspect", "-f", "{{.State.Running}} {{.Config.Image}}", personal], None, 30)
+            running, image = (state.output.split() + ["", ""])[:2]
+            if state.exit_code == 0 and running != "true" and image != _image():
+                await docker(["rm", personal], None, 60)  # an older image: recreate, the volumes stay
+                state = ExecResult("", 1)
+            if state.exit_code != 0:
+                r = await docker(self._personal_args(project_id, user_id), None, 120)
+            elif running != "true":
+                r = await docker(["start", personal], None, 60)
+            else:
+                r = ExecResult("", 0)
+            if r.exit_code != 0:
+                raise RuntimeError(f"kon je eigen computer niet starten: {r.output.strip()}")
+            _personal_running[key] = time.monotonic()
+        return personal
+
+    async def run_personal(self, project_id, user_id, argv, stdin, env, timeout) -> ExecResult:
+        personal = await self._ensure_personal(project_id, user_id)
+        args = ["exec", "-i", "-w", "/workspace"]
+        for k, v in env.items():
+            args += ["-e", f"{k}={v}"]
+        return await docker(args + [personal, *argv], stdin, timeout + 5)
 
     async def ensure(self, project_id: int) -> None:
         name = _name(project_id)
@@ -110,13 +195,22 @@ class DockerDirectSandbox(SandboxBase):
         state = await docker(["inspect", "-f", "{{.State.Running}} {{.Config.Image}} {{.HostConfig.Init}}", name],
                              None, 30)
         running, image, init = (state.output.split() + ["", "", ""])[:3]
-        if state.exit_code == 0 and running != "true" and (image != _image() or init != "true"):
-            # A stopped computer from an older release: recreate it with the current image and settings
-            # (the volume stays).
+        if state.exit_code == 0 and running != "true" and (image != _wanted(project_id, image) or init != "true"):
+            # A stopped computer from an older release or on another image: recreate it with the current image and
+            # settings (the volume stays).
             await docker(["rm", name], None, 60)
             state = ExecResult("", 1)
         if state.exit_code != 0:
-            r = await docker(self._run_args(project_id), None, 120)
+            wanted = _wanted(project_id, image)
+            if wanted != _image() and not await self._pull(project_id, wanted):
+                wanted = _image()
+            r = await docker(self._run_args(project_id, wanted), None, 120)
+            if r.exit_code != 0 and wanted != _image():
+                log.warning("%s: devcontainer image did not start, standard image instead: %s", name,
+                            r.output.strip()[-300:])
+                _pull_failed[project_id] = wanted
+                await docker(["rm", "-f", name], None, 60)
+                r = await docker(self._run_args(project_id), None, 120)
             if r.exit_code != 0:
                 raise RuntimeError(f"kon de projectcomputer niet starten: {r.output.strip()}")
             await self._start_sshd(name)
@@ -170,6 +264,39 @@ class DockerDirectSandbox(SandboxBase):
         except ValueError:
             return 0
 
+    async def _pull(self, project_id: int, image: str) -> bool:
+        """Make sure a devcontainer image is on this host: docker pull with the project's ACR token in a config of
+        its own, removed afterwards. False (and noted) when that fails: the computer starts on the standard image."""
+        if (await docker(["image", "inspect", "-f", "{{.Id}}", image], None, 30)).exit_code == 0:
+            _pull_failed.pop(project_id, None)
+            return True
+        token = _registry_tokens.get(project_id, "")
+        with tempfile.TemporaryDirectory(prefix="tb-pull-") as cfg:
+            if token:
+                auth = base64.b64encode(f"00000000-0000-0000-0000-000000000000:{token}".encode()).decode()
+                with open(os.path.join(cfg, "config.json"), "w") as f:
+                    json.dump({"auths": {image.split("/", 1)[0]: {"auth": auth}}}, f)
+            r = await docker(["pull", "-q", image], None, 900, {"DOCKER_CONFIG": cfg})
+        if r.exit_code != 0:
+            log.warning("tb-p%s: could not pull %s: %s", project_id, image, r.output.strip()[-300:])
+            _pull_failed[project_id] = image
+            return False
+        _pull_failed.pop(project_id, None)
+        return True
+
+    async def set_image(self, project_id: int, image: str, token: str = "") -> dict:
+        """The project's devcontainer image (empty: the standard image), from the app. Pulled right away, so the
+        restart onto it (idle.refresh_outdated_projects) is quick; the running computer is left alone."""
+        if image and not _is_devcontainer(image, project_id):
+            raise ValueError("image hoort niet bij dit project")
+        if token:
+            _registry_tokens[project_id] = token
+        if _images.get(project_id) != image:
+            _pull_failed.pop(project_id, None)
+        _images[project_id] = image
+        ok = await self._pull(project_id, image) if image else True
+        return {"pulled": ok}
+
     async def set_memory(self, project_id: int, gb: int) -> None:
         """Remembered for when the container is created; a running or stopped one is updated in place.
         The CPUs follow the memory (cpus_for_memory)."""
@@ -183,15 +310,20 @@ class DockerDirectSandbox(SandboxBase):
                 raise RuntimeError(f"kon het geheugen niet aanpassen: {r.output.strip()}")
 
     async def stop(self, project_id: int) -> None:
+        """Stops the project computer and the personal computers of its members."""
         _running.pop(project_id, None)
-        await docker(["stop", "-t", "5", _name(project_id)], None, 60)
+        name = _name(project_id)
+        for key in [k for k in _personal_running if k[0] == project_id]:
+            _personal_running.pop(key, None)
+        personal = (await docker(["ps", "-q", "--filter", f"label=tb-personal-of={name}"], None, 30)).output.split()
+        await docker(["stop", "-t", "5", name, *personal], None, 60)
 
     async def outdated(self, project_id: int) -> bool:
         """Whether the project computer runs on an older image than the current one. A stopped one gets the new
         image on its next start (ensure); a running one only after a stop."""
         state = await docker(["inspect", "-f", "{{.State.Running}} {{.Config.Image}}", _name(project_id)], None, 30)
         running, image = (state.output.split() + ["", ""])[:2]
-        return state.exit_code == 0 and running == "true" and image != _image()
+        return state.exit_code == 0 and running == "true" and image != _wanted(project_id, image)
 
     async def _git_worker(self, project_id, args, stdin) -> ExecResult:
         """A one-off container with the project's volume: the bots' processes cannot see the token."""
@@ -256,6 +388,9 @@ class DockerSandbox:
     async def set_memory(self, project_id, gb):
         await self._post("/memory", {"project_id": project_id, "gb": gb})
 
+    async def set_image(self, project_id, image, token="") -> dict:
+        return await self._post("/image", {"project_id": project_id, "image": image, "token": token}, 960)
+
     async def set_ssh_keys(self, project_id, keys) -> dict:
         return await self._post("/ssh_keys", {"project_id": project_id, "keys": keys})
 
@@ -268,6 +403,12 @@ class DockerSandbox:
     async def exec_in_session(self, project_id, bot_id, command, env, timeout, chat_id=None) -> ExecResult:
         r = await self._post("/exec_session", {"project_id": project_id, "bot_id": bot_id, "chat_id": chat_id,
                                                "command": command, "env": env, "timeout": timeout}, timeout + 60)
+        return ExecResult(**r)
+
+    async def run_personal(self, project_id, user_id, argv, stdin, env, timeout) -> ExecResult:
+        r = await self._post("/run_personal", {"project_id": project_id, "user_id": user_id, "argv": argv,
+                                               "stdin_b64": base64.b64encode(stdin or b"").decode(), "env": env,
+                                               "timeout": timeout}, timeout + 60)
         return ExecResult(**r)
 
     async def run(self, project_id, argv, stdin, env, timeout) -> ExecResult:

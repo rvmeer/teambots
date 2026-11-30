@@ -9,9 +9,9 @@ from fastapi import FastAPI
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
-from . import agent, auth, config, db, github_auth, telemetry
-from .api import (admin, bots, chats, discovery, docs, events, files, mcp_servers, models, overview, project_secrets,
-                  projects, schedules, scm, screen, skills, ssh_keys, tree, v1, voice)
+from . import agent, auth, config, db, github_auth, social_login, telemetry
+from .api import (admin, bots, chats, copilot_login, discovery, docs, events, files, mcp_servers, models, overview,
+                  project_secrets, projects, schedules, scm, screen, skills, ssh_keys, tree, v1, voice)
 from .mcp import keys as mcp_keys, oauth as mcp_oauth, server as mcp_server
 
 STATIC = Path(__file__).parent / "static"
@@ -39,6 +39,11 @@ async def _idle_loop():
             await refresh_outdated_projects(get_sandbox())
         except Exception:
             log.exception("idle check failed")
+        try:
+            from . import devcontainer
+            await devcontainer.check_all()
+        except Exception:
+            log.exception("devcontainer check failed")
         try:
             from .trace import purge_expired
             await asyncio.to_thread(purge_expired)
@@ -76,10 +81,14 @@ async def _lifespan(app: FastAPI):
     app.state.loop = asyncio.get_running_loop()
     await _send_memory_settings()
     app.state.ssh_resync = asyncio.create_task(_resync_ssh_keys())  # in the background: sandboxd may be restarting
+    from . import devcontainer
+    devcontainer.reset_interrupted()
+    app.state.devcontainers = asyncio.create_task(devcontainer.check_all())  # sandboxd learns the images again
     agent.accept_turns()
     resumed = agent.resume_unfinished_turns()
     if resumed:
         log.info("resumed %s turns after a restart", resumed)
+    docs.resume_waiting_asks()  # remarks whose next bot still waits for the one before it
     task = asyncio.create_task(_idle_loop())
     from . import workitems
     sync_task = asyncio.create_task(workitems.sync_loop())
@@ -115,7 +124,9 @@ def create_app() -> FastAPI:
     agent.abandon_unfinished_turns()
     app.include_router(auth.router)
     app.include_router(github_auth.router)
+    app.include_router(social_login.router)
     for module in (projects, project_secrets, mcp_servers, ssh_keys, admin, events, models, bots, chats, schedules,
+                   copilot_login,
                    files, docs, scm, tree, screen, v1, voice, overview, skills):
         app.include_router(module.router)
     app.include_router(v1.pages)
@@ -145,7 +156,14 @@ def create_app() -> FastAPI:
 
     @app.get("/api/config")
     def public_config():
-        return {"dev_login": config.DEV_LOGIN}
+        microsoft = ["microsoft"] if config.CLIENT_ID and config.TENANT_ID else []
+        return {"dev_login": config.DEV_LOGIN, "login_providers": microsoft + social_login.enabled()}
+
+    # The results page of a chat (plan docs/plans/chat-instellingen.md): a stable link that opens the app there.
+    @app.get("/p/{project_id}/c/{chat_id}/resultaten", include_in_schema=False)
+    def results_page(project_id: int, chat_id: int):
+        from fastapi.responses import RedirectResponse
+        return RedirectResponse(f"/?project={project_id}&chat={chat_id}&view=results", status_code=307)
 
     @app.get("/", include_in_schema=False)
     def index():

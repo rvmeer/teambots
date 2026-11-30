@@ -36,4 +36,6 @@ Elk besluit is een los bestand: context, besluit, gevolgen, en waar het in de co
 | [030](030-github-models-op-eigen-account.md) | *Achter vlag:* GitHub-modellen op het eigen GitHub-account van de aanspreker | 28-11 | Copilot-modellen |
 | [031](031-persoonlijke-bots.md) | *Achter vlag:* persoonlijke bots, alleen voor de eigenaar en op diens GitHub-account | 30-11 | Copilot-modellen |
 | [032](032-bots-wachten-niet-op-builds.md) | Bots wachten niet op builds; TeamBots wekt ze bij merge of mislukte build | 30-11 | wachten op builds |
-| [033](033-skills-per-bot.md) | Skills centraal per project, per bot te kiezen | 30-11 | skills support |
+| [033](033-copilot-cli-voor-persoonlijke-bots.md) | *Achter vlag:* persoonlijke bots op de eigen Copilot CLI, in een eigen computer | 30-11 | 333501 |
+| [034](034-devcontainer-projectcomputer.md) | Projectcomputer uit de devcontainer.json van een repo (ACR Tasks, vaste TeamBots-laag) | 30-11 | devcontainers |
+| [036](036-skills-per-bot.md) | Skills centraal per project, per bot te kiezen | 30-11 | skills support |

@@ -1,4 +1,4 @@
-# Besluit 033: skills centraal per project, per bot te kiezen
+# Besluit 036: skills centraal per project, per bot te kiezen
 
 - **Status:** gebouwd (Ralf, chat over skills support, 30-11)
 - **Code:** `app/skills.py`, `app/api/skills.py`, `BotSkill` en `Bot.skills_pending_all` in `app/db.py`, `renderSkills`/`skillDialog`/`fillSkillPick` in `app/static/app.js`

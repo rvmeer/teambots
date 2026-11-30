@@ -1,4 +1,4 @@
-# Besluit 029: geplande opdrachten als gewone berichten
+# Besluit 025: geplande opdrachten als gewone berichten
 
 - **Status:** genomen en gebouwd (Koen, #50 cron support, 27-11; gebouwd 28-11)
 - **Code:**

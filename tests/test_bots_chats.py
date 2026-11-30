@@ -35,6 +35,19 @@ def test_create_and_rename_chat(login):
     assert [c["name"] for c in a.get(f"/api/projects/{pid}/chats").json()] == ["algemeen", "design"]
 
 
+def test_drag_chats_into_order(login):
+    (a, b), pid, first = setup_project(login, "a@ict.nl", "b@ict.nl")
+    two = a.post(f"/api/projects/{pid}/chats", json={"name": "twee"}).json()["id"]
+    three = a.post(f"/api/projects/{pid}/chats", json={"name": "drie"}).json()["id"]
+    r = b.put(f"/api/projects/{pid}/chats/order", json={"ids": [three, first, 999999]})
+    assert r.status_code == 200 and [c["id"] for c in r.json()] == [three, first, two]
+    assert [c["name"] for c in a.get(f"/api/projects/{pid}/chats").json()] == ["drie", "algemeen", "twee"]
+    # a new chat comes last, also after reordering
+    a.post(f"/api/projects/{pid}/chats", json={"name": "vier"})
+    assert [c["name"] for c in a.get(f"/api/projects/{pid}/chats").json()][-1] == "vier"
+    assert login("c@ict.nl").put(f"/api/projects/{pid}/chats/order", json={"ids": []}).status_code == 404
+
+
 def test_model_must_be_a_foundry_deployment(login):
     (a,), pid, _ = setup_project(login, "a@ict.nl")
     r = a.post(f"/api/projects/{pid}/bots", json={"name": "x", "model": "../../openai/assistants?x=1#"})

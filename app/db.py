@@ -72,6 +72,12 @@ class Project(SQLModel, table=True):
     voice_beta: bool = False  # talk to bots through GPT-Live (voice.py); set by TeamBots admins
     github_models_org: Optional[str] = None  # GitHub Models calls billed to this organisation (llm.py); owner sets it
     ssh_host_key: str = ""  # public host key of the project computer's sshd (ssh_keys.py), for known_hosts
+    # Project computer from this repo's devcontainer.json (devcontainer.py); empty: the standard image. Admins set it.
+    devcontainer_repo: str = ""
+    devcontainer_image: str = ""  # last image built successfully; sandboxd runs it
+    devcontainer_key: str = ""  # hash of the .devcontainer of the last build (attempt); a change builds again
+    devcontainer_status: str = ""  # "" | building | ok | failed
+    devcontainer_error: str = ""  # why the last build failed, with the end of its log
 
 
 class ProjectSecret(SQLModel, table=True):
@@ -127,7 +133,7 @@ class Bot(SQLModel, table=True):
     auto_approve: bool = False
     scm_enabled: bool = False
     kind: str = "chat"  # "chat": TeamBots' own tool loop; "coding": a coding agent (engine) in the project computer
-    engine: str = ""    # for kind "coding": "claude-code"
+    engine: str = ""    # for kind "coding": "claude-code", "opencode", or personal "copilot"
     # Bots from before skills existed get every skill of the project once (skills.migrate); a new bot starts without.
     skills_pending_all: bool = False
     # A personal bot: only this person sees, sets and addresses it, and it runs on their own GitHub account
@@ -152,8 +158,24 @@ class Chat(SQLModel, table=True):
     name: str
     created_by: Optional[int] = Field(default=None, foreign_key="user.id")  # None for chats from before this column
     archived_at: Optional[datetime] = None  # read-only and listed apart; can be brought back
+    sort: int = 0  # place in the sidebar, the same for every member; dragged into order (api/chats.py)
     deleted_at: Optional[datetime] = None
     created_at: datetime = Field(default_factory=now)
+    # What the chat is for and what it must deliver (chat_notes.py); only people change it, every bot gets it.
+    intent: str = ""
+    # Running notes of people and bots, e.g. merged PRs or a summary; bots append without approval.
+    notes: str = ""
+    notes_updated_at: Optional[datetime] = None
+    notes_updated_by: Optional[int] = Field(default=None, foreign_key="user.id")
+    notes_updated_by_bot: Optional[int] = Field(default=None, foreign_key="bot.id")
+
+
+def next_chat_sort(session: Session, project_id: int) -> int:
+    """A new chat comes last in the sidebar, also after chats were dragged into another order."""
+    from sqlalchemy import func
+    from sqlmodel import select
+    top = session.exec(select(func.max(Chat.sort)).where(Chat.project_id == project_id)).one()
+    return (top or 0) + 1
 
 
 class Message(SQLModel, table=True):
@@ -381,7 +403,9 @@ class PushAllow(SQLModel, table=True):
 class DocComment(SQLModel, table=True):
     """A remark on lines of a .md file in the editor. The first row of a thread has thread_id None and holds the
     anchor (lines and the quoted text, so it can follow the text when the file changes) and the status; replies
-    point to it. A row that asked a bot carries the bot, its turn and the snapshot taken just before."""
+    point to it. A row that asked a bot carries the bot, its turn and the snapshot taken just before; a row with a
+    bot but no snapshot yet waits for an earlier bot in the same thread (several bots work one after another). Such
+    a row has no body when it belongs to the remark above it that named more than one bot."""
     id: Optional[int] = Field(default=None, primary_key=True)
     project_id: int = Field(foreign_key="project.id", index=True)
     path: str = Field(index=True)
@@ -389,6 +413,7 @@ class DocComment(SQLModel, table=True):
     line_start: int = 0
     line_end: int = 0
     quote: str = ""
+    excerpt: str = ""  # the text selected in the preview, within the quoted lines (first row of a thread only)
     body: str = ""
     author_user_id: int = Field(foreign_key="user.id")
     bot_id: Optional[int] = Field(default=None, foreign_key="bot.id")
@@ -485,18 +510,29 @@ class ChatWorkItem(SQLModel, table=True):
 
 
 class ChatDeliverable(SQLModel, table=True):
-    """What a chat delivers and keeps up to date (deliverables.py): a cost overview, documentation, a diagram. At most
-    one per chat; bots get its brief in their prompt and update the file when their work touches it."""
+    """What a chat delivers and keeps up to date (deliverables.py): a cost overview, documentation, a diagram, a link
+    to an app. A chat has any number ("Resultaten"); bots get their briefs in their prompt and update them when their
+    work touches them."""
     id: Optional[int] = Field(default=None, primary_key=True)
     project_id: int = Field(foreign_key="project.id", index=True)
-    chat_id: int = Field(foreign_key="chat.id", unique=True)
+    chat_id: int = Field(foreign_key="chat.id", index=True)
     title: str
-    path: str  # relative to /workspace; under repos/<repo>/ it is a repo file, changed through a pull request
+    kind: str = "file"  # file | url
+    path: str = ""  # kind file: relative to /workspace; under repos/<repo>/ a repo file, changed through a pull request
+    url: str = ""   # kind url: the app or page (http/https)
+    sort: int = 0
+    updated_turn_id: Optional[int] = None  # the bot turn that last set it
     brief: str = ""  # what it must contain and where the data comes from: the instruction for every update
     set_by: int = Field(foreign_key="user.id")
     set_by_bot: Optional[int] = Field(default=None, foreign_key="bot.id")
     created_at: datetime = Field(default_factory=now)
-    updated_at: datetime = Field(default_factory=now)
+    updated_at: datetime = Field(default_factory=now)  # title, path or brief changed
+    # The file itself (deliverables.observe): sha256 of what was last seen ("" = not looked yet, "-" = missing), and
+    # who changed it and when: a person, or a bot working for that person.
+    sha256: str = ""
+    changed_at: Optional[datetime] = None
+    changed_by: Optional[int] = Field(default=None, foreign_key="user.id")
+    changed_by_bot: Optional[int] = Field(default=None, foreign_key="bot.id")
 
 
 class PrWatch(SQLModel, table=True):
@@ -586,8 +622,16 @@ _ADDED_COLUMNS = {"membership": {"handle": "VARCHAR NOT NULL DEFAULT ''",
                   "project": {"memory_gb": "INTEGER NOT NULL DEFAULT 2", "max_parallel_coding": "INTEGER",
                               "auto_mention": "BOOLEAN NOT NULL DEFAULT 0",
                               "voice_beta": "BOOLEAN NOT NULL DEFAULT 0", "github_models_org": "VARCHAR",
-                              "ssh_host_key": "VARCHAR NOT NULL DEFAULT ''"},
-                  "chat": {"deleted_at": "DATETIME", "created_by": "INTEGER", "archived_at": "DATETIME"},
+                              "ssh_host_key": "VARCHAR NOT NULL DEFAULT ''",
+                              "devcontainer_repo": "VARCHAR NOT NULL DEFAULT ''",
+                              "devcontainer_image": "VARCHAR NOT NULL DEFAULT ''",
+                              "devcontainer_key": "VARCHAR NOT NULL DEFAULT ''",
+                              "devcontainer_status": "VARCHAR NOT NULL DEFAULT ''",
+                              "devcontainer_error": "VARCHAR NOT NULL DEFAULT ''"},
+                  "chat": {"deleted_at": "DATETIME", "created_by": "INTEGER", "archived_at": "DATETIME",
+                           "intent": "VARCHAR NOT NULL DEFAULT ''", "notes": "VARCHAR NOT NULL DEFAULT ''",
+                           "notes_updated_at": "DATETIME", "notes_updated_by": "INTEGER",
+                           "notes_updated_by_bot": "INTEGER", "sort": "INTEGER NOT NULL DEFAULT 0"},
                   "turn": {"progress": "JSON", "waiting_for": "VARCHAR NOT NULL DEFAULT ''", "task_by": "INTEGER",
                            "bot_depth": "INTEGER NOT NULL DEFAULT 0", "resumes": "INTEGER NOT NULL DEFAULT 0",
                            "bridge_key": "VARCHAR NOT NULL DEFAULT ''", "cc_offset": "INTEGER NOT NULL DEFAULT 0",
@@ -596,7 +640,34 @@ _ADDED_COLUMNS = {"membership": {"handle": "VARCHAR NOT NULL DEFAULT ''",
                            "agents_md_hash": "VARCHAR NOT NULL DEFAULT ''",
                            "otel_trace_id": "VARCHAR NOT NULL DEFAULT ''", "error": "VARCHAR NOT NULL DEFAULT ''"},
                   "usertoken": {"account": "VARCHAR NOT NULL DEFAULT ''", "host": "VARCHAR NOT NULL DEFAULT ''"},
-                  "mcpaudit": {"oauth_grant_id": "INTEGER"}}
+                  "mcpaudit": {"oauth_grant_id": "INTEGER"},
+                  "doccomment": {"excerpt": "VARCHAR NOT NULL DEFAULT ''"},
+                  "chatdeliverable": {"sha256": "VARCHAR NOT NULL DEFAULT ''", "changed_at": "DATETIME",
+                                      "changed_by": "INTEGER", "changed_by_bot": "INTEGER",
+                                      "kind": "VARCHAR NOT NULL DEFAULT 'file'", "url": "VARCHAR NOT NULL DEFAULT ''",
+                                      "sort": "INTEGER NOT NULL DEFAULT 0", "updated_turn_id": "INTEGER"}}
+
+
+def _drop_unique_chat_id(con) -> None:
+    """ChatDeliverable.chat_id was unique (one result per chat); now a chat has several. SQLite cannot drop a
+    constraint, so the table is built again with the same rows."""
+    from sqlalchemy import inspect, text
+    insp = inspect(con)
+    uniques = [u for u in insp.get_unique_constraints("chatdeliverable") if u["column_names"] == ["chat_id"]]
+    if not uniques:
+        return
+    if con.dialect.name != "sqlite":
+        for u in uniques:
+            con.execute(text(f'ALTER TABLE chatdeliverable DROP CONSTRAINT "{u["name"]}"'))
+        return
+    cols = [c["name"] for c in insp.get_columns("chatdeliverable")]
+    con.execute(text("ALTER TABLE chatdeliverable RENAME TO chatdeliverable_old"))
+    for ix in insp.get_indexes("chatdeliverable_old"):
+        con.execute(text(f'DROP INDEX IF EXISTS "{ix["name"]}"'))
+    SQLModel.metadata.tables["chatdeliverable"].create(con)
+    keep = ", ".join(c for c in cols if c in SQLModel.metadata.tables["chatdeliverable"].c)
+    con.execute(text(f"INSERT INTO chatdeliverable ({keep}) SELECT {keep} FROM chatdeliverable_old"))
+    con.execute(text("DROP TABLE chatdeliverable_old"))
 
 
 def init_db() -> None:
@@ -609,6 +680,7 @@ def init_db() -> None:
             for name, ddl in columns.items():
                 if name not in have:
                     con.execute(text(f"ALTER TABLE {table} ADD COLUMN {name} {ddl}"))
+        _drop_unique_chat_id(con)
         # Ownership moved from Project.owner_id to Membership.role: a project without an owner membership gets its
         # creator back as owner. Afterwards the rules (access.set_owner) keep at least one owner.
         con.execute(text(

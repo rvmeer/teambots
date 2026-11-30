@@ -44,3 +44,10 @@ ROUTER_THRESHOLD_HUMAN = float(os.environ.get("TB_ROUTER_THRESHOLD_HUMAN", "0.75
 ROUTER_THRESHOLD_BOT = float(os.environ.get("TB_ROUTER_THRESHOLD_BOT", "0.85"))  # a bot starts work at once
 ROUTER_MARGIN = float(os.environ.get("TB_ROUTER_MARGIN", "0.2"))  # lead of the top choice over number two
 ROUTER_TIMEOUT = float(os.environ.get("TB_ROUTER_TIMEOUT", "3"))  # seconds; on timeout the message goes as is
+# Project computer from a repo's devcontainer.json (app/devcontainer.py, decision 034): images are built with ACR
+# Tasks in this registry (resource id and login server, set by deploy.sh). Empty: the setting is not offered.
+ACR_ID = os.environ.get("TB_ACR_ID", "")
+ACR_SERVER = os.environ.get("TB_ACR_SERVER", "")
+# Registries the app may fetch devcontainer features from (OCI); other features make the build fail.
+DEVCONTAINER_FEATURE_REGISTRIES = [h.strip() for h in os.environ.get(
+    "TB_DEVCONTAINER_FEATURE_REGISTRIES", "ghcr.io,mcr.microsoft.com").split(",") if h.strip()]

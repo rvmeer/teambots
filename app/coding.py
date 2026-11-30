@@ -1,4 +1,4 @@
-"""Coding bots: a turn runs a coding agent (Claude Code) in the project computer instead of TeamBots' own
+"""Coding bots: a turn runs Claude Code or OpenCode in the project computer instead of TeamBots' own
 tool loop.
 
 `claude -p` runs in the background in the project container and writes stream-json to
@@ -7,6 +7,7 @@ result becomes the bot's reply. In-between texts, thinking, tool heartbeats and 
 or TodoWrite in older versions) become the turn's progress for the run bar (see db.Turn.progress).
 Claude Code reaches the AI Foundry and TeamBots (approvals, DevOps) only through the bridge, with a token that is
 valid for this turn alone (see bridge.py).
+OpenCode uses the same runner, with its config, approval plugin and event normalization in opencode.py.
 
 Coding runs of a project share its computer, so at most `coding_limit(project)` of them run at the same time;
 the rest wait for a free slot (agent.py). Each chat works in its own git worktree (sandbox/tb-worktree).
@@ -24,10 +25,11 @@ from zoneinfo import ZoneInfo
 
 from sqlmodel import Session, select
 
-from . import bridge, config, db, people, project_secrets, telemetry, tools, trace, usage
+from . import bridge, config, copilot, db, llm, opencode, people, project_secrets, telemetry, tools, trace, usage
 from .sandbox.base import cpus_for_memory
 
 BRIDGE_URL = os.environ.get("TB_BRIDGE_URL", f"http://172.30.0.1:{bridge.PORT}")
+RUN_ROOT = "/tmp/tb-cc"
 POLL_SECONDS = 1.0
 MAX_MINUTES = 90
 OUTPUT_LIMIT = 4000  # characters of a tool result kept on its step message
@@ -152,6 +154,8 @@ def _system(session: Session, ctx: tools.TurnContext, workspace: str, skills_sec
              "## Team (people in this project)\n" + "\n".join(
                  f"- {u.name or u.email} (@{m.handle})" + (f": {m.description}" if m.description else "")
                  for u, m in members)]
+    if ctx.bot.engine == "copilot":
+        parts.insert(1, copilot.TOOLS_NOTE)
     if ctx.task_owner is not None:
         parts.append(people.continuation_note(members, ctx.requester, ctx.task_owner))
     if ctx.bot.instructions.strip():
@@ -165,7 +169,10 @@ def _system(session: Session, ctx: tools.TurnContext, workspace: str, skills_sec
     items = workitems.prompt(session, ctx.bot, ctx.project, ctx.chat.id)
     if items:
         parts.append(items)
-    from . import deliverables
+    from . import chat_notes, deliverables
+    chat = session.get(db.Chat, ctx.chat.id)
+    if chat is not None:
+        parts.append(chat_notes.prompt(chat))
     parts.append(deliverables.prompt(session, ctx.chat.id))
     now = datetime.now(ZoneInfo(config.TIMEZONE))
     parts.append(f"Current date and time: {now:%A %d %B %Y %H:%M} ({config.TIMEZONE}).")
@@ -311,14 +318,31 @@ def _record_result(model: str, event: dict) -> None:
 
 
 async def _sh(ctx: tools.TurnContext, script: str, stdin: bytes | None = None, timeout: float = 60):
+    """In the project computer; a Copilot bot (personal, besluit 033) works in its owner's own computer."""
+    if ctx.bot.engine == "copilot":
+        return await ctx.sandbox.run_personal(ctx.project.id, ctx.bot.owner_user_id, ["sh", "-c", script], stdin, {},
+                                              timeout)
     return await ctx.sandbox.run(ctx.project.id, ["sh", "-c", script], stdin, {}, timeout)
+
+
+def _copilot_setup(ctx: tools.TurnContext, d: str, workspace: str, token: str, resume: str | None) -> tuple[str, list]:
+    """run.sh and the files of a Copilot run (copilot.py): the bridge's MCP tools and the approval hook."""
+    host, _ = copilot.parse(ctx.bot.model)
+    script = copilot.script(host, workspace, ctx.bot.model, d, resume,
+                            {"TB_CHAT_ID": str(ctx.chat.id), "TB_BOT_HANDLE": ctx.bot.handle})
+    mcp = {"mcpServers": {"teambots": {"type": "http", "url": f"{BRIDGE_URL}/mcp", "tools": ["*"],
+                                       "headers": {"Authorization": f"Bearer {token}"}}}}
+    files = [("mcp.json", json.dumps(mcp)), ("hooks.json", json.dumps(copilot.hooks(MAX_MINUTES * 60 + 120))),
+             ("permission.py", copilot.PERMISSION_HOOK), ("max_wait", str(MAX_WAIT_SECONDS)),
+             ("bridge_url", BRIDGE_URL), ("tb_mcp.py", copilot.MCP_CLIENT), ("run.sh", script)]
+    return script, files
 
 
 async def run(session: Session, ctx: tools.TurnContext, cancel: asyncio.Event) -> str:
     from . import agent
     from .agent import add_message, set_progress, _publish_message
     pid, bot = ctx.project.id, ctx.bot
-    d = f"/tmp/tb-cc/{ctx.turn.id}"
+    d = f"{RUN_ROOT}/{ctx.turn.id}"
     # After an app restart, take over a claude that kept running (or already ended) in the project computer:
     # its output is read on from where the previous app process stopped, and its bridge token is accepted again.
     reattach = bool(ctx.turn.resumes and ctx.turn.bridge_key) and (await _sh(
@@ -335,9 +359,20 @@ async def run(session: Session, ctx: tools.TurnContext, cancel: asyncio.Event) -
     workspace = ctx.sandbox.workspace(pid) if hasattr(ctx.sandbox, "workspace") else "/workspace"
     stored = session.exec(select(db.CodingSession).where(db.CodingSession.bot_id == bot.id,
                                                          db.CodingSession.chat_id == ctx.chat.id)).first()
-    conf = f"{workspace}/.teambots/claude"  # on the volume, so sessions survive a recreated container
+    is_copilot = bot.engine == "copilot"
     resume = stored.session_id if stored else None
-    if resume and (await _sh(ctx, f"find {shlex.quote(conf)}/projects -name {shlex.quote(resume + '.jsonl')} "
+    if is_copilot:  # the owner's own Copilot CLI, in their own computer (copilot.py)
+        conf = copilot.home(copilot.parse(bot.model)[0])
+        if resume and (await _sh(ctx, f"test -d {conf}/session-state/{shlex.quote(resume)}")).exit_code:
+            resume = None
+        files = _copilot_setup(ctx, d, workspace, token, resume)[1]
+        return await _run_copilot(session, ctx, cancel, d, key, reattach, stored, resume, workspace, conf, files)
+    is_opencode = bot.engine == "opencode"
+    label = "OpenCode" if is_opencode else "Claude Code"
+    conf = f"{workspace}/.teambots/{'opencode' if is_opencode else 'claude'}"
+    if is_opencode and resume and not reattach and (await _sh(ctx, opencode.session_exists(conf, resume))).exit_code:
+        resume = None
+    if not is_opencode and resume and (await _sh(ctx, f"find {shlex.quote(conf)}/projects -name {shlex.quote(resume + '.jsonl')} "
                                   "2>/dev/null | grep -q .")).exit_code:
         resume = None  # Claude Code no longer has that session: start a new one with the chat as context
     flags = ["--output-format", "stream-json", "--verbose", "--model", bot.model, "--mcp-config", f"{d}/mcp.json"]
@@ -363,11 +398,36 @@ async def run(session: Session, ctx: tools.TurnContext, cancel: asyncio.Event) -
         {"type": "command", "command": f"python3 {d}/no_wait.py {MAX_WAIT_SECONDS}", "timeout": 10}]}]}}
     mcp = {"mcpServers": {"teambots": {"type": "http", "url": f"{BRIDGE_URL}/mcp",
                                        "headers": {"Authorization": f"Bearer {token}"}}}}
+    files = [("mcp.json", json.dumps(mcp)), ("settings.json", json.dumps(settings)), ("no_wait.py", NO_WAIT_HOOK)]
+    events = opencode.Events() if is_opencode else None
+    if is_opencode and not reattach:
+        try:
+            info = next((m for m in await llm.list_deployments() if m.name == bot.model), None)
+            if info is None:
+                raise RuntimeError(f"OpenCode-model {bot.model} is niet meer beschikbaar in AI Foundry")
+            oc_config = opencode.configuration(info, BRIDGE_URL, token, d)
+            script = opencode.script(workspace, d, conf, BRIDGE_URL, bot.model, resume, ctx.chat.id, bot.handle)
+            files = [("opencode.json", json.dumps(oc_config)), ("permission.mjs", opencode.PERMISSION_PLUGIN)]
+        except BaseException:
+            bridge.drop(key)
+            raise
     steps: dict[str, db.Message] = {}
     calls: dict[str, db.ToolCall] = {}  # tool_use id -> its row in the trace (trace.py)
     final, session_id, offset, buffer = None, None, 0, ""
     if reattach:
         offset = ctx.turn.cc_offset
+        if events:
+            previous = (await _sh(ctx, f"head -c {offset} {d}/out.jsonl 2>/dev/null")).output
+            for line in previous.splitlines():
+                try:
+                    for event in events.handle(json.loads(line)):
+                        if event.get("type") == "result":
+                            final = event.get("result") or ""
+                            if event.get("is_error"):
+                                ctx.turn.error = final[:2000]
+                except ValueError:
+                    continue
+            session_id = events.session_id
         for m in session.exec(select(db.Message).where(db.Message.turn_id == ctx.turn.id, db.Message.kind == "step")):
             if (m.meta or {}).get("tool_use_id"):
                 steps[m.meta["tool_use_id"]] = m
@@ -376,6 +436,8 @@ async def run(session: Session, ctx: tools.TurnContext, cancel: asyncio.Event) -
             if c.tool_use_id:
                 calls[c.tool_use_id] = c
     progress = Progress((ctx.turn.progress or {}).get("started"))
+    if is_opencode:
+        progress.set(activity="start OpenCode…")
     note = None  # the latest in-between text; it becomes a step once more work follows (else it is the answer)
     try:
         if not reattach:
@@ -383,9 +445,8 @@ async def run(session: Session, ctx: tools.TurnContext, cancel: asyncio.Event) -
             system = _system(session, ctx, workspace, await agent.skills_prompt(session, ctx))
             if ctx.turn.resumes:  # resumed, but its claude was gone: a new run that knows what was done
                 system += "\n\n" + agent.resume_note(session, ctx.turn)
-            for name, data in (("prompt.txt", _prompt(session, ctx, fresh=resume is None)), ("system.txt", system),
-                               ("mcp.json", json.dumps(mcp)), ("settings.json", json.dumps(settings)),
-                               ("no_wait.py", NO_WAIT_HOOK), ("run.sh", script)):
+            for name, data in [("prompt.txt", _prompt(session, ctx, fresh=resume is None)), ("system.txt", system),
+                               *files, ("run.sh", script)]:
                 await _sh(ctx, f"cat > {d}/{name}", data.encode())
             # A new session (process group), so a stop ends claude and everything it started. python3 is in the
             # sandbox image and works the same on a development machine without setsid.
@@ -409,11 +470,14 @@ async def run(session: Session, ctx: tools.TurnContext, cancel: asyncio.Event) -
             offset += len(chunk.encode("utf-8", "surrogateescape"))
             buffer += chunk
             *lines, buffer = buffer.split("\n")
+            parsed = []
             for line in lines:
                 try:
                     event = json.loads(line)
                 except ValueError:
                     continue
+                parsed.extend(events.handle(event) if events else [event])
+            for event in parsed:
                 session_id = event.get("session_id") or session_id
                 kind = event.get("type")
                 if kind == "tool_progress":
@@ -462,7 +526,8 @@ async def run(session: Session, ctx: tools.TurnContext, cancel: asyncio.Event) -
                     final = event.get("result") or ""
                     if not final and event.get("is_error"):
                         err = (await _sh(ctx, f"tail -c 1500 {d}/err.log 2>/dev/null")).output.strip()
-                        final = "Claude Code stopte met een fout." + (f"\n\n```\n{err}\n```" if err else "")
+                        final = f"{label} stopte met een fout." + (f"\n\n```\n{err}\n```" if err else "")
+                    if event.get("is_error"):
                         ctx.turn.error = final[:2000]
             read = offset - len(buffer.encode("utf-8", "surrogateescape"))  # up to the last whole line
             if read != ctx.turn.cc_offset:
@@ -475,7 +540,8 @@ async def run(session: Session, ctx: tools.TurnContext, cancel: asyncio.Event) -
             if done and final is None and not chunk:
                 telemetry.trace.get_current_span().set_attribute("teambots.coding.exit_code", exit_code)
                 err = (await _sh(ctx, f"tail -c 1500 {d}/err.log 2>/dev/null")).output.strip()
-                final = (_oom_text(ctx.project) if exit_code == str(OOM_EXIT) else "Claude Code stopte zonder antwoord."
+                final = (_oom_text(ctx.project).replace("Claude Code", label) if exit_code == str(OOM_EXIT)
+                         else f"{label} stopte zonder antwoord."
                          ) + (f"\n\n```\n{err}\n```" if err else "")
                 ctx.turn.error = final[:2000]
             if final is not None and (done or not chunk):
@@ -506,5 +572,148 @@ async def run(session: Session, ctx: tools.TurnContext, cancel: asyncio.Event) -
                 # end them all so they cannot pile up across turns.
                 await _sh(ctx, f"test -s {d}/pid && python3 -c {shlex.quote(KILL_SESSION)} $(cat {d}/pid); "
                                f"rm -rf {d}")
+            except Exception:
+                pass
+
+
+def _copilot_auth_failed(err: str) -> bool:
+    return bool(re.search(r"Authentication failed|not logged in|/login|Copilot Requests|401", err or "", re.I))
+
+
+async def _run_copilot(session: Session, ctx: tools.TurnContext, cancel: asyncio.Event, d: str, key: str,
+                       reattach: bool, stored, resume: str | None, workspace: str, home: str, files: list) -> str:
+    """A turn of a personal bot on the owner's Copilot CLI (copilot.py): the same background run, polling, steps and
+    restart survival as Claude Code in `run`, with the CLI's own JSONL events."""
+    from . import agent
+    from .agent import _publish_message, _record_questions, add_message, on_bot_message, set_progress
+    pid, bot = ctx.project.id, ctx.bot
+    steps: dict[str, db.Message] = {}
+    calls: dict[str, db.ToolCall] = {}
+    state = {"note": None}
+    progress = Progress((ctx.turn.progress or {}).get("started"))
+    progress.set(activity="start Copilot…")
+
+    def on_text(text: str) -> None:
+        state["note"] = text
+        progress.note(text)
+
+    def on_tool(tool_id: str, name: str, args: dict) -> None:
+        if state["note"]:
+            add_message(session, pid, chat_id=ctx.chat.id, author_bot_id=bot.id, turn_id=ctx.turn.id, kind="step",
+                        content=state["note"], meta={"note": True, "tool": "", "args": {}, "output": ""})
+            state["note"] = None
+        progress.tool_use(tool_id, name, args)
+        steps[tool_id] = add_message(session, pid, chat_id=ctx.chat.id, author_bot_id=bot.id, turn_id=ctx.turn.id,
+                                     kind="step", content=f"{name}: {tools.summary(args, 200)}",
+                                     meta={"tool": name, "args": args, "output": "", "tool_use_id": tool_id})
+        calls[tool_id] = trace.start_tool_call(session, ctx.turn.id, pid, name, args, tool_id, steps[tool_id].id)
+
+    def on_result(tool_id: str, out: str, is_error: bool) -> None:
+        progress.tool_result(tool_id, out)
+        trace.finish_tool_call(session, calls.pop(tool_id, None), pid, "error" if is_error else "ok", out)
+        step = steps.get(tool_id)
+        if step is not None:
+            step.meta = {**step.meta, "output": project_secrets.mask(session, pid, out[:OUTPUT_LIMIT])}
+            session.add(step)
+            session.commit()
+            _publish_message(session, pid, step, "message_update")
+
+    events = copilot.Events(on_tool, on_result, on_text, progress.thinking)
+    final, offset, buffer = None, 0, ""
+    if reattach:
+        offset = ctx.turn.cc_offset
+        for m in session.exec(select(db.Message).where(db.Message.turn_id == ctx.turn.id, db.Message.kind == "step")):
+            if (m.meta or {}).get("tool_use_id"):
+                steps[m.meta["tool_use_id"]] = m
+        for c in session.exec(select(db.ToolCall).where(db.ToolCall.turn_id == ctx.turn.id,
+                                                        db.ToolCall.status == "running")):
+            if c.tool_use_id:
+                calls[c.tool_use_id] = c
+    try:
+        if not reattach:
+            if (await _sh(ctx, f"test -f {home}/{copilot.MARKER}")).exit_code:
+                host = copilot.parse(bot.model)[0]
+                final = (f"Ik draai op jouw eigen Copilot-account op {host}, maar je bent daar nog niet ingelogd in "
+                         "TeamBots. Log in via Instellingen → Copilot (inloggen met een code) en spreek me daarna "
+                         "opnieuw aan.")
+                ctx.turn.error = final
+            else:
+                await _sh(ctx, f"rm -rf {d} && mkdir -p {d} && chmod 700 {d}")
+                system = _system(session, ctx, workspace)
+                if ctx.turn.resumes:
+                    system += "\n\n" + agent.resume_note(session, ctx.turn)
+                prompt = _prompt(session, ctx, fresh=resume is None)
+                # The CLI has no flag for extra system instructions: they lead the prompt (and stay in a resumed
+                # session's history).
+                for name, data in [("prompt.txt", f"{system}\n\n---\n\n{prompt}")] + files:
+                    await _sh(ctx, f"cat > {d}/{name}", data.encode())
+                await _sh(ctx, "python3 -c 'import subprocess, sys; print(subprocess.Popen([\"sh\", \"-c\", sys.argv[1]], "
+                               "start_new_session=True, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, "
+                               "stderr=subprocess.DEVNULL).pid)' "
+                               + shlex.quote(f"sh {d}/run.sh; echo $? > {d}/exit") + f" > {d}/pid")
+        deadline = time.monotonic() + MAX_MINUTES * 60
+        while final is None:
+            if cancel.is_set() or time.monotonic() > deadline:
+                await _sh(ctx, f"kill -TERM -- -$(cat {d}/pid) 2>/dev/null; sleep 1; kill -KILL -- -$(cat {d}/pid) "
+                               "2>/dev/null; true")
+                if cancel.is_set():
+                    return "stopped"
+                final = f"Gestopt na {MAX_MINUTES} minuten zonder eindantwoord."
+                break
+            ended = await _sh(ctx, f"test -f {d}/exit && cat {d}/exit")
+            done = ended.exit_code == 0
+            chunk = (await _sh(ctx, f"tail -c +{offset + 1} {d}/out.jsonl 2>/dev/null")).output
+            offset += len(chunk.encode("utf-8", "surrogateescape"))
+            buffer += chunk
+            *lines, buffer = buffer.split("\n")
+            for line in lines:
+                try:
+                    events.handle(json.loads(line))
+                except ValueError:
+                    continue
+            read = offset - len(buffer.encode("utf-8", "surrogateescape"))
+            if read != ctx.turn.cc_offset:
+                ctx.turn.cc_offset = read
+                session.add(ctx.turn)
+                session.commit()
+            if progress.changed:
+                set_progress(session, pid, ctx.turn, **progress.data)
+                progress.changed = False
+            if events.final is not None or (done and not chunk):
+                err = (await _sh(ctx, f"tail -c 1500 {d}/err.log 2>/dev/null")).output.strip()
+                if events.final is not None and events.final == events.answer:
+                    final = events.final
+                elif _copilot_auth_failed(err + " " + events.error):
+                    await _sh(ctx, f"rm -f {home}/{copilot.MARKER}")
+                    final = ("Copilot accepteert je login niet (meer). Log opnieuw in via Instellingen → Copilot en "
+                             "spreek me daarna opnieuw aan.")
+                else:
+                    final = (events.final or "Copilot stopte zonder antwoord.") + (
+                        f"\n\n```\n{err}\n```" if err else "")
+                if final != events.answer:
+                    ctx.turn.error = final[:2000]
+                break
+            await asyncio.sleep(POLL_SECONDS)
+        span = telemetry.trace.get_current_span()
+        span.set_attributes({"gen_ai.system": "github_copilot",
+                             "teambots.copilot.premium_requests": float(events.usage.get("premiumRequests") or 0)})
+        if events.session_id:
+            if stored is None:
+                stored = db.CodingSession(bot_id=bot.id, chat_id=ctx.chat.id, session_id=events.session_id)
+            stored.session_id, stored.updated_at = events.session_id, db.now()
+            session.add(stored)
+            session.commit()
+        reply = add_message(session, pid, chat_id=ctx.chat.id, author_bot_id=bot.id, turn_id=ctx.turn.id,
+                            kind="text", content=final or "")
+        _record_questions(session, ctx, reply)
+        on_bot_message(session, ctx, reply)
+        return "done"
+    finally:
+        if not agent.shutting_down():
+            for c in calls.values():
+                trace.finish_tool_call(session, c, pid, "stopped")
+            bridge.drop(key)
+            try:
+                await _sh(ctx, f"test -s {d}/pid && python3 -c {shlex.quote(KILL_SESSION)} $(cat {d}/pid); rm -rf {d}")
             except Exception:
                 pass

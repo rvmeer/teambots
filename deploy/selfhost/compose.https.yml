@@ -1,0 +1,5 @@
+# Caddy as the edge on its own machine: ports 80 and 443, with a Let's Encrypt certificate for TB_DOMAIN.
+# Leave this file out (COMPOSE_FILE in .env) behind the proxy of a PaaS such as Coolify or Dokploy.
+services:
+  caddy:
+    ports: ["80:80", "443:443", "443:443/udp"]
