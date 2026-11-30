@@ -24,6 +24,6 @@ De specs beschrijven de stand van `main` op 30-11-2026. Ontwerpkeuzes staan in [
 | [api-v1.md](api-v1.md) | Read-only API voor assistenten en discovery |
 | [mcp.md](mcp.md) | MCP-server op `/mcp`, API-keys, OAuth, `chat_post`, beveiliging |
 | [skills.md](skills.md) | Skills: stappenplannen per project, per bot te kiezen, `use_skill`/`skill_manage`, `@skill:` |
-| [mcp-client.md](mcp-client.md) | Externe MCP-servers voor bots (Instellingen > MCP-servers) |
+| [mcp-client.md](mcp-client.md) | Externe MCP-servers voor bots (Context › Connectors) |
 | [herleidbaarheid.md](herleidbaarheid.md) | Van chat tot PR: wat per beurt wordt vastgelegd en hoe lang |
 | [voorstellen.md](voorstellen.md) | Ontwerpen, ideeen en de roadmap (Epic 333053) |

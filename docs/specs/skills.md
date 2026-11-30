@@ -42,5 +42,5 @@ Stappenplannen voor taken die terugkomen, centraal per project en per bot te kie
 Elk lid van het project mag alles hierboven. Wijzigingen sturen het event `skills`.
 
 ## UI
-- **Instellingen › Skills:** lijst met naam, beschrijving en bots; *Bewerken* (beschrijving, stappen, bots met deze skill), *Historie* (commits en per commit de diff), ⋯ *Hernoemen* en *Verwijderen*, *Nieuwe skill*. Bij een conflict toont de app wie de skill veranderde en de diff, met *Toch opslaan*.
+- **Context › Skills:** lijst met naam, beschrijving en bots; *Bewerken* (beschrijving, stappen, bots met deze skill), *Historie* (commits en per commit de diff), ⋯ *Hernoemen* en *Verwijderen*, *Nieuwe skill*. Bij een conflict toont de app wie de skill veranderde en de diff, met *Toch opslaan*.
 - **Bot-dialoog:** vinkjes per skill van het project.

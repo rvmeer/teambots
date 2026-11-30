@@ -62,7 +62,7 @@ Onderdelen 1 tot 4 komen uit de database en staan er direct. Onderdelen 5 tot 7 
 | Admin | elk project, ook gearchiveerd en zonder lidmaatschap |
 | Anderen | 404 "Project niet gevonden" |
 
-- **Geen repo-koppeling**: de drie provider-onderdelen tonen "Dit project is niet gekoppeld aan Azure DevOps of GitHub (Instellingen, Repo's)."
+- **Geen repo-koppeling**: de drie provider-onderdelen tonen "Dit project is niet gekoppeld aan Azure DevOps of GitHub (Context › Connectors)."
 - **Fouten per onderdeel**:
   - "Log opnieuw in bij Azure DevOps in TeamBots; je token is verlopen" (of GitHub);
   - "<provider> weigert de toegang met jouw account" (401 of 403);

@@ -15,7 +15,7 @@ Skills (stappenplannen voor taken die terugkomen) bestonden alleen voor de codin
 - **Een nieuwe bot begint zonder skills.** Bestaande bots krijgen bij de migratie alle skills die het project op dat moment heeft. Omdat de app bij het starten niet in de projectcomputer kijkt, gebeurt dat lui: de kolom `skills_pending_all` is 1 voor bestaande bots, en de eerste keer dat de app de skills van het project leest, koppelt hij alles en zet de vlag uit.
 - **Prompt, voor alle bots gelijk:** een sectie `## Skills` met alleen naam en beschrijving van de skills van de bot, en de tools `use_skill` (volledige tekst, alleen eigen skills) en `skill_manage` (maken, aanpassen, verwijderen). `@skill:NAAM` in het bericht dat de beurt start, geeft de volledige tekst direct mee, als de bot die skill heeft.
 - **Bots mogen skills beheren:** een skill die een bot maakt, wordt aan hem gekoppeld; aanpassen en verwijderen alleen bij skills die hij heeft. `use_skill` zonder goedkeuring, `skill_manage` met goedkeuring zoals `write_file`.
-- **Mensen** maken, bewerken, hernoemen en verwijderen skills onder Instellingen › Skills en kiezen per skill of per bot (bot-dialoog) welke bots hem hebben. Elk lid mag dat, zoals bij bots.
+- **Mensen** maken, bewerken, hernoemen en verwijderen skills onder Context › Skills en kiezen per skill of per bot (bot-dialoog) welke bots hem hebben. Elk lid mag dat, zoals bij bots.
 - **Coding-bots via de bridge,** net als de andere TeamBots-tools: `mcp__teambots__use_skill` en `mcp__teambots__skill_manage`, en dezelfde `## Skills`-sectie in de systeemprompt.
 
 ## Gevolgen
