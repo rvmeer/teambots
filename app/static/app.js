@@ -457,6 +457,7 @@ function setDraft(chatId, text) {
 function onEvent(e) {
   if (e.type === 'turn') trackBusy(e.turn);
   docOnEvent(e); // documents and their remarks (docs.js)
+  if (S.view === 'results' && ['doc', 'doc_comments', 'files'].includes(e.type)) resultsRefreshSoon();
   if (e.type === 'message' && e.chat_id === S.chatId) {
     if (!S.messages.some((m) => m.id === e.message.id)) {
       const near = nearBottom();
@@ -669,7 +670,16 @@ async function applyUrl(qs) {
       await showFiles();
     } else if (view === 'docs') {
       const doc = qs.get('doc');
-      try { if (doc) await openDoc(doc); else await showDocs(); } catch (e) { toast(`${doc}: ${e.message}`, true); await showDocs(); }
+      try {
+        if (doc) {
+          await openDoc(doc, Number(qs.get('line')) || null);
+          if (qs.get('thread')) {
+            await docLoadComments(doc);
+            const thread = document.querySelector(`.dthr[data-thread="${Number(qs.get('thread'))}"]`);
+            if (thread) thread.scrollIntoView({ block: 'center' });
+          }
+        } else await showDocs();
+      } catch (e) { toast(`${doc}: ${e.message}`, true); await showDocs(); }
     } else if (view === 'settings') { S.view = 'settings'; render(); }
     else if (view === 'context') { S.view = 'context'; S.ctx = CTX_TABS[qs.get('tab')] ? qs.get('tab') : 'instructies'; render(); }
     else if (view === 'planned') { S.view = 'planned'; render(); }
@@ -2310,7 +2320,7 @@ async function showFiles(path, fallback = false) {
   syncUrl();
   const col = $('#col');
   col.innerHTML = `<div class="page files"><h1>Bestanden</h1>
-    <p class="muted">De hele /workspace van de projectcomputer, alleen lezen. Je begint in de worktree van deze chat; via het pad ga je omhoog naar de andere worktrees en mappen.</p>
+    <p class="muted">De hele /workspace van de projectcomputer. HTML en CSV kun je hier bewerken; markdown open je in Documenten. Repobestanden wijzigen via een PR. Je begint in de worktree van deze chat; via het pad ga je naar andere mappen.</p>
     <h2>Worktrees</h2><div id="wtl"></div>
     <h2>Map</h2><div class="crumbs" id="crumbs"></div><div id="wtinfo"></div>
     <label class="hidtog"><input type="checkbox" id="hid" ${FILES.hidden ? 'checked' : ''}> Verborgen mappen tonen (.git, node_modules, …)</label>
@@ -2401,11 +2411,13 @@ async function showFileIn(el, path) {
   const base = `/api/projects/${S.project.id}/tree/file?path=${encodeURIComponent(path)}`;
   const box = h(`<div class="fview"><div class="rowbtns"><button class="btn sm" id="fclose">Terug naar de map</button>
     ${/\.md$/i.test(path) ? '<button class="btn sm primary" id="fdoc">Bewerken en opmerkingen</button>' : ''}
+    ${/\.(html?|csv)$/i.test(path) && !path.startsWith('repos/') ? '<button class="btn sm" id="fsource">Bron bewerken</button>' : ''}
     <a class="btn sm" href="${base}&download=1">Downloaden</a>
     <button class="btn sm" id="fres" title="Maak dit het resultaat van een chat">🎯 Aan chat hangen</button>${resultChatTags(path)}</div><div class="fbody"><div class="spin"></div></div></div>`);
   el.append(box);
   box.querySelector('#fclose').onclick = () => { FILES.open = null; guard(showFiles)(); };
   const fdoc = box.querySelector('#fdoc'); if (fdoc) fdoc.onclick = () => guard(openDoc)(path);
+  const fsource = box.querySelector('#fsource'); if (fsource) fsource.onclick = guard(() => openTextSource(path));
   box.querySelector('#fres').onclick = () => attachResultDialog(path);
   const body = box.querySelector('.fbody');
   const r = await fetch(base, { credentials: 'same-origin' });
@@ -2415,6 +2427,37 @@ async function showFileIn(el, path) {
   else if (r.ok) body.replaceChildren(h(`<div class="none">Dit bestand kan hier niet getoond worden; download het om het te openen.</div>`));
   else if (r.status === 413) body.replaceChildren(h(`<div class="none">Te groot om hier te tonen (meer dan 1 MB); download het.</div>`));
   else { let d = `HTTP ${r.status}`; try { d = (await r.json()).detail || d; } catch (e) { /* no JSON */ } body.replaceChildren(h(`<div class="none">${esc(d)}</div>`)); }
+}
+
+async function openTextSource(path) {
+  const pid = S.project.id;
+  const url = `/api/projects/${pid}/tree/file?path=${encodeURIComponent(path)}`;
+  const res = await fetch(url, { credentials: 'same-origin', cache: 'no-store' });
+  if (!res.ok) {
+    const data = await res.json();
+    throw new Error(data.detail || `HTTP ${res.status}`);
+  }
+  const version = res.headers.get('X-Content-Version');
+  if (!(res.headers.get('Content-Type') || '').startsWith('text/plain') || !version) throw new Error('Geen bewerkbaar tekstbestand');
+  const text = await res.text();
+  let saved = false;
+  const d = dialog(`Bron bewerken · ${path.split('/').pop()}`, `
+    <label class="field"><span>${esc(path)}</span><textarea name="source" rows="20" class="mono" spellcheck="false">${esc(text)}</textarea></label>
+    <p class="muted small">Opslaan controleert of een bot of collega het bestand intussen heeft gewijzigd.</p>`, {
+    onOk: async (dlg) => {
+      await api(url, { method: 'PUT', body: { text: dlg.querySelector('[name=source]').value, base_version: version } });
+      saved = true; toast('Opgeslagen');
+      if (S.project?.id === pid && S.view === 'results') resultsRefreshSoon();
+      else if (S.project?.id === pid && S.view === 'files') await showFiles();
+    },
+  });
+  const dirty = () => !saved && d.querySelector('[name=source]').value !== text;
+  const mayClose = () => !dirty() || confirm('Er zijn niet-opgeslagen wijzigingen. Toch sluiten?');
+  d.querySelector('[data-x]').onclick = () => { if (mayClose()) d.close(); };
+  d.addEventListener('cancel', (ev) => { if (!mayClose()) ev.preventDefault(); });
+  const leaving = (ev) => { if (dirty()) { ev.preventDefault(); ev.returnValue = ''; } };
+  window.addEventListener('beforeunload', leaving);
+  d.addEventListener('close', () => window.removeEventListener('beforeunload', leaving), { once: true });
 }
 
 function renderSettings() {
@@ -3415,12 +3458,44 @@ async function showOverview(pid) {
 // All results of one chat, each as a card: a link opens the app, markdown is rendered, HTML (e.g. charts) runs in a
 // sandboxed iframe (the content endpoint sends CSP sandbox allow-scripts: no access to the session or the API),
 // images and .drawio (its PNG) are shown, csv becomes a table. Opened in its own tab from the chat menu.
+let resultsRender = 0;
+let resultsTimer = null;
+function resultsRefreshSoon() {
+  if (S.view !== 'results' || document.visibilityState !== 'visible') return;
+  clearTimeout(resultsTimer);
+  resultsTimer = setTimeout(() => { if (S.view === 'results') guard(renderResults)(); }, 200);
+}
+window.addEventListener('focus', resultsRefreshSoon);
+document.addEventListener('visibilitychange', resultsRefreshSoon);
+
+function resultEditor(r, pid) {
+  if (r.kind === 'url') return `<a class="btn sm primary" href="${esc(r.url)}" target="_blank" rel="noopener">Openen ↗</a>`;
+  const p = r.path;
+  if (r.repo) return `<a class="btn sm" href="${esc(resultFileUrl(pid, p))}" target="_blank" rel="noopener">Bekijken · wijzigen via PR ↗</a>`;
+  if (/\.md$/i.test(p)) return `<a class="btn sm" href="${esc(resultFileUrl(pid, p))}" target="_blank" rel="noopener">Bewerken en opmerkingen ↗</a>`;
+  if (/\.drawio$/i.test(p)) return `<button class="btn sm" data-drawio="/workspace/${esc(p)}">Bewerken in draw.io</button>`;
+  if (/\.(html?|csv)$/i.test(p)) return `<button class="btn sm" data-source="${esc(p)}">Bron bewerken</button>`;
+  return `<a class="btn sm" href="${esc(resultFileUrl(pid, p))}" target="_blank" rel="noopener">Openen in TeamBots ↗</a>`;
+}
+
+function resultFileUrl(pid, path, thread = null) {
+  const q = new URLSearchParams({ project: pid, view: /\.md$/i.test(path) ? 'docs' : 'files' });
+  if (/\.md$/i.test(path)) {
+    q.set('doc', path);
+    if (thread) { q.set('line', thread.line_start); q.set('thread', thread.id); }
+  } else q.set('open', path);
+  return `/?${q}`;
+}
+
 async function renderResults() {
+  const generation = ++resultsRender;
   const col = $('#col');
   const chat = chatById(S.resultsChat);
   if (!chat) { col.innerHTML = '<div class="empty"><p class="muted">Deze chat bestaat niet (meer).</p></div>'; return; }
+  const pid = S.project.id;
   const [st, rows] = await Promise.all([api(`/api/chats/${chat.id}/settings`), api(`/api/chats/${chat.id}/deliverables`)]);
-  if (S.view !== 'results' || S.resultsChat !== chat.id) return;
+  if (generation !== resultsRender || S.project?.id !== pid || S.view !== 'results' || S.resultsChat !== chat.id) return;
+  const scroll = $('#view').scrollTop;
   const last = rows.map((r) => (r.changed && r.changed.at) || r.updated_at).filter(Boolean).sort().pop();
   col.innerHTML = `<div class="results">
     <div class="reshead"><h1>Resultaten · # ${esc(chat.name)}</h1>
@@ -3428,11 +3503,77 @@ async function renderResults() {
       ${st.intent ? `<details class="intent"><summary>Intentie</summary><div class="md">${md(st.intent)}</div></details>` : ''}</div>
     ${rows.map((r) => `<section class="rescard" data-rid="${r.id}">
       <div class="reshd"><h2>🎯 ${esc(r.title)}</h2><span class="muted small">${esc(r.kind === 'url' ? r.url : r.path)}${r.changed ? ` · bijgewerkt door ${esc(r.changed.bot || r.changed.user || '?')} op ${esc(dateTimeOf(r.changed.at))}` : ''}</span>
-        ${r.kind === 'url' ? `<a class="btn sm primary" href="${esc(r.url)}" target="_blank" rel="noopener">Openen ↗</a>` : `<a class="btn sm" href="#" ${/\.drawio$/i.test(r.path) ? `data-drawio="/workspace/${esc(r.path)}"` : `data-wsfile="/workspace/${esc(r.path)}"`}>Openen in TeamBots</a>`}</div>
+        ${resultEditor(r, pid)}</div>
       ${r.brief ? `<details class="brief"><summary class="muted small">Opdracht</summary><div class="small">${md(r.brief)}</div></details>` : ''}
+      ${r.repo ? '<div class="resprs small" aria-live="polite">Open PR’s controleren…</div>' : ''}
+      ${r.kind === 'file' && /\.md$/i.test(r.path) ? '<div class="resreview small" aria-live="polite">Opmerkingen laden…</div>' : ''}
       <div class="resbody"><div class="spin"></div></div></section>`).join('') || `<div class="empty"><p class="muted">Deze chat heeft nog geen resultaten. Voeg er een toe via ⋯ → Instellingen, of vraag een bot.</p></div>`}
   </div>`;
-  for (const r of rows) guard(fillResult)(col.querySelector(`[data-rid="${r.id}"] .resbody`), chat, r);
+  $('#view').scrollTop = scroll;
+  col.querySelectorAll('[data-source]').forEach((b) => { b.onclick = guard(() => openTextSource(b.dataset.source)); });
+  for (const r of rows) {
+    const card = col.querySelector(`[data-rid="${r.id}"]`);
+    guard(fillResult)(card.querySelector('.resbody'), chat, r);
+    if (r.kind === 'file' && /\.md$/i.test(r.path)) fillResultReview(card.querySelector('.resreview'), pid, chat, r);
+    if (r.repo) fillResultPrs(card.querySelector('.resprs'), pid, r);
+  }
+}
+
+async function fillResultPrs(box, pid, r) {
+  try {
+    const prs = await api(`/api/projects/${pid}/scm/file-prs?path=${encodeURIComponent(r.path)}`, { allow401: true });
+    box.innerHTML = `<span class="muted">Repobestand · wijzigen via PR.</span> ${prs.length
+      ? prs.map((p) => `<a href="${esc(p.url)}" target="_blank" rel="noopener">PR ${p.id}: ${esc(p.title)}</a>`).join(' · ')
+      : '<span class="muted">Geen open PR die dit bestand wijzigt.</span>'}`;
+  } catch (e) { box.textContent = `Open PR's niet beschikbaar: ${e.message === 'relogin' ? 'meld je opnieuw aan bij de repo-provider' : e.message}`; }
+}
+
+const openResultThreads = (data) => data.threads.filter((t) => t.status === 'open');
+function latestResultRemark(threads) {
+  return threads.flatMap((t) => t.items.filter((i) => i.body).map((i) => ({ thread: t, item: i })))
+    .sort((a, b) => b.item.id - a.item.id)[0];
+}
+
+async function fillResultReview(box, pid, chat, r) {
+  try {
+    const data = await api(`/api/projects/${pid}/doc-comments?path=${encodeURIComponent(r.path)}`);
+    const threads = openResultThreads(data);
+    const latest = latestResultRemark(threads);
+    box.innerHTML = `<a class="tag" href="${esc(resultFileUrl(pid, r.path, latest?.thread))}" target="_blank" rel="noopener">💬 ${threads.length} open</a>
+      ${threads.length && !chat.archived ? '<button class="btn sm" data-process>Opmerkingen laten verwerken…</button>' : ''}
+      ${latest ? `<p>Laatste open opmerking · ${esc(latest.item.author.name)} · ${esc(dateTimeOf(latest.item.created_at))}<br>
+        <a href="${esc(resultFileUrl(pid, r.path, latest.thread))}" target="_blank" rel="noopener">${esc(latest.item.body.slice(0, 240))}</a></p>` : ''}`;
+    const process = box.querySelector('[data-process]');
+    if (process) process.onclick = guard(() => resultRemarksDialog(pid, chat, r));
+  } catch (e) { box.textContent = `Opmerkingen niet beschikbaar: ${e.message}`; }
+}
+
+function resultRemarksPrompt(r, threads) {
+  const remarks = threads.map((t) => `Opmerking #${t.id}, regels ${t.line_start}–${t.line_end}${t.quote ? `\nCitaat:\n${t.quote}` : ''}\n`
+    + t.items.filter((i) => i.body).map((i) => `${i.author.name}: ${i.body}`).join('\n')).join('\n\n');
+  return `Verwerk de onderstaande open opmerkingen in /workspace/${r.path}. Lees eerst de nieuwste bestandsversie en beperk je tot deze opmerkingen. `
+    + (r.repo ? 'Dit is een repobestand: werk uitsluitend in een eigen chat-worktree en branch en bied de wijziging via een PR aan; wijzig nooit de gedeelde clone. ' : '')
+    + `Schrijf daarna met chat_notes_append kort in de notities wat er veranderde. Laat opmerkingen open voor menselijke controle.\n\n${remarks}`;
+}
+
+async function resultRemarksDialog(pid, chat, r) {
+  const bots = S.bots.filter((b) => !b.deleted_at && (!r.repo || b.scm_enabled));
+  if (!bots.length) throw new Error(r.repo ? 'Er is geen beschikbare bot met repo-toegang' : 'Dit project heeft nog geen bots');
+  const data = await api(`/api/projects/${pid}/doc-comments?path=${encodeURIComponent(r.path)}`);
+  const threads = openResultThreads(data);
+  if (!threads.length) { toast('Er zijn geen open opmerkingen meer'); resultsRefreshSoon(); return; }
+  dialog(`Opmerkingen verwerken · ${r.title}`, `
+    <label class="field"><span>Bot</span><select name="bot">${bots.map((b) => `<option value="${b.id}">${esc(b.name)} (@${esc(b.handle)})</option>`).join('')}</select></label>
+    <label class="field"><span>Bericht in # ${esc(chat.name)}</span><textarea name="content" rows="12">${esc(resultRemarksPrompt(r, threads))}</textarea></label>`, {
+    ok: 'In chat versturen',
+    onOk: async (d) => {
+      const bot = bots.find((b) => b.id === Number(d.querySelector('[name=bot]').value));
+      const text = d.querySelector('[name=content]').value.trim();
+      if (!text) throw new Error('Vul een opdracht in');
+      await api(`/api/chats/${chat.id}/deliverables/${r.id}/process-comments`, { method: 'POST', body: { bot_id: bot.id, content: text } });
+      if (S.project?.id !== pid) await openProject(pid, chat.id); else await openChat(chat.id);
+    },
+  });
 }
 
 async function fillResult(body, chat, r) {

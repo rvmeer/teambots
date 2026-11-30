@@ -85,3 +85,16 @@ Hernoemen, Werkitems, Gepland en Verwijderen gaan naar Instellingen.
 4. ✅ **Periodiek bijwerken**: snelknop in Gepland, automatische notitie bij een PR-merge, v1/MCP lezen.
 
 Tests per stap: API (rechten, migratie van bestaande `ChatDeliverable`), promptblok, sandboxheaders op `/content`, UI-screenshot van menu, instellingen en pagina.
+
+### Vervolg: bewerken en reviewen vanaf Resultaten
+- Bestandsgerichte acties: markdown opent Documenten met opmerkingen in een nieuwe tab, draw.io opent de editor,
+  HTML/CSV heeft **Bron bewerken** (ook in Bestanden), met versiecontrole en bescherming van niet-opgeslagen tekst.
+- Elke markdown-kaart toont het aantal open discussies en de laatste reactie daarin, met een link naar de discussie
+  in de editor. **Opmerkingen laten verwerken…** laat een bot en een aanpasbare opdracht kiezen. Het bericht komt
+  in de resultaat-chat; alleen de gekozen bot start, ook als geciteerde opmerkingen andere bots noemen. De opdracht
+  vraagt een korte notitie na afloop; opmerkingen blijven open voor menselijke controle.
+- Repobestanden tonen **wijzigen via PR**, geen directe editoractie. Open PR's worden met het account van de kijker
+  gecontroleerd bij Azure DevOps of GitHub, inclusief paginering, hernoemde bestanden en alle wijzigingen sinds de
+  eerste PR-iteratie. Fouten of limieten staan op de kaart en worden niet als "geen PR" gepresenteerd.
+- Bij terugkeer naar de resultatentab en bij document-, bestands- of reviewgebeurtenissen worden kaarten ververst.
+  HTML blijft in het bestaande afgeschermde kader draaien.
