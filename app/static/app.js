@@ -684,7 +684,17 @@ function renderAuth() {
   return el;
 }
 
+// Rebuilding the sidebar replaces #sideScroll; keep its scroll position so the list doesn't jump
+// (new badges, busy bots, or opening/closing the archive while scrolled down).
 function renderSide() {
+  const prev = $('#sideScroll');
+  const top = prev ? prev.scrollTop : 0;
+  buildSide();
+  const sc = $('#sideScroll');
+  if (sc && top) sc.scrollTop = top;
+}
+
+function buildSide() {
   const side = $('#side');
   const p = S.project;
   syncUnread();
@@ -743,13 +753,21 @@ function renderSide() {
       const open = archiveOpen(p.id);
       const tog = h(`<button class="sec archtoggle ${open ? 'open' : ''}" aria-expanded="${open}" title="${open ? 'Archief inklappen' : 'Archief uitklappen'}">
         <span class="archhead">${CHEVRON_RIGHT}Gearchiveerd <span class="count">${archived.length}</span></span></button>`);
-      tog.onclick = () => { setArchiveOpen(p.id, !open); renderSide(); };
-      sc.append(tog);
-      if (open) {
-        const box = h('<div class="archlist"></div>');
-        for (const c of archived) box.append(chatItem(c));
-        sc.append(box);
-      }
+      const box = h(`<div class="archlist" ${open ? '' : 'hidden'}></div>`);
+      for (const c of archived) box.append(chatItem(c));
+      // Toggle in place (no rebuild) and keep the header under the mouse: closing near the bottom makes
+      // the browser clamp scrollTop, so correct by how far the header moved.
+      tog.onclick = () => {
+        const now = box.hidden;
+        const before = tog.getBoundingClientRect().top;
+        box.hidden = !now;
+        tog.classList.toggle('open', now);
+        tog.setAttribute('aria-expanded', String(now));
+        tog.title = now ? 'Archief inklappen' : 'Archief uitklappen';
+        setArchiveOpen(p.id, now);
+        sc.scrollTop += tog.getBoundingClientRect().top - before;
+      };
+      sc.append(tog, box);
     }
     sc.append(h(`<div class="sec">Bots <button class="ib" id="newBot" title="Nieuwe bot">+</button></div>`));
     if (!S.bots.length) sc.append(h(`<div class="emptyhint">Nog geen bots.</div>`));

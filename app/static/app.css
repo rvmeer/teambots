@@ -100,7 +100,7 @@ body.resizing { cursor:col-resize; user-select:none; }
 .archtoggle .chev { flex:none; transition:transform .15s ease; }
 .archtoggle.open .chev { transform:rotate(90deg); }
 .archtoggle .count { background:var(--s2); color:var(--ink2); border-radius:999px; padding:0 7px; font-size:11px; line-height:17px; }
-.archlist { margin-left:10px; padding-left:4px; border-left:1px solid var(--line); }
+.archlist { overflow-anchor:none; margin-left:10px; padding-left:4px; border-left:1px solid var(--line); }
 .item.archived { font-size:12.5px; min-height:28px; padding-top:3px; padding-bottom:3px; color:var(--muted); }
 .item.archived .lead { width:16px; }
 .item.archived.on, .item.archived:hover { color:var(--ink2); }
