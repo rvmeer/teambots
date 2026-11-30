@@ -2,6 +2,9 @@
 
 Status: voorstel (code, 30-11-2026), op vraag van Koen. Keuzes gemaakt door Koen (30-11-2026). **Stap 1 gebouwd** (zie [spec](../specs/chats-en-mentions.md)); stap 2–4 nog niet.
 
+
+> **Vervolg loopt via [chat-instellingen.md](chat-instellingen.md)** (chat 60, besluiten Ralf 30-11-2026). Dat plan maakt resultaten meervoudig per chat, voegt de resultatenpagina en het periodiek bijwerken toe; stap 2–4 hieronder bouwen we daarom niet apart. Wat hier al gebouwd is en blijft: de pin met "bijgewerkt door … op …" (sha-detectie, `changed_*`), `deliverable_set`, **🎯 Aan chat hangen** vanuit Documenten/Bestanden en de 🎯-tag andersom (PR 97907). Bij meerdere resultaten: aan chat hangen *voegt toe* in plaats van te vervangen, en pin/tag lopen over de lijst.
+
 ## Waarom
 Veel chats leveren iets op dat blijft en af en toe bijgewerkt moet worden: een kostenoverzicht, documentatie, een architectuurdiagram, een vergelijking. Nu zit dat ergens in `/workspace` of in een repo. De chat weet niet dat het er is, een nieuwe beurt weet niet dat hij het moet bijwerken, en wie later binnenkomt moet zoeken. Het resultaat is het **doel** van de chat; de berichten zijn de weg ernaartoe.
 
