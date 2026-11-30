@@ -49,7 +49,7 @@ Datamodel: een tabel `ChatDeliverable` (1-op-1 met `Chat`, zodat later meerdere 
 - **Diagram**: `/workspace/diagrams/azure.drawio`, opdracht "toont de productie-inrichting in rg-teambots".
 
 ## Stappen
-1. **Basis** (gebouwd): `ChatDeliverable`, API (`PUT`/`DELETE /api/chats/{id}/deliverable`, in de chatlijst als `deliverable`), pin in de chatkop die het bestand opent, dialoog *Resultaat…* in het chatmenu, blok in de systeemprompt van chat- en codingbots, tool `deliverable_set`. Nog niet: "bijgewerkt door" in de pin (komt met de sha-detectie in stap 2).
+1. **Basis** (gebouwd): `ChatDeliverable`, API (`PUT`/`DELETE /api/chats/{id}/deliverable`, in de chatlijst als `deliverable`), pin in de chatkop die het bestand opent, dialoog *Resultaat…* in het chatmenu, blok in de systeemprompt van chat- en codingbots, tool `deliverable_set`. Daarna (30-11-2026, op vraag van Koen) uit stap 2 de sha-detectie: "bijgewerkt door … op …" in de pin, na elke botbeurt en na opslaan in Documenten/draw.io; nog zonder chatregel.
 2. **Bijwerken**: knop Bijwerken, sha-detectie na elke beurt met chatregel, koppeling aan een geplande opdracht.
 3. **Versies en overzicht**: snapshots + geschiedenis/terugzetten voor `/workspace`-bestanden, PR-status voor repo-bestanden, tab Resultaten in het projectoverzicht.
 4. Later, als er vraag naar is: meerdere resultaten per chat; MCP/API (`GET /api/v1/chats/{id}/deliverable`) zodat buiten TeamBots het actuele resultaat op te halen is.

@@ -183,6 +183,13 @@ async def _execute(ctx: TurnContext, name: str, args: dict) -> str | ToolImage:
         from .chat_tools import execute_chat
         result = execute_chat(ctx, name, args)
         if result is not None:
+            if name == "deliverable_set":
+                from . import deliverables
+                from sqlmodel import Session
+                with Session(db.get_engine()) as session:
+                    d = deliverables.get(session, ctx.chat.id)
+                    if d is not None and not d.sha256:  # what is there now is nobody's change
+                        await deliverables.observe(session, d, None, baseline=True)
             return result
         from .scm.tools import execute_scm
         result = await execute_scm(ctx, name, args)
