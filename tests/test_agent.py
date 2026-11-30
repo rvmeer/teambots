@@ -277,6 +277,7 @@ def test_deleting_chat_stops_its_turns(login, agent_env):
     make_bot(a, pid)
     _post(a, chat, "@dev SLOW 3 lang")
     turn = wait_for(lambda: [t for t in a.get(f"/api/chats/{chat}/turns").json() if t["status"] == "running"])[0]
+    assert a.post(f"/api/chats/{chat}/archive").status_code == 200
     assert a.delete(f"/api/chats/{chat}").status_code == 200
 
     def status():
