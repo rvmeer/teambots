@@ -9,7 +9,7 @@ from sqlmodel import Session, select
 from . import db
 
 CHAT_TOOLS = {"list_chats", "read_chat", "post_chat", "request_secret", "schedule_create", "schedule_list",
-              "schedule_delete", "deliverable_set"}
+              "schedule_delete", "deliverable_set", "chat_notes_append", "chat_notes_set"}
 POST_LIMIT = 20_000  # characters per posted message
 DEFAULT_MESSAGES = 40
 MAX_MESSAGES = 200
@@ -62,16 +62,28 @@ CHAT_DEFINITIONS = [
         "on or paused).", {"chat": {"type": "string", "description": "only this chat (id or name)"}}, []),
     _fn("schedule_delete", "Delete a planned task by id. Only its creator or a project owner may.",
         {"id": {"type": "integer"}}, ["id"]),
-    _fn("deliverable_set", "Set or change the result of this chat: the one file the chat delivers and keeps up to "
-        "date, like a cost overview, documentation, a diagram or a report. It is pinned at the top of the chat and "
-        "every bot turn here gets its brief. Propose one yourself when the work here produces such a file. A file "
-        "under repos/<repo>/ is a repo file, changed through pull requests.",
-        {"title": {"type": "string", "description": "short name, e.g. Kostenoverzicht Azure"},
-         "path": {"type": "string", "description": "file relative to /workspace, e.g. reports/kosten.md or "
-                                                   "repos/teambots/docs/specs/x.md"},
+    _fn("deliverable_set", "Add a result to this chat or change one. A result is what the chat delivers and keeps "
+        "up to date: a file (a cost overview, documentation, a diagram, a report, an HTML page with charts) or a link "
+        "to an app. People see all results on the chat's results page and every bot turn here gets their briefs. "
+        "Without id: adds one (or changes the one with the same file or link); with id: changes that one. Add one "
+        "yourself when the work here produces such a thing. A file under repos/<repo>/ is a repo file, changed "
+        "through pull requests.",
+        {"id": {"type": "integer", "description": "the result to change (see Results of this chat); leave out to add"},
+         "title": {"type": "string", "description": "short name, e.g. Kostenoverzicht Azure"},
+         "kind": {"type": "string", "enum": ["file", "url"], "description": "file (default) or url"},
+         "path": {"type": "string", "description": "kind file: relative to /workspace, e.g. reports/kosten.md, "
+                                                   "reports/kosten.html or repos/teambots/docs/specs/x.md"},
+         "url": {"type": "string", "description": "kind url: the link, https://..."},
          "brief": {"type": "string", "description": "what it must contain and where the data comes from (max 2000 "
                                                     "characters): the instruction for every update"}},
-        ["title", "path"]),
+        ["title"]),
+    _fn("chat_notes_append", "Add one short line to the notes of this chat, e.g. 'PR 97815 gemerged: herleidbaarheid "
+        "stap 1' or a decision. The notes are shown in the chat settings and every bot turn here gets them. Use it "
+        "when you finish something worth remembering in this chat; no approval needed.",
+        {"text": {"type": "string", "description": "the line (markdown, max 2000 characters)"}}, ["text"]),
+    _fn("chat_notes_set", "Replace all notes of this chat, e.g. to tidy them into a summary. Asks the person you work "
+        "for to approve. To add something, use chat_notes_append instead.",
+        {"text": {"type": "string", "description": "the new notes (markdown, max 20000 characters)"}}, ["text"]),
 ]
 
 
@@ -231,10 +243,27 @@ def execute_chat(ctx, name: str, args: dict) -> str | None:
             return request_secret(session, ctx, args)
         if name.startswith("schedule_"):
             return _schedule_tool(session, ctx, name, args)
+        if name in ("chat_notes_append", "chat_notes_set"):
+            from . import chat_notes
+            chat = session.get(db.Chat, ctx.chat.id)
+            fn = chat_notes.append_notes if name == "chat_notes_append" else chat_notes.set_notes
+            fn(session, chat, args.get("text", ""), session.get(db.User, ctx.requester.id),
+               session.get(db.Bot, ctx.bot.id))
+            session.commit()
+            chat_notes.changed(chat)
+            return "notitie toegevoegd" if name == "chat_notes_append" else "notities vervangen"
         if name == "deliverable_set":
             from . import deliverables
-            d = deliverables.set_(session, session.get(db.Chat, ctx.chat.id), session.get(db.User, ctx.requester.id),
-                                  args.get("title", ""), args.get("path", ""), args.get("brief", ""),
-                                  by_bot=session.get(db.Bot, ctx.bot.id))
-            return f"resultaat van deze chat: {d.title}, /workspace/{d.path}"
+            did = args.get("id")
+            try:
+                d = deliverables.set_(session, session.get(db.Chat, ctx.chat.id),
+                                      session.get(db.User, ctx.requester.id), args.get("title", ""),
+                                      args.get("path", ""), args.get("brief", ""),
+                                      by_bot=session.get(db.Bot, ctx.bot.id), kind=args.get("kind") or "file",
+                                      url=args.get("url", ""), deliverable_id=int(did) if did else None,
+                                      turn_id=ctx.turn.id)
+            except LookupError as e:
+                raise ValueError(str(e))
+            where = d.url if d.kind == "url" else f"/workspace/{d.path}"
+            return f"resultaat {d.id} van deze chat: {d.title}, {where}"
         return read_chat(session, ctx.project.id, args)

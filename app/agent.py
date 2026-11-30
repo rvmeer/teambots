@@ -239,7 +239,8 @@ def _start_turn(session: Session, project: db.Project, bot: db.Bot, message: db.
     return turn
 
 
-start_turn = _start_turn  # for voice.py
+start_turn = _start_turn  # for voice.py and the remarks in documents (api/docs.py)
+may_start = _may_start
 
 
 def question_cutoff():
@@ -364,7 +365,10 @@ def _system_prompt(session: Session, bot: db.Bot, project: db.Project, requester
         items = workitems.prompt(session, bot, project, chat_id)
         if items:
             parts.append(items)
-        from . import deliverables
+        from . import chat_notes, deliverables
+        chat = session.get(db.Chat, chat_id)
+        if chat is not None:
+            parts.append(chat_notes.prompt(chat))
         parts.append(deliverables.prompt(session, chat_id))
     now = datetime.now(ZoneInfo(config.TIMEZONE))
     parts.append(f"Current date and time: {now:%A %d %B %Y %H:%M} ({config.TIMEZONE}).")
@@ -587,7 +591,7 @@ async def _run_locked(session: Session, turn: db.Turn, bot: db.Bot, chat: db.Cha
     if project.archived_at is not None:
         _finish(session, turn, "stopped")
         return
-    slot = bot.kind == "coding"
+    slot = bot.kind == "coding" and bot.engine != "copilot"  # Copilot runs in its owner's own computer
     try:
         if slot:
             waiting = time.monotonic()
@@ -621,7 +625,7 @@ async def _run_started(session: Session, turn: db.Turn, bot: db.Bot, chat: db.Ch
     _publish_turn(project.id, turn)
     try:
         from . import coding
-        runner = coding.run if bot.kind == "coding" else _loop
+        runner = coding.run if bot.kind == "coding" or bot.engine == "copilot" else _loop
         status = await runner(session, tools.TurnContext(turn, bot, chat, project, requester, get_sandbox(),
                                                         task_owner(session, turn)),
                               cancel)
@@ -636,6 +640,11 @@ async def _run_started(session: Session, turn: db.Turn, bot: db.Bot, chat: db.Ch
         add_message(session, project.id, chat_id=chat.id, author_bot_id=bot.id, turn_id=turn.id,
                     kind="error", content=f"Er ging iets mis: {e}")
         status = "error"
+    try:
+        from . import deliverables
+        await deliverables.observe_project(session, project.id, requester.id, bot.id)
+    except Exception:
+        log.exception("could not check the results after turn %s", turn_id)
     _finish(session, turn, status)
 
 

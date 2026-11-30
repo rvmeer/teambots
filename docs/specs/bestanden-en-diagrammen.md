@@ -91,7 +91,8 @@ Sluiten met niet-opgeslagen wijzigingen vraagt bevestiging; Esc sluit de editor 
 **Live wijzigingen.** Open documenten worden bijgewerkt bij het event `doc` en elke 10 seconden opgevraagd zolang de pagina zichtbaar is (bots schrijven met hun eigen tools en sturen geen event). Zonder eigen wijzigingen komt de nieuwe tekst erin en lichten de gewijzigde regels 3 seconden op; ben je aan het bewerken, dan blijft je tekst staan en verschijnt de balk "Het bestand is intussen gewijzigd (door een bot of collega)" met *Herladen*. Weggaan met niet-opgeslagen werk vraagt bevestiging.
 
 **Opmerkingen.**
-1. Klik op `+` naast een regel (Shift-klik op een tweede `+` voor een bereik) en schrijf een opmerking. De server bewaart pad, regels en de geciteerde tekst (tot 4000 tekens).
+1. In *Voorbeeld* selecteer je tekst en kies je met de rechtermuisknop *Opmerking* (of de 💬-knop bij de selectie op een telefoon, of Ctrl+Alt+M); in *Bron* klik je op `+` naast een regel (Shift-klik voor een bereik). Een selectie wordt via de bronregels van elk blok een regelbereik plus het geselecteerde stuk (`excerpt`), dat in Voorbeeld gemarkeerd blijft ([plan](../plans/review-in-voorbeeld.md)).
+   - Wie iets moet doen, noem je in de tekst met `@`: elke genoemde **@bot** werkt de opmerking direct uit, meerdere bots na elkaar; elke genoemde **@persoon** krijgt een melding en de opmerking komt als bericht in de documentchat. Zonder `@` blijft het een notitie in de editor. De server bewaart pad, regels en de geciteerde tekst (tot 4000 tekens).
 2. Zonder bot is het een opmerking voor collega's. Reageren kan in dezelfde draad; afronden zet de status op `resolved` (afgeronde opmerkingen zijn met een knop te tonen of te verbergen), een nieuwe reactie heropent hem.
 3. Een opmerking volgt de geciteerde tekst als regels verschuiven (de dichtstbijzijnde plek waar de tekst precies terugkomt). Is die tekst weg, dan staat de opmerking onder *Verouderd*.
 4. **Vraag aan @bot**: de server

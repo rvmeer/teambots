@@ -36,12 +36,22 @@ In de zijbalk en rechtsboven in een open chat:
 
 | Optie | Wie | Wat |
 |---|---|---|
-| Hernoemen | elk lid | Nieuwe naam (niet leeg) |
-| Werkitems… / Issues… | elk lid, alleen met repo-koppeling | Werkitems of issues koppelen ([werkitems.md](werkitems.md)) |
-| Gepland | elk lid | Geplande opdrachten in deze chat ([besluit 025](../decisions/025-geplande-opdrachten.md)) |
+| Resultaten ↗ | elk lid | De resultatenpagina van de chat in een nieuwe tab, zie *Resultaten van een chat* |
+| Instellingen… | elk lid | Naam, intentie, notities, info, resultaten, werkitems, geplande opdrachten en verwijderen, zie hieronder |
 | Archiveren / Terughalen | elk lid | Zie hieronder |
-| Resultaat… | elk lid | Het bestand dat de chat oplevert, zie hieronder |
-| Verwijderen | wie de chat toevoegde, en eigenaars; alleen bij een gearchiveerde chat | Zie hieronder |
+
+### Chat-instellingen
+*Instellingen…* in het chatmenu opent een venster met ([plan](../plans/chat-instellingen.md), `app/chat_notes.py`):
+- **Naam** (niet leeg).
+- **Intentie:** waar de chat voor is en wat hij oplevert. Alleen mensen wijzigen hem.
+- **Notities** van mensen en bots. Een bot voegt regels toe met `chat_notes_append` (zonder goedkeuring); alles vervangen met `chat_notes_set` vraagt een kaart. Een gemergede PR van een bot komt er automatisch in.
+- **Info:** aangemaakt door en op, laatste bericht, aantal berichten.
+- **Resultaten:** toevoegen, wijzigen, weghalen (zie hieronder).
+- **Werkitems** of **Issues**, alleen met een repo-koppeling ([werkitems.md](werkitems.md)).
+- **Gepland:** geplande opdrachten in deze chat ([besluit 025](../decisions/025-geplande-opdrachten.md)), met de snelknop *Resultaten periodiek bijwerken…* (kies een bot en een moment; dat wordt een gewone geplande opdracht).
+- **Verwijderen:** wie de chat toevoegde, en eigenaars; alleen bij een gearchiveerde chat.
+
+Elke botbeurt krijgt de intentie en de nieuwste notities in de prompt. Assistenten lezen intentie, notities en resultaten via `GET /api/v1/projects/{id}/chats/{cid}/info` of de MCP-tool `chat_info`.
 
 ### Bericht schrijven
 - Het tekstvak onderaan: **Enter** verstuurt, **Shift+Enter** geeft een nieuwe regel. De hint eronder zegt "Bots reageren alleen op @naam", of, met automatische @mention aan, "Zonder @ kiest TeamBots zelf een ontvanger als het zeker genoeg is".
@@ -76,7 +86,7 @@ Een bericht dat jou noemt (van iemand anders) krijgt een gekleurde streep aan de
 | `![tekst](/workspace/pad.png)` | Afbeelding van de projectcomputer (PNG, JPG, GIF, WebP), alleen te laden door leden; een klik opent de afbeelding in een nieuw tabblad |
 | `[naam](/workspace/pad.drawio)` | Knop ✏️ die de draw.io-editor opent |
 | `[naam](/workspace/pad)`, ander bestand of map | 📄-link die het bestand of de map op de pagina **Bestanden** opent |
-| `docs/plan.md` of `docs/plan.md:12` als tekst of `code` | Link naar het document in **Documenten**, eventueel op die regel |
+| `docs/plan.md` of `docs/plan.md:12` als tekst of `code` | Link naar het document in **Documenten**, eventueel op die regel. Staat een relatief pad niet in `/workspace`, dan zoekt de app in de worktrees van die chat en daarna in `repos/*/` (`GET /doc/resolve`), want bots noemen bestanden relatief aan hun repo |
 | `![..](https://...)` | Blijft tekst; alleen afbeeldingen uit `/workspace` worden getoond |
 
 Zie ook [app-en-ui.md](app-en-ui.md) en [bestanden-en-diagrammen.md](bestanden-en-diagrammen.md).
@@ -143,12 +153,15 @@ Verwijderen kan alleen bij een **gearchiveerde** chat (commit `9bc67f1`, 30-11):
 
 Wie in een chat zit die een ander verwijdert, gaat naar de eerste actieve chat.
 
-### Resultaat van een chat
-Een chat kan optioneel **één resultaat** hebben: het bestand dat de chat oplevert en bijhoudt, zoals een kostenoverzicht, documentatie of een diagram ([plan](../plans/chat-resultaat.md), commit `2955893`, 30-11).
-- Een resultaat heeft een titel, een pad in `/workspace` en een opdracht (wat erin moet, waar de gegevens vandaan komen).
-- Het staat als 🎯-pin in de chatkop en opent zoals een link in de chat: `.drawio` in de editor, `.md` in Documenten, de rest in Bestanden.
-- Instellen of wijzigen: via het chatmenu > *Resultaat…* (elk lid), of door een bot met de tool `deliverable_set`. Een bot mag dat ook ongevraagd doen als hij ziet dat de chat iets oplevert; dat geeft een goedkeuringskaart, tenzij de bot automatisch goedkeurt.
-- Elke botbeurt in de chat krijgt titel, pad en opdracht in de prompt en werkt het bestand bij als zijn werk het raakt. Een bestand onder `repos/<repo>/` gaat via branch en PR.
+### Resultaten van een chat
+Een chat kan **resultaten** hebben, maximaal 20: de bestanden die de chat oplevert en bijhoudt, zoals een kostenoverzicht, documentatie of een diagram, of een link naar een app ([plan resultaat](../plans/chat-resultaat.md), PR's 97886, 97907 en 97914, 30-11). Chats met één resultaat van voor stap 2 zijn bij het starten omgezet.
+- Een resultaat heeft een titel, een pad in `/workspace` (of een link) en een opdracht: wat erin moet en waar de gegevens vandaan komen.
+- **Pin:** elk resultaat staat als 🎯-pin in de chatkop met wie het bestand het laatst wijzigde en wanneer (`🎯 Kosten · code · 2 uur geleden`); gestippeld als het bestand nog niet bestaat. De pin opent zoals een link in de chat: `.drawio` in de editor, `.md` in Documenten, de rest in Bestanden.
+- **Wie wijzigde:** de app vergelijkt de sha256 van het bestand na elke botbeurt in het project (de bot krijgt de wijziging op zijn naam) en na opslaan in Documenten of draw.io (de persoon). Wat er al stond bij het instellen telt niet. Repo-bestanden worden niet gevolgd; die wijzigen via PR's. Een document of bestand dat resultaat is, toont andersom een tag `🎯 # chat` naar die chat.
+- **Instellen:** via *Instellingen…* > Resultaten (elk lid; het padveld zoekt in .md-bestanden en bestaande resultaten en vult de titel), via **🎯 Aan chat hangen** bij een document in Documenten of een bestand in Bestanden (voegt een resultaat toe), of door een bot met `deliverable_set` (toevoegen, of wijzigen op nummer). Een bot mag dat ook ongevraagd doen; dat geeft een goedkeuringskaart, tenzij de bot automatisch goedkeurt.
+- **Resultatenpagina** (*Resultaten ↗*): elk resultaat als kaart. Markdown opgemaakt, csv als tabel, plaatjes en `.drawio` als afbeelding, een link met *Openen ↗*, en HTML in een iframe met `sandbox="allow-scripts"` zonder `allow-same-origin` (ook als CSP-header). Die HTML mag externe scripts laden, zoals Chart.js, maar kan niet bij de sessie of de API van de kijker.
+- Elke botbeurt in de chat krijgt titel, pad en opdracht in de prompt en werkt een resultaat bij als zijn werk het raakt; een bestand onder `repos/<repo>/` via branch en PR.
+- **Nog niet gebouwd:** bij een repo-bestand toont de pagina de versie in de gedeelde checkout; een open PR die het bestand wijzigt, staat er niet bij.
 
 ### Live bijwerken
 De browser houdt per open project een live-verbinding (Server-Sent Events) open. Nieuwe berichten, gewijzigde berichten (een goedkeuring, een gekozen ontvanger), voortgang van beurten, mentions, gelezen-meldingen en wijzigingen aan chats, bots, leden en het project komen direct binnen. De server stuurt elke 20 seconden een hartslag, zodat Azure de verbinding niet na 4 minuten stilte sluit. Na herverbinden, of als een slapende telefoon of laptop weer wakker wordt, haalt de pagina de stand opnieuw op, want events die tijdens de onderbreking kwamen, zijn verloren. Een verwijderd lid of een gearchiveerd project sluit de stroom.
@@ -198,7 +211,7 @@ De drempels zijn te ijken met `python -m app.eval_router` (haalt de `@` uit best
 - `app/router.py`: `suggest`, `build_request`, `decide`, `options`, `SUGGEST_MIN`, `HISTORY_MESSAGES`, `GENERAL`. `app/decision.py`: `choose`. `app/eval_router.py`.
 - `app/events.py`, `app/api/events.py`: `GET /api/projects/{id}/events` (SSE), `HEARTBEAT_SECONDS = 20`.
 - `app/coding.py`: `REMOVE_WORKTREES`, `remove_worktrees`.
-- `app/deliverables.py`: resultaat per chat (`set_`, `clear`, `prompt`); `db.ChatDeliverable`; endpoints `PUT/DELETE /api/chats/{id}/deliverable`.
+- `app/deliverables.py`: resultaten per chat; `app/chat_notes.py`: intentie en notities.
 - `app/db.py`: `Chat` (`created_by`, `archived_at`, `deleted_at`), `Message` (`kind`: text, step, approval, error, relogin, notice, secret_request; `meta.auto_mention`, `meta.mention_options`), `Mention` (`read_at`), `Question` (`user_id`, `requester_id`, `answered_at`), `Project.auto_mention`.
 - `app/static/app.js`: `md`, `mdBlocks`, `mdRow`, `inline`, `EMOTICONS`, `wsImage`, `wsDiagram`, `wsFile`, `docLink`, `renderComposer` (thumbnails, `@`-lijst, `emojify`, drafts), `renderMessages`, `renderStep`, `renderMessage`, `mentionPicker`, `markAutoMention`, `chatMenu`, `archiveChatDialog`, `deleteChatDialog`, `onEvent`, `connectEvents`, `resync`, `syncUnread`, `markRead`, `renderAutoMention`.
 - Endpoints: `GET/POST /api/projects/{id}/chats`, `PATCH/DELETE /api/chats/{id}`, `POST/DELETE /api/chats/{id}/archive`, `POST /api/chats/{id}/read`, `GET/POST /api/chats/{id}/messages`, `POST /api/messages/{id}/mention`, `GET /api/chats/{id}/turns`, `POST /api/approvals/{id}`, `POST /api/turns/{id}/stop`.

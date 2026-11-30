@@ -10,8 +10,8 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
 from . import agent, auth, config, db, github_auth, telemetry
-from .api import (admin, bots, chats, discovery, docs, events, files, mcp_servers, models, overview, project_secrets,
-                  projects, schedules, scm, screen, ssh_keys, tree, v1, voice)
+from .api import (admin, bots, chats, copilot_login, discovery, docs, events, files, mcp_servers, models, overview,
+                  project_secrets, projects, schedules, scm, screen, ssh_keys, tree, v1, voice)
 from .mcp import keys as mcp_keys, oauth as mcp_oauth, server as mcp_server
 
 STATIC = Path(__file__).parent / "static"
@@ -80,6 +80,7 @@ async def _lifespan(app: FastAPI):
     resumed = agent.resume_unfinished_turns()
     if resumed:
         log.info("resumed %s turns after a restart", resumed)
+    docs.resume_waiting_asks()  # remarks whose next bot still waits for the one before it
     task = asyncio.create_task(_idle_loop())
     from . import workitems
     sync_task = asyncio.create_task(workitems.sync_loop())
@@ -116,6 +117,7 @@ def create_app() -> FastAPI:
     app.include_router(auth.router)
     app.include_router(github_auth.router)
     for module in (projects, project_secrets, mcp_servers, ssh_keys, admin, events, models, bots, chats, schedules,
+                   copilot_login,
                    files, docs, scm, tree, screen, v1, voice, overview):
         app.include_router(module.router)
     app.include_router(v1.pages)
@@ -146,6 +148,12 @@ def create_app() -> FastAPI:
     @app.get("/api/config")
     def public_config():
         return {"dev_login": config.DEV_LOGIN}
+
+    # The results page of a chat (plan docs/plans/chat-instellingen.md): a stable link that opens the app there.
+    @app.get("/p/{project_id}/c/{chat_id}/resultaten", include_in_schema=False)
+    def results_page(project_id: int, chat_id: int):
+        from fastapi.responses import RedirectResponse
+        return RedirectResponse(f"/?project={project_id}&chat={chat_id}&view=results", status_code=307)
 
     @app.get("/", include_in_schema=False)
     def index():

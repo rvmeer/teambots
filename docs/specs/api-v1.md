@@ -34,6 +34,7 @@ Alle endpoints zijn `GET`; een andere methode geeft 405.
 | `/api/v1/projects/{id}/notifications/{n-…}` | | één melding, alleen als die van jou is |
 | `/api/v1/projects/{id}/chats` | `include_archived` | chats met tijd van het laatste tekstbericht en de bots die er bezig zijn |
 | `/api/v1/projects/{id}/chats/{chat_id}/messages` | `before_id`, `limit` | tekstberichten van één chat, oudste eerst, met `via`; pagineren met `before_id` |
+| `/api/v1/projects/{id}/chats/{chat_id}/info` | | intentie, notities en resultaten van een chat (MCP: `chat_info`) |
 | `/api/v1/projects/{id}/search` | `q`, `chat_id`, `include_archived`, `limit` | zoeken in tekstberichten, nieuwste eerst, met een stukje tekst rond de treffer |
 | `/api/v1/projects/{id}/tasks` | `status` (`open`, `recent`, `all`), `limit` | bot-taken (beurten): wie vroeg het, welke bot, welke chat, status |
 | `/api/v1/projects/{id}/pull-requests` | `repo`, `pr_id`, `status` (`active`, `completed`, `abandoned`, `all`) | pull requests van de gekoppelde repo's, gelezen met jouw eigen token |

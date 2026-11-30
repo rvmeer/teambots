@@ -89,6 +89,16 @@ body.resizing { cursor:col-resize; user-select:none; }
 #side .scroll { flex:1; overflow-y:auto; min-height:0; margin:0 -4px; padding:0 4px; }
 .sec { display:flex; align-items:center; justify-content:space-between; font-size:12px; color:var(--muted); padding:14px 9px 4px; }
 .sec .ib { width:24px; height:24px; border-radius:7px; }
+.sec .secbtns { display:flex; gap:2px; }
+dialog.dlg.search { width:min(640px, calc(100vw - 28px)); }
+dialog.dlg.search .sq { width:100%; }
+.shits { display:flex; flex-direction:column; gap:4px; margin-top:12px; max-height:min(60vh, 520px); overflow-y:auto; }
+.shint { padding:8px 2px; font-size:13.5px; }
+.shit { display:flex; flex-direction:column; gap:3px; text-align:left; background:none; border:1px solid transparent; border-radius:10px; padding:8px 10px; color:var(--ink); font:inherit; cursor:pointer; }
+.shit:hover, .shit:focus { background:var(--s1); border-color:var(--line); outline:none; }
+.shead { display:flex; gap:8px; align-items:baseline; font-size:13px; flex-wrap:wrap; }
+.ssnip { font-size:13.5px; color:var(--ink2); line-height:1.4; overflow-wrap:anywhere; }
+.ssnip mark { background:var(--tok-bg); color:var(--tok); border-radius:3px; padding:0 1px; }
 .item { cursor:pointer; padding:5px 9px; }
 .item .lead { width:22px; display:grid; place-items:center; color:var(--muted); flex:none; }
 .item .more { width:22px; height:22px; font-size:14px; opacity:0; }
@@ -113,7 +123,8 @@ body.resizing { cursor:col-resize; user-select:none; }
 #top .title { font-weight:600; font-size:15px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
 #top .sub { color:var(--muted); font-size:13px; }
 #top .tag.wi { text-decoration:none; overflow:hidden; text-overflow:ellipsis; max-width:180px; }
-#top .tag.res { text-decoration:none; overflow:hidden; text-overflow:ellipsis; max-width:220px; color:var(--ink2); cursor:pointer; }
+#top .tag.res { text-decoration:none; overflow:hidden; text-overflow:ellipsis; max-width:360px; color:var(--ink2); cursor:pointer; }
+#top .tag.res.missing { border-style:dashed; }
 .notice { text-align:center; font-size:12.5px; color:var(--muted); margin:6px 0; }
 .notice .tx p { display:inline; margin:0; }
 #menuBtn { display:none; }
@@ -330,7 +341,7 @@ dialog.dlg.drawio iframe { display:block; width:100%; height:100%; border:0; }
 .dt.h { color:var(--tok); font-weight:700; } .dt.q { color:var(--ink2); font-style:italic; } .dt.fence { color:var(--muted); }
 .dt.li { padding-left:1.2em; text-indent:-1.2em; }
 .dt code { color:var(--ok); }
-.dpreview { border:1px solid var(--line); border-radius:12px; padding:16px 22px; }
+.dpreview { position:relative; border:1px solid var(--line); border-radius:12px; padding:16px 22px; }
 .dedit { display:flex; border:1px solid var(--s3); border-radius:12px; background:var(--bg); padding:8px 0; font:13px/1.6 var(--mono); }
 .dgut { width:3.6em; flex:none; text-align:right; padding-right:14px; color:var(--muted); white-space:pre; user-select:none; }
 .dedit textarea { flex:1; border:0; background:transparent; box-shadow:none !important; border-radius:0; padding:0 14px 0 0; font:inherit; line-height:inherit; resize:none; overflow-x:auto; overflow-y:hidden; white-space:pre; min-height:300px; }
@@ -363,7 +374,17 @@ a.doclink { text-decoration:underline dotted; }
 .dappr { display:flex; align-items:center; gap:8px; flex-wrap:wrap; margin:6px 0; padding:6px 8px; border:1px solid var(--warn); border-radius:10px; font-size:13px; }
 .dcbox textarea { font:14px/1.5 var(--sans); min-height:56px; resize:vertical; }
 .dcrow { display:flex; align-items:center; gap:6px; margin-top:6px; flex-wrap:wrap; }
-.dcrow select { width:auto; height:30px; padding:2px 8px; font-size:13px; }
+.dcbox { position:relative; }
+.dchint { font-size:12px; }
+.dexc { font-style:italic; }
+/* remarks in the preview: on the blocks, the selected words highlighted where the browser can */
+.dpreview .cm { box-shadow:inset 3px 0 0 var(--warn); padding-left:8px; }
+.dpreview li.cm { margin-left:-8px; }
+.dpreview .sel { background:var(--tok-bg); border-radius:4px; }
+.dpreview .dthr { margin:6px 0 12px; font-style:normal; }
+::highlight(dcm) { background-color:rgba(245,184,75,.35); }
+::highlight(dsel) { background-color:var(--tok-bg); }
+.dselbtn { position:absolute; z-index:20; padding:5px 10px; border-radius:16px; background:var(--tok); color:#fff; font:600 13px var(--sans); box-shadow:var(--shadow); }
 .dcfoot { margin:10px 0 4px; padding:0 14px; }
 .dcfoot .dthr { margin-left:0; }
 .dquote { margin:0 0 8px; padding:2px 0 2px 10px; border-left:3px solid var(--s3); color:var(--muted); white-space:pre-wrap; font:12.5px var(--mono); }
@@ -411,3 +432,23 @@ dialog.dlg h3 { font-size:15px; margin:6px 0 12px; }
 .mcptool select { width:auto; flex:none; height:30px; padding:2px 8px; font-size:13px; }
 .micsel { border:0; background:none; color:var(--ink2); font-size:13px; cursor:pointer; padding:2px 4px; border-radius:6px; }
 .micsel:hover { background:var(--s1, rgba(0,0,0,.06)); color:var(--ink); }
+/* chat settings (chatSettingsDialog) */
+dialog.dlg .setrow { display:flex; gap:12px; align-items:flex-start; justify-content:space-between; margin:0 0 14px; }
+dialog.dlg .setrow > span { flex:1; min-width:0; line-height:1.5; overflow-wrap:anywhere; }
+dialog.dlg .kv { margin:0 0 14px; line-height:1.6; font-size:13px; }
+dialog.dlg .setrow > span { font-size:13px; }
+/* results page (renderResults) */
+.results { max-width:1000px; margin:0 auto; padding:22px 20px 60px; width:100%; box-sizing:border-box; overflow-y:auto; }
+.results .reshead h1 { font-size:22px; margin:0 0 6px; }
+.results .intent { margin:10px 0 0; }
+.results .intent summary, .results .brief summary { cursor:pointer; }
+.rescard { border:1px solid var(--line); border-radius:16px; padding:16px; margin:18px 0 0; background:var(--bg); }
+.rescard .reshd { display:flex; flex-wrap:wrap; gap:8px 12px; align-items:center; }
+.rescard .reshd h2 { font-size:17px; margin:0; flex:1 1 auto; }
+.rescard .reshd .muted { flex:1 1 100%; order:3; overflow-wrap:anywhere; }
+.rescard .resbody { margin-top:12px; overflow-x:auto; }
+.rescard .reshtml { width:100%; height:70vh; border:1px solid var(--line); border-radius:10px; background:#fff; }
+.rescard .resimg { max-width:100%; height:auto; border-radius:8px; background:#fff; }
+.rescard .restext { white-space:pre-wrap; font-size:13px; }
+.restable table { border-collapse:collapse; font-size:13px; }
+.restable th, .restable td { border:1px solid var(--line); padding:4px 8px; text-align:left; vertical-align:top; }

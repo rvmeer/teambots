@@ -133,6 +133,8 @@ The script runs these steps in order, and is safe to run again:
 5. Builds the images in ACR.
 6. Starts the app on the VM with docker compose.
 
+Without Azure (a VPS, Coolify, Dokploy, a NAS): `deploy/selfhost/`, see [docs/operations/self-host.md](docs/operations/self-host.md). The whole stack locally with Docker (localhost, development login, mock LLM): `sh deploy/selfhost/local.sh up`.
+
 You need Owner on the subscription and the right to create app registrations. If users in the tenant may not consent to Azure DevOps themselves, an Entra admin must grant admin consent once for the `TeamBots` app.
 
 Change the admins:
@@ -184,4 +186,4 @@ Manage the VM with `az vm run-command invoke -g rg-teambots -n vm-teambots --com
 
 The roadmap lives in one place: Azure DevOps, Epic [333053 "TeamBots roadmap"](https://dev.azure.com/ictnv/Center%20of%20Innovation/_workitems/edit/333053) with its Features and backlog items (tag `TeamBots`; [all of them with their state](https://dev.azure.com/ictnv/Center%20of%20Innovation/_queries/query/?wiql=SELECT%20%5BSystem.Id%5D%2C%5BSystem.WorkItemType%5D%2C%5BSystem.Title%5D%2C%5BSystem.State%5D%2C%5BSystem.ChangedDate%5D%20FROM%20WorkItems%20WHERE%20%5BSystem.TeamProject%5D%20%3D%20%40project%20AND%20%5BSystem.Tags%5D%20CONTAINS%20%27TeamBots%27%20AND%20%5BSystem.State%5D%20%3C%3E%20%27Removed%27%20ORDER%20BY%20%5BSystem.State%5D%2C%5BSystem.ChangedDate%5D%20DESC)). It is not copied here, so it cannot run behind.
 
-A chat about a roadmap item is linked to it (chat menu ⋯ → Werkitems…), and the item's state follows the pull requests: Committed while a PR that mentions `AB#<id>` is open, Done after the merge. See [docs/specs/werkitems.md](docs/specs/werkitems.md).
+A chat about a roadmap item is linked to it (chat menu ⋯ → Instellingen… → Werkitems), and the item's state follows the pull requests: Committed while a PR that mentions `AB#<id>` is open, Done after the merge. See [docs/specs/werkitems.md](docs/specs/werkitems.md).

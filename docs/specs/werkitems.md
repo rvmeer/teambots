@@ -29,7 +29,7 @@ Verdere afwegingen ([besluit 026](../decisions/026-chats-en-werkitems.md)):
 ## Wat het doet
 
 ### Koppelen vanuit een chat
-1. In het chatmenu **⋯** staat **Werkitems…** (GitHub: **Issues…**), alleen als het project een repo-koppeling heeft.
+1. In het chatmenu **⋯** > **Instellingen…** staat **Werkitems** (GitHub: **Issues**), alleen als het project een repo-koppeling heeft.
 2. Het venster toont de gekoppelde items met titel, staat, PR's en eventuele fout, elk met **Ontkoppelen**.
 3. In het veld typ je het item:
 

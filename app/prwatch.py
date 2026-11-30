@@ -167,6 +167,22 @@ def _wake(session: Session, w: db.PrWatch, text: str, event: str) -> None:
     agent.on_human_message(session, p, m)
 
 
+def _note_merge(session: Session, w: db.PrWatch) -> None:
+    """A line in the chat's notes (chat_notes.py), so the chat keeps track of what was merged."""
+    from . import chat_notes
+    try:
+        chat = session.get(db.Chat, w.chat_id)
+        if chat is None or chat.archived_at or chat.deleted_at:
+            return
+        chat_notes.append_notes(session, chat, f"{_pr(w)} gemerged ({db.now():%d-%m-%Y})",
+                                session.get(db.User, w.user_id), session.get(db.Bot, w.bot_id))
+        session.commit()
+        chat_notes.changed(chat)
+    except Exception:
+        log.exception("could not note the merge of PR %s", w.pr_id)
+        session.rollback()
+
+
 def _pr(w: db.PrWatch) -> str:
     return f"[PR {w.pr_id}{f' ({w.repo})' if w.repo else ''}]({w.url})"
 
@@ -190,6 +206,7 @@ async def check(session: Session, w: db.PrWatch) -> None:
         w.done_at = db.now()
         session.add(w)
         session.commit()
+        _note_merge(session, w)
         _wake(session, w, f"{_pr(w)} is gemerged. Rond af wat er nog moet gebeuren; is er niets meer te doen, "
                           "zeg dat dan kort.", "merged")
     elif status != "active":

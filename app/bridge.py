@@ -6,6 +6,7 @@ valid for one turn:
 
 - POST /anthropic/v1/messages: a proxy to the AI Foundry with the app's managed identity, for Claude
   deployments only. The container never holds a Foundry key or an Entra token.
+- POST /copilot/permission: the approval hook of a personal bot's Copilot CLI (copilot.py), same rules and card.
 - POST /mcp: an MCP server (JSON over HTTP) with `approve`, Claude Code's permission prompt, which shows the
   usual approval card in the chat, and the bot's `scm_*` tools, which run with the DevOps token of whoever acts in the turn
   inside the app, the same way as for the other bots.
@@ -213,6 +214,25 @@ async def _call(session: Session, t: _Turn, name: str, args: dict) -> dict:
                             {"type": "image", "data": base64.b64encode(result.data).decode(),
                              "mimeType": result.media_type}], "isError": False}
     return _text(str(result))
+
+
+@app.post("/copilot/permission")
+async def copilot_permission(request: Request):
+    """The Copilot CLI's preToolUse hook asks here (copilot.PERMISSION_HOOK). Our own MCP tools approve themselves in
+    _call, like Claude Code's mcp__teambots__ tools; everything else goes through the usual approval rules."""
+    t = _turn(request)
+    body = await request.json()
+    name, args = str(body.get("tool_name") or ""), body.get("input") or {}
+    if body.get("mcp_server") == "teambots" or name.startswith("teambots"):
+        return {"decision": "allow"}
+    with Session(db.get_engine()) as session:
+        ctx = _context(session, t)
+        who = ctx.requester.name or ctx.requester.email
+        decision = await _approval(session, ctx, t, name, args if isinstance(args, dict) else {"value": args})
+    if decision == "allow":
+        return {"decision": "allow"}
+    return {"decision": "deny", "reason": f"Geweigerd door {who}; voer dit niet uit." if decision == "deny"
+            else "De beurt is gestopt."}
 
 
 @app.post("/mcp")

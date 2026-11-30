@@ -274,6 +274,7 @@ def test_agents_find_the_api_without_being_told(client):
                           "/api/v1/projects/{project_id}/approvals/{approval_id}",
                           "/api/v1/projects/{project_id}/notifications/{notification_id}",
                           "/api/v1/projects/{project_id}/chats", "/api/v1/projects/{project_id}/chats/{chat_id}/messages",
+                          "/api/v1/projects/{project_id}/chats/{chat_id}/info",
                           "/api/v1/projects/{project_id}/search", "/api/v1/me/open-items",
                           "/api/v1/projects/{project_id}/tasks", "/api/v1/projects/{project_id}/pull-requests"}
     assert all(set(ops) == {"get"} for ops in paths.values())  # read-only
