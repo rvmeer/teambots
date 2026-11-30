@@ -87,6 +87,8 @@ def test_bot_is_woken_once_when_its_pr_is_merged(login, ado, agent_env):
     (wake,) = _wakes(a, chat)
     assert wake["content"].startswith("@dev [PR 41 (teambots)](") and "gemerged" in wake["content"]
     assert wake["meta"]["pr_watch"]["event"] == "merged"
+    notes = a.get(f"/api/chats/{chat}/settings").json()  # the merge is in the chat's notes (chat_notes.py)
+    assert notes["notes"].startswith("- [PR 41 (teambots)](") and "gemerged" in notes["notes"]
     wait_for(lambda: len(bot_texts(a, chat)) == 2 and not _live(chat))  # the bot started on the wake-up
     _round(a)
     assert len(_wakes(a, chat)) == 1 and _watches()[0].done_at is not None

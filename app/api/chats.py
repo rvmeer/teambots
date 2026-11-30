@@ -7,7 +7,7 @@ from pydantic import BaseModel
 from sqlalchemy import func
 from sqlmodel import Session, select
 
-from .. import access, agent, auth, db, events, router as mention_router, tools, workitems
+from .. import access, agent, auth, chat_notes, db, deliverables, events, router as mention_router, tools, workitems
 from ..auth import current_user
 
 log = logging.getLogger(__name__)
@@ -17,6 +17,17 @@ router = APIRouter(prefix="/api")
 
 class ChatIn(BaseModel):
     name: str
+
+
+class ChatPatch(BaseModel):
+    """Chat settings; a field left out stays as it is."""
+    name: str | None = None
+    intent: str | None = None
+    notes: str | None = None
+
+
+class ChatOrderIn(BaseModel):
+    ids: list[int]  # the chats in their new order; chats left out keep their place behind these
 
 
 class MessageIn(BaseModel):
@@ -29,6 +40,15 @@ class MentionPick(BaseModel):
 
 class DecisionIn(BaseModel):
     decision: str
+
+
+class DeliverableIn(BaseModel):
+    title: str
+    path: str = ""
+    brief: str = ""
+    kind: str = "file"  # file | url
+    url: str = ""
+    sort: int | None = None
 
 
 class WorkItemIn(BaseModel):
@@ -72,31 +92,54 @@ def live_turns(session: Session, chat_ids: list[int]) -> dict[int, list[int]]:
 
 
 def chat_out(session: Session, c: db.Chat, user: db.User, unread: int = 0, live: list[int] | None = None,
-             owner: bool | None = None, items: list[dict] | None = None) -> dict:
+             owner: bool | None = None, items: list[dict] | None = None, results: list[dict] | None = None) -> dict:
     if owner is not None:
         deletable = c.archived_at is not None and (c.created_by == user.id or owner)
     else:
         deletable = can_delete(session, c, user)
     if items is None:
         items = workitems.chat_items(session, [c.id]).get(c.id, [])
+    if results is None:
+        results = deliverables.chat_deliverables(session, [c.id]).get(c.id, [])
     return {"id": c.id, "name": c.name, "created_by": c.created_by, "archived": c.archived_at is not None,
-            "can_delete": deletable, "unread": unread, "live_turns": live or [], "work_items": items}
+            "can_delete": deletable, "unread": unread, "live_turns": live or [], "work_items": items,
+            "deliverables": results, "deliverable": results[0] if results else None}
 
 
 def chats_out(session: Session, p: db.Project, user: db.User) -> list[dict]:
     rows = session.exec(select(db.Chat).where(db.Chat.project_id == p.id,
-                                     db.Chat.deleted_at == None).order_by(db.Chat.id)).all()  # noqa: E711
+                                     db.Chat.deleted_at == None)  # noqa: E711
+                       .order_by(db.Chat.sort, db.Chat.id)).all()
     ids = [c.id for c in rows]
     unread, live = unread_mentions(session, user, ids), live_turns(session, ids)
     owner = access.is_owner(session, user, p.id)
     items = workitems.chat_items(session, ids)
-    return [chat_out(session, c, user, unread.get(c.id, 0), live.get(c.id), owner, items.get(c.id, []))
-            for c in rows]
+    results = deliverables.chat_deliverables(session, ids)
+    return [chat_out(session, c, user, unread.get(c.id, 0), live.get(c.id), owner, items.get(c.id, []),
+                     results.get(c.id, [])) for c in rows]
 
 
 @router.get("/projects/{project_id}/chats")
 def list_chats(project_id: int, user: db.User = Depends(current_user), session: Session = Depends(db.get_session)):
     p = access.member_project(session, user, project_id)
+    return chats_out(session, p, user)
+
+
+@router.put("/projects/{project_id}/chats/order")
+def order_chats(project_id: int, body: ChatOrderIn, user: db.User = Depends(current_user),
+                session: Session = Depends(db.get_session)):
+    """Every member may drag the chats into another order; the sidebar is the same for everyone."""
+    p = access.member_project(session, user, project_id)
+    rows = session.exec(select(db.Chat).where(db.Chat.project_id == p.id, db.Chat.deleted_at == None)  # noqa: E711
+                        .order_by(db.Chat.sort, db.Chat.id)).all()
+    by_id = {c.id: c for c in rows}
+    picked = list(dict.fromkeys(i for i in body.ids if i in by_id))
+    rest = [c.id for c in rows if c.id not in set(picked)]
+    for n, cid in enumerate(picked + rest, start=1):
+        by_id[cid].sort = n
+        session.add(by_id[cid])
+    session.commit()
+    events.publish(p.id, {"type": "chats"})
     return chats_out(session, p, user)
 
 
@@ -106,7 +149,7 @@ def create_chat(project_id: int, body: ChatIn, user: db.User = Depends(current_u
     p = access.member_project(session, user, project_id)
     if not body.name.strip():
         raise HTTPException(400, "Naam is verplicht")
-    c = db.Chat(project_id=p.id, name=body.name.strip(), created_by=user.id)
+    c = db.Chat(project_id=p.id, name=body.name.strip(), created_by=user.id, sort=db.next_chat_sort(session, p.id))
     session.add(c)
     session.commit()
     session.refresh(c)
@@ -115,16 +158,34 @@ def create_chat(project_id: int, body: ChatIn, user: db.User = Depends(current_u
 
 
 @router.patch("/chats/{chat_id}")
-def rename_chat(chat_id: int, body: ChatIn, user: db.User = Depends(current_user),
+def update_chat(chat_id: int, body: ChatPatch, user: db.User = Depends(current_user),
                 session: Session = Depends(db.get_session)):
+    """Name, intent and notes (chat_notes.py); every member may, like renaming. Bots change neither name nor intent:
+    they have no token for this API, and their notes tools are in chat_tools.py."""
     c, p = access.member_chat(session, user, chat_id)
-    if not body.name.strip():
-        raise HTTPException(400, "Naam is verplicht")
-    c.name = body.name.strip()
+    if body.name is not None:
+        if not body.name.strip():
+            raise HTTPException(400, "Naam is verplicht")
+        c.name = body.name.strip()
+    try:
+        if body.intent is not None and body.intent.strip() != c.intent:
+            chat_notes.set_intent(session, c, body.intent)
+        if body.notes is not None:
+            chat_notes.set_notes(session, c, body.notes, user=user)
+    except ValueError as e:
+        raise HTTPException(409 if c.archived_at else 400, str(e))
     session.add(c)
     session.commit()
     events.publish(p.id, {"type": "chats"})
+    if body.intent is not None or body.notes is not None:
+        chat_notes.changed(c)
     return chat_out(session, c, user)
+
+
+@router.get("/chats/{chat_id}/settings")
+def chat_settings(chat_id: int, user: db.User = Depends(current_user), session: Session = Depends(db.get_session)):
+    c, p = access.member_chat(session, user, chat_id)
+    return chat_notes.settings(session, c)
 
 
 @router.delete("/chats/{chat_id}")
@@ -250,7 +311,7 @@ async def work_item_chat(project_id: int, body: WorkItemIn, user: db.User = Depe
     except ValueError as e:
         raise HTTPException(400, str(e))
     c = db.Chat(project_id=p.id, name=f"{workitems.label(p.scm_provider, ref)} {item['title']}"[:80].strip(),
-                created_by=user.id)
+                created_by=user.id, sort=db.next_chat_sort(session, p.id))
     session.add(c)
     session.commit()
     session.refresh(c)
@@ -370,3 +431,116 @@ async def stop_turn(turn_id: int, user: db.User = Depends(current_user), session
     access.member_chat(session, user, turn.chat_id)
     await agent.stop(session, turn)
     return {"ok": True}
+
+
+@router.put("/chats/{chat_id}/deliverable")
+async def set_deliverable(chat_id: int, body: DeliverableIn, user: db.User = Depends(current_user),
+                          session: Session = Depends(db.get_session)):
+    """The old single-result API: sets or changes the chat's first result. Use /deliverables."""
+    c, p = access.member_chat(session, user, chat_id)
+    return await _save(session, c, user, body, first=True)
+
+
+@router.delete("/chats/{chat_id}/deliverable")
+def clear_deliverable(chat_id: int, user: db.User = Depends(current_user), session: Session = Depends(db.get_session)):
+    c, p = access.member_chat(session, user, chat_id)
+    try:
+        deliverables.clear(session, c, user)
+    except LookupError as e:
+        raise HTTPException(404, str(e))
+    return {"ok": True}
+
+
+async def _save(session: Session, c: db.Chat, user: db.User, body: DeliverableIn, deliverable_id: int | None = None,
+                first: bool = False) -> dict:
+    try:
+        d = deliverables.set_(session, c, user, body.title, body.path, body.brief, kind=body.kind, url=body.url,
+                              deliverable_id=deliverable_id, first=first)
+        if body.sort is not None and body.sort != d.sort:
+            deliverables.move(session, c, d.id, body.sort)
+    except LookupError as e:
+        raise HTTPException(404, str(e))
+    except ValueError as e:
+        raise HTTPException(409 if c.archived_at else 400, str(e))
+    if d.kind == "file" and not d.sha256:
+        await deliverables.observe(session, d, user.id, baseline=True)
+    return deliverables.out(session, d)
+
+
+@router.get("/chats/{chat_id}/deliverables")
+def list_deliverables(chat_id: int, user: db.User = Depends(current_user), session: Session = Depends(db.get_session)):
+    """The chat's results, in order (deliverables.py); every member sees and changes them, like the chat."""
+    c, p = access.member_chat(session, user, chat_id)
+    return [deliverables.out(session, d) for d in deliverables.list_(session, c.id)]
+
+
+@router.post("/chats/{chat_id}/deliverables")
+async def add_deliverable(chat_id: int, body: DeliverableIn, user: db.User = Depends(current_user),
+                          session: Session = Depends(db.get_session)):
+    c, p = access.member_chat(session, user, chat_id)
+    return await _save(session, c, user, body)
+
+
+@router.put("/chats/{chat_id}/deliverables/{deliverable_id}")
+async def change_deliverable(chat_id: int, deliverable_id: int, body: DeliverableIn,
+                             user: db.User = Depends(current_user), session: Session = Depends(db.get_session)):
+    c, p = access.member_chat(session, user, chat_id)
+    return await _save(session, c, user, body, deliverable_id=deliverable_id)
+
+
+@router.delete("/chats/{chat_id}/deliverables/{deliverable_id}")
+def remove_deliverable(chat_id: int, deliverable_id: int, user: db.User = Depends(current_user),
+                       session: Session = Depends(db.get_session)):
+    c, p = access.member_chat(session, user, chat_id)
+    try:
+        deliverables.clear(session, c, user, deliverable_id)
+    except LookupError as e:
+        raise HTTPException(404, str(e))
+    return {"ok": True}
+
+
+CONTENT_MAX_BYTES = 10 * 1024 * 1024
+IMAGE_TYPES = {"image/png", "image/jpeg", "image/gif", "image/webp", "image/svg+xml"}
+
+
+@router.get("/chats/{chat_id}/deliverables/{deliverable_id}/content")
+async def deliverable_content(chat_id: int, deliverable_id: int, user: db.User = Depends(current_user),
+                              session: Session = Depends(db.get_session)):
+    """A result's file for the results page. HTML runs sandboxed: `Content-Security-Policy: sandbox allow-scripts`
+    without allow-same-origin gives it an opaque origin, so its scripts (also ones from a CDN) can never use the
+    person's session or this API, also when the URL is opened directly. A .drawio result gives its PNG. A repo file
+    is read from the shared clone (/workspace/repos/<repo>), as it is there."""
+    import mimetypes
+    import posixpath
+    from fastapi.responses import Response
+    from ..sandbox import get_sandbox
+    c, p = access.member_chat(session, user, chat_id)
+    try:
+        d = deliverables.by_id(session, c.id, deliverable_id)
+    except LookupError as e:
+        raise HTTPException(404, str(e))
+    if d.kind != "file":
+        raise HTTPException(400, "Dit resultaat is een link")
+    path = d.path[:-len(".drawio")] + ".png" if d.path.lower().endswith(".drawio") else d.path
+    try:
+        data = await get_sandbox().read_file(p.id, path, shared=True)
+    except (FileNotFoundError, IsADirectoryError):
+        raise HTTPException(404, "Het bestand bestaat (nog) niet")
+    except ValueError:
+        raise HTTPException(400, "Pad mag niet buiten /workspace gaan")
+    if len(data) > CONTENT_MAX_BYTES:
+        raise HTTPException(413, "Bestand is te groot om te tonen")
+    headers = {"X-Content-Type-Options": "nosniff", "Cache-Control": "no-store",
+               "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; sandbox"}
+    ctype = mimetypes.guess_type(posixpath.basename(path))[0] or ""
+    if ctype in ("text/html", "application/xhtml+xml"):
+        headers["Content-Security-Policy"] = "sandbox allow-scripts allow-popups allow-forms"
+        ctype = "text/html; charset=utf-8"
+    elif ctype not in IMAGE_TYPES:
+        try:
+            data.decode("utf-8")
+            ctype = "text/plain; charset=utf-8"
+        except UnicodeDecodeError:
+            ctype = "application/octet-stream"
+            headers["Content-Disposition"] = "attachment"
+    return Response(data, media_type=ctype, headers=headers)

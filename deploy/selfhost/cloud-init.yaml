@@ -1,0 +1,38 @@
+#cloud-config
+# TeamBots on a fresh Ubuntu 24.04 VPS (Hetzner, DigitalOcean, TransIP, OVH, AWS Lightsail/EC2, GCE, ...).
+# Paste as "user data" / "cloud-init" when creating the server, after filling in the three values below.
+# Then: ssh in, fill in /opt/teambots/deploy/selfhost/.env and run install.sh (docs/operations/self-host.md).
+# Point the DNS record of the domain at the server first: caddy needs it for the certificate.
+#
+#   REPO_URL  git URL of the teambots repo; a private repo with a read-only token in the URL, e.g.
+#             https://x:<PAT>@dev.azure.com/<org>/<project>/_git/teambots
+#   REPO_REF  branch or tag to run
+#   DOMAIN    the server's domain name
+write_files:
+  - path: /etc/teambots/install.conf
+    permissions: "0600"
+    content: |
+      REPO_URL=https://dev.azure.com/ORG/PROJECT/_git/teambots
+      REPO_REF=main
+      DOMAIN=teambots.example.nl
+  - path: /etc/docker/daemon.json
+    content: |
+      {"log-driver": "json-file", "log-opts": {"max-size": "20m", "max-file": "3"}}
+package_update: true
+packages:
+  - docker.io
+  - docker-compose-v2
+  - docker-buildx
+  - git
+  - openssl
+runcmd:
+  - systemctl enable --now docker
+  - systemctl restart docker
+  - . /etc/teambots/install.conf && git clone --branch "$REPO_REF" "$REPO_URL" /opt/teambots
+  # Do not keep a token from REPO_URL in the clone's config: updates use `git pull` with the URL again.
+  - . /etc/teambots/install.conf && git -C /opt/teambots remote set-url origin "$(echo "$REPO_URL" | sed 's|//[^@/]*@|//|')"
+  - cp /opt/teambots/deploy/selfhost/.env.example /opt/teambots/deploy/selfhost/.env
+  - chmod 600 /opt/teambots/deploy/selfhost/.env
+  - . /etc/teambots/install.conf && sed -i "s|teambots.example.nl|$DOMAIN|g" /opt/teambots/deploy/selfhost/.env
+  # Starts with an incomplete .env: generates the keys and lists what is still missing, then stops.
+  - sh /opt/teambots/deploy/selfhost/install.sh || true

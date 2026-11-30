@@ -198,6 +198,10 @@ az vm run-command invoke -g "$RG" -n "$VM" --command-id RunShellScript \
 
 log "App uitrollen op $VM"
 b64() { base64 < "$1" | tr -d '\n'; }
+# GitHub hosts besides github.com (GHE with data residency), for GitHub models and the Copilot CLI (besluit 033).
+# Pass TB_GITHUB_HOSTS= to turn them off.
+GITHUB_HOSTS='{"ictgroup.ghe.com": {}}'
+[ -z "${TB_GITHUB_HOSTS+x}" ] || GITHUB_HOSTS=$TB_GITHUB_HOSTS
 cat > "$STATE/app.env" <<EOF
 TB_PUBLIC_URL=https://$FQDN
 TB_TENANT_ID=$TENANT_ID
@@ -208,8 +212,13 @@ TB_FOUNDRY_RESOURCE_ID=$FOUNDRY_ID
 TB_ROUTER_MODEL=${TB_ROUTER_MODEL-router-decision}
 TB_TIMEZONE=Europe/Amsterdam
 TB_APPROVALS=${TB_APPROVALS-0}
+TB_GITHUB_MODELS=${TB_GITHUB_MODELS-1}
+TB_COPILOT_CLI=${TB_COPILOT_CLI-1}
+TB_GITHUB_HOSTS='$GITHUB_HOSTS'
 TB_VERSION=$TAG
 APPLICATIONINSIGHTS_CONNECTION_STRING=$APPINSIGHTS
+TB_ACR_ID=$(az acr show -n "$ACR" --query id -o tsv)
+TB_ACR_SERVER=$ACR_SERVER
 EOF
 printf 'ACR=%s\nTAG=%s\nSANDBOX_TAG=%s\nSANDBOXD_TAG=%s\nTB_DOMAIN=%s\n' "$ACR_SERVER" "$TAG" "$SANDBOX_TAG" \
   "$SANDBOXD_TAG" "$FQDN" > "$STATE/compose.env"

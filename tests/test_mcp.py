@@ -91,7 +91,7 @@ def test_initialize_and_list(client, world):
     assert client.post("/mcp", headers={**H, "Authorization": f"Bearer {key}"},
                        json={"jsonrpc": "2.0", "method": "notifications/initialized"}).status_code == 202
     names = [t["name"] for t in rpc(client, key, "tools/list").json()["result"]["tools"]]
-    assert names == ["projects_list", "project_status", "chats_list", "chat_read", "chats_search", "my_open_items",
+    assert names == ["projects_list", "project_status", "chats_list", "chat_read", "chat_info", "chats_search", "my_open_items",
                      "tasks_list", "pr_status"]
     tool = rpc(client, key, "tools/list").json()["result"]["tools"][3]
     assert tool["annotations"]["readOnlyHint"] and tool["inputSchema"]["required"] == ["project_id", "chat_id"]

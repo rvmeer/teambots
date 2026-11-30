@@ -380,6 +380,28 @@ class ChatRef(BaseModel):
     url: str
 
 
+class ResultRef(BaseModel):
+    id: int
+    title: str
+    kind: str = Field(description="file (a file in /workspace) or url (a link to an app)")
+    path: str = ""
+    url: str = ""
+    brief: str = ""
+    updated_at: Optional[str]
+
+
+class ChatInfo(Generated):
+    project_id: int
+    chat_id: int
+    chat: str
+    archived: bool
+    intent: str = Field(description="What the chat is for and must deliver; set by people")
+    notes: str = Field(description="Running notes of people and bots, oldest first")
+    notes_updated_at: Optional[str]
+    results: list[ResultRef]
+    results_url: str
+
+
 class ChatList(Generated):
     project_id: int
     chats: list[ChatRef]
@@ -519,6 +541,20 @@ def chat_messages_data(session: Session, user: db.User, project_id: int, chat_id
     return {"generated_at": db.iso_z(db.now()), "project_id": p.id, "chat_id": chat.id, "chat": chat.name,
             "archived": chat.archived_at is not None, "messages": out,
             "before_id": rows[0].id if more and rows else None}
+
+
+def chat_info_data(session: Session, user: db.User, project_id: int, chat_id: int) -> dict:
+    """A chat's intent, notes and results (chat_notes.py, deliverables.py); a chat named by id may be archived."""
+    from .. import deliverables
+    p = access.member_project(session, user, project_id)
+    chat = access.project_chat(session, p, chat_id)
+    results = [{"id": d.id, "title": d.title, "kind": d.kind, "path": d.path, "url": d.url,
+                "brief": _clip(d.brief, MESSAGE_LIMIT), "updated_at": db.iso_z(d.changed_at or d.updated_at)}
+               for d in deliverables.list_(session, chat.id)]
+    return {"generated_at": db.iso_z(db.now()), "project_id": p.id, "chat_id": chat.id, "chat": chat.name,
+            "archived": chat.archived_at is not None, "intent": chat.intent, "notes": chat.notes,
+            "notes_updated_at": db.iso_z(chat.notes_updated_at), "results": results,
+            "results_url": f"/p/{p.id}/c/{chat.id}/resultaten"}
 
 
 def _snippet(text: str, query: str) -> str:
@@ -700,6 +736,12 @@ def chats(project_id: int, include_archived: bool = False, user: db.User = Depen
 def chat_messages(project_id: int, chat_id: int, before_id: Optional[int] = None, limit: Optional[int] = None,
                   user: db.User = Depends(current_user), session: Session = Depends(db.get_session)):
     return chat_messages_data(session, user, project_id, chat_id, before_id, limit)
+
+
+@router.get("/projects/{project_id}/chats/{chat_id}/info", response_model=ChatInfo)
+def chat_info(project_id: int, chat_id: int, user: db.User = Depends(current_user),
+              session: Session = Depends(db.get_session)):
+    return chat_info_data(session, user, project_id, chat_id)
 
 
 @router.get("/projects/{project_id}/search", response_model=SearchResult)
