@@ -26,8 +26,10 @@ LOGIN_TIMEOUT = 600  # seconds a device code stays usable at GitHub (15 min); ou
 _HOST = re.compile(r"^[a-z0-9-]+(\.[a-z0-9-]+)+$")
 _MODEL = re.compile(r"^[A-Za-z0-9._:-]{1,80}$")
 
-# Models the Copilot CLI offers (`copilot help config`, model); which ones a person may use depends on their plan.
-MODELS = ["auto", "claude-sonnet-4.5", "claude-opus-4.5", "gpt-5", "gpt-5-mini", "gpt-4.1"]
+# A choice from the models Copilot CLI 1.0.117 offers (`copilot help config`, model); update together with the pin in
+# sandbox/Dockerfile. Which ones a person may use depends on their plan; "auto" lets Copilot choose.
+MODELS = ["auto", "claude-opus-5.5", "claude-sonnet-5.5", "claude-fable-5.2", "claude-haiku-5.5", "gpt-6.2-sol",
+          "gpt-5.3-codex", "gemini-4-neon"]
 
 
 def enabled() -> bool:

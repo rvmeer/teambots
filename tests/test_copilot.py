@@ -74,7 +74,7 @@ def fake_copilot(tmp_path, monkeypatch):
     return tmp_path / "copilot-home"
 
 
-def _personal_coder(c, pid, model="copilot:gpt-5", kind="coding"):
+def _personal_coder(c, pid, model="copilot:gpt-6.2-sol", kind="coding"):
     r = c.post(f"/api/projects/{pid}/bots", json={"name": "Coder", "model": model, "kind": kind, "personal": True})
     assert r.status_code == 200, r.text
     return r.json()
@@ -88,14 +88,14 @@ def _result(text):
 def test_copilot_models_only_for_personal_bots(login, fake_copilot):
     (a,), pid, _ = setup_project(login, "a@ict.nl")
     names = [m["name"] for m in a.get("/api/models").json()]
-    assert "copilot:gpt-5" in names and {"name": "copilot:gpt-5", "model": "gpt-5", "format": "Copilot"} in \
+    assert "copilot:gpt-6.2-sol" in names and {"name": "copilot:gpt-6.2-sol", "model": "gpt-6.2-sol", "format": "Copilot"} in \
         a.get("/api/models").json()
-    r = a.post(f"/api/projects/{pid}/bots", json={"name": "Shared", "model": "copilot:gpt-5", "kind": "coding"})
+    r = a.post(f"/api/projects/{pid}/bots", json={"name": "Shared", "model": "copilot:gpt-6.2-sol", "kind": "coding"})
     assert r.status_code == 400 and "persoonlijke bot" in r.json()["detail"]
     coder = _personal_coder(a, pid)
     assert (coder["kind"], coder["engine"], coder["personal"]) == ("coding", "copilot", True)
     chat_bot = a.post(f"/api/projects/{pid}/bots",
-                      json={"name": "Chatty", "model": "copilot:gpt-5", "personal": True}).json()
+                      json={"name": "Chatty", "model": "copilot:gpt-6.2-sol", "personal": True}).json()
     assert (chat_bot["kind"], chat_bot["engine"]) == ("chat", "copilot")  # a chat bot on the CLI too (ghe.com)
 
 
@@ -116,7 +116,7 @@ def test_login_with_a_device_code_then_the_bot_runs_on_copilot(login, fake_copil
     a.post(f"/api/chats/{chat}/messages", json={"content": "@coder maak een README"})
     info = _result(wait_for(lambda: len(bot_texts(a, chat)) == 2 and bot_texts(a, chat))[1])
     assert "maak een README" in info["prompt"] and "Team" in info["prompt"]  # system text leads the prompt
-    assert info["model"] == "gpt-5" and info["resume"] is None and info["allow_all"]
+    assert info["model"] == "gpt-6.2-sol" and info["resume"] is None and info["allow_all"]
     assert info["home"] == f"{fake_copilot}/github.com" and info["gh_host"] is None and info["token_env"] == []
     assert info["mcp_url"].endswith(":8091/mcp") and info["mcp_auth"] and info["chat"] == str(chat)
     assert "permission.py" in info["hook"]["bash"] and info["hook"]["timeoutSec"] > 90 * 60  # outlasts any approval
@@ -142,7 +142,7 @@ def test_a_ghe_host_logs_in_there(login, fake_copilot, monkeypatch):
     r = a.post(f"/api/projects/{pid}/copilot/acme.ghe.com/login").json()
     assert r["url"] == "https://acme.ghe.com/login/device"
     wait_for(lambda: a.get(f"/api/projects/{pid}/copilot").json()[1]["state"] == "linked")
-    _personal_coder(a, pid, model="copilot:acme.ghe.com/gpt-5", kind="chat")
+    _personal_coder(a, pid, model="copilot:acme.ghe.com/gpt-6.2-sol", kind="chat")
     a.post(f"/api/chats/{chat}/messages", json={"content": "@coder hoi"})
     info = _result(wait_for(lambda: bot_texts(a, chat))[0])
     assert info["gh_host"] == "acme.ghe.com" and info["home"] == f"{fake_copilot}/acme.ghe.com"
