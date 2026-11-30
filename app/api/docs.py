@@ -176,6 +176,8 @@ async def save_doc(project_id: int, path: str, body: DocIn, user: db.User = Depe
         raise HTTPException(400, f"Opslaan lukte niet: {e}")
     version = version_of(data)
     events.publish(project_id, {"type": "doc", "path": p, "version": version})
+    from .. import deliverables
+    await deliverables.observe_project(session, project_id, user.id, path=p)
     return {"path": p, "version": version, "readonly": False}
 
 
@@ -408,6 +410,8 @@ async def restore(snapshot_id: int, user: db.User = Depends(current_user), sessi
     await sandbox.write_file(snap.project_id, snap.path, data)
     version = version_of(data)
     events.publish(snap.project_id, {"type": "doc", "path": snap.path, "version": version})
+    from .. import deliverables
+    await deliverables.observe_project(session, snap.project_id, user.id, path=snap.path)
     return {"path": snap.path, "version": version}
 
 
