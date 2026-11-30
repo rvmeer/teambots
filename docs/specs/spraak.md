@@ -12,7 +12,7 @@ Praten met een bot in een chat, als een telefoongesprek. Code: `app/voice.py`, `
 - **Ophangen** stopt de verbinding, niet de beurten die al lopen: hun antwoord komt gewoon in de chat.
 - **Ophangen via spraak**: een korte laatste zin als "hang maar op" of "stop het gesprek" (max 8 woorden, `voice.wants_hangup`) beëindigt het gesprek: GPT-Live zegt "Tot ziens!", na 3 s sluit de app de sessie en de balk verdwijnt. Een langere zin die over ophangen gaat telt niet. GPT-Live krijgt bij client-delegatie geen functies, dus de app luistert zelf mee op het transcript; zo'n zin wordt nooit een bot-beurt.
 - **Geen transcript**: delegeert GPT-Live zonder dat er tekst van de persoon binnenkomt (max 4 s wachten), dan vraagt het om te herhalen; de bot krijgt geen lege opdracht.
-- **Balk**: niveaumeter 🎤▮▮▮▯▯ (tooltip: naam van de microfoon) en meldingen bij geen geluid, microfoon uit, geluid uit in de browser of geen antwoord binnen 10 s.
+- **Balk**: niveaumeter 🎤▮▮▮▯▯ (tooltip: naam van de microfoon; klik = andere microfoon kiezen, onthouden in de browser) en meldingen bij geen geluid, microfoon uit, geluid uit in de browser of geen antwoord binnen 10 s.
 - Wat GPT-Live zelf zegt zonder te delegeren (smalltalk) komt niet in de chat.
 
 ## Techniek
