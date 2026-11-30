@@ -33,11 +33,11 @@ Open http://localhost:8090 and sign in with the development login. A message lik
 The script runs these steps in order, and is safe to run again:
 
 1. Creates `rg-teambots`.
-2. Deploys `infra/main.bicep`: VM, network, ACR, Key Vault, backup, Log Analytics with Application Insights, and roles on `tandi-openai`.
+2. Creates an SSH key in `.deploy/` (Bicep needs it) and deploys `infra/main.bicep`: VM, network, ACR, Key Vault, backup and roles on `tandi-openai` (Log Analytics and Application Insights come with `infra/observability`, see [observability.md](observability.md)). Skipped when `infra/` did not change, unless `TB_FORCE_INFRA=1`.
 3. Creates the Entra app registration `TeamBots`.
-4. Sets the Key Vault secrets.
-5. Builds the images in ACR.
-6. Starts the app on the VM with docker compose.
+4. Sets the Key Vault secrets that are missing: `teambots-entra-client-secret`, `teambots-secret-key`, `teambots-mcp-key-pepper`, and `teambots-admins` from `TB_FIRST_ADMINS`.
+5. Builds the images in ACR; the sandbox image and sandboxd (own tag) only when their code changed.
+6. Waits for cloud-init, runs `sandbox-net.sh`, reloads Caddy and starts the app on the VM with `docker compose up -d`.
 
 You need Owner on the subscription and the right to create app registrations. If users in the tenant may not consent to Azure DevOps themselves, an Entra admin must grant admin consent once for the `TeamBots` app.
 
@@ -57,11 +57,11 @@ The pipeline signs in through the service connection `teambots-deploy`: Azure Re
 
 A branch policy on `main` requires the same tests on every pull request (build validation, without the deploy): a PR can only be completed when they pass. That also blocks direct pushes to `main`, except for accounts with "Bypass policies when pushing" on the repo (today: ralf.van.meer@ict.nl). Bots push with the token of the person who asked them, so they have that person's rights.
 
-A release restarts the app but not the turns: queued and running turns are resumed by the new app process, and coding bots take over the claude that kept running (decision [021](../decisions/021-beurten-overleven-een-herstart.md)). sandboxd has its own image tag and only restarts when its code changed.
+A release restarts the app but not the turns: queued and running turns are resumed by the new app process, and coding bots take over the claude that kept running (decision [021](../decisions/021-beurten-overleven-een-herstart.md)). sandboxd has its own image tag and only restarts when its code changed; while it restarts, the app retries a call for up to 90 s (`CONNECT_RETRY_SECONDS`), so a bot does not stop with *Connection refused*. After a new sandbox image, project computers move to it once no bot is busy (see [sandbox-en-netwerk.md](../architecture/sandbox-en-netwerk.md)).
 
 A change in `infra/` stops the pipeline's deploy: run `./scripts/deploy.sh` locally as an Owner first. That run records the deployed `infra/` in the tag `teambots-infra-tree` on the resource group; the pipeline compares against it.
 
-Logs, traces and metrics go to Application Insights `appi-teambots` (see [docs/observability.md](observability.md)).
+Logs, traces and metrics go to Application Insights `appi-teambots` once the observability infra is deployed; until then only to stdout (see [observability.md](observability.md)).
 
 Manage the VM with `az vm run-command invoke -g rg-teambots -n vm-teambots --command-id RunShellScript --scripts "..."`. SSH is closed in the NSG. For real SSH, temporarily add a rule for your own IP; the key is in `.deploy/`.
 

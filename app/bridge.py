@@ -10,8 +10,10 @@ valid for one turn:
   usual approval card in the chat, and the bot's `scm_*` tools, which run with the DevOps token of whoever acts in the turn
   inside the app, the same way as for the other bots.
 """
+import base64
 import hashlib
 import json
+import logging
 import os
 import secrets
 import time
@@ -22,7 +24,9 @@ from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 from sqlmodel import Session
 
-from . import config, db, llm, telemetry, tools
+from . import config, db, llm, telemetry, tools, trace
+
+log = logging.getLogger(__name__)
 
 PORT = int(os.environ.get("TB_BRIDGE_PORT", "8091"))
 TOKEN_HOURS = 6  # a turn never runs this long; the token is revoked when the turn ends anyway
@@ -88,10 +92,12 @@ app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
 
 @app.post("/anthropic/v1/messages")
 async def messages(request: Request):
-    telemetry.trace.get_current_span().set_attribute("teambots.turn.id", _turn(request).turn_id)
+    turn_id = _turn(request).turn_id
+    telemetry.trace.get_current_span().set_attribute("teambots.turn.id", turn_id)
     raw = await request.body()
     try:
-        model = json.loads(raw).get("model", "")
+        request_body = json.loads(raw)
+        model = request_body.get("model", "")
     except (ValueError, AttributeError):
         raise HTTPException(400, "invalid body")
     allowed = {m.name for m in await llm.list_deployments() if m.format == "Anthropic"}
@@ -106,15 +112,51 @@ async def messages(request: Request):
     upstream = await client.send(client.build_request("POST", f"{base}/anthropic/v1/messages", content=raw,
                                                       headers=headers, params=request.query_params), stream=True)
 
+    started, seen, size = time.monotonic(), [], 0
+
     async def body():
+        nonlocal size
+        error = ""
         try:
             async for chunk in upstream.aiter_bytes():  # decoded; content-encoding is not passed on
+                if size < trace.RESPONSE_LIMIT:
+                    seen.append(chunk)
+                    size += len(chunk)
                 yield chunk
+        except BaseException as e:  # noqa: BLE001 - also a client that went away; recorded, then raised again
+            error = str(e) or type(e).__name__
+            raise
         finally:
             await upstream.aclose()
             await client.aclose()
+            await asyncio.to_thread(_trace_call, turn_id, model, request_body, b"".join(seen), upstream.status_code,
+                                    started, error)
     return StreamingResponse(body(), status_code=upstream.status_code,
                              media_type=upstream.headers.get("content-type", "application/json"))
+
+
+def _trace_call(turn_id: int, model: str, body: dict, raw: bytes, status: int, started: float, error: str) -> None:
+    """One model call of Claude Code, for the trace of its turn (trace.py). Never fails the request."""
+    try:
+        _trace_call_unsafe(turn_id, model, body, raw, status, started, error)
+    except Exception:
+        log.exception("could not trace a model call of turn %s", turn_id)
+
+
+def _trace_call_unsafe(turn_id: int, model: str, body: dict, raw: bytes, status: int, started: float,
+                       error: str) -> None:
+    with Session(db.get_engine()) as session:
+        turn = session.get(db.Turn, turn_id)
+        chat = session.get(db.Chat, turn.chat_id) if turn else None
+    if chat is None:
+        return
+    response, tokens = trace.anthropic_stream(raw)
+    if status >= 400 and not error:
+        error = f"HTTP {status}: {raw[:500].decode('utf-8', 'replace')}"
+    system, messages, tool_defs, params = trace.anthropic_request(body)
+    trace.record_llm_call(model=model, api="anthropic", system=system, messages=messages, tools=tool_defs,
+                          params=params, response=response, started=started, error=error, tokens=tokens,
+                          turn_id=turn_id, project_id=chat.project_id)
 
 
 APPROVE_TOOL = {"name": "approve", "description": "Ask the person who gave the task for permission.",
@@ -130,17 +172,21 @@ def _text(text: str, error: bool = False) -> dict:
 async def _approval(session: Session, ctx: tools.TurnContext, t: _Turn, name: str, args: dict) -> str:
     """allow | deny | cancelled, using the same approval rules and card as the other bots."""
     from .agent import _ask_approval
-    if not tools.needs_approval(session, ctx.bot, ctx.chat.id, name, args, ctx.requester.id):
+    if not tools.needs_approval(session, ctx.bot, ctx.chat.id, name, args, ctx.requester.id, ctx.turn.voice):
         return "allow"
     decision = await _ask_approval(session, ctx, name, args, t.cancel)
     return "allow" if decision.startswith("allow") else decision
 
 
 def _definitions(ctx: tools.TurnContext) -> list[dict]:
-    """The app's own tools a coding agent gets besides approve: reading other chats, and DevOps when enabled."""
+    """The app's own tools a coding agent gets besides approve: the project's browser and screen, reading other
+    chats, DevOps when enabled, and the project's MCP servers that the person who acts may use (mcp_client.py)."""
+    from . import mcp_client
+    from .browser import BROWSER_DEFINITIONS
     from .chat_tools import CHAT_DEFINITIONS
     from .scm.tools import scm_definitions
-    return CHAT_DEFINITIONS + scm_definitions(ctx.bot, ctx.project)
+    return (BROWSER_DEFINITIONS + CHAT_DEFINITIONS + scm_definitions(ctx.bot, ctx.project)
+            + mcp_client.definitions(ctx.project.id, ctx.requester.id))
 
 
 async def _call(session: Session, t: _Turn, name: str, args: dict) -> dict:
@@ -161,7 +207,12 @@ async def _call(session: Session, t: _Turn, name: str, args: dict) -> dict:
     if decision != "allow":
         return _text(f"Geweigerd door {who}; voer dit niet uit." if decision == "deny" else "De beurt is gestopt.",
                      True)
-    return _text(str(await tools.execute(ctx, name, args)))
+    result = await tools.execute(ctx, name, args)
+    if isinstance(result, tools.ToolImage):  # screenshots and rendered diagrams: the agent sees the image
+        return {"content": [{"type": "text", "text": str(result)},
+                            {"type": "image", "data": base64.b64encode(result.data).decode(),
+                             "mimeType": result.media_type}], "isError": False}
+    return _text(str(result))
 
 
 @app.post("/mcp")

@@ -271,3 +271,32 @@ def test_remote_client_talks_to_sandboxd(fake_docker, monkeypatch):
     sb.token = "wrong"
     with pytest.raises(httpx.HTTPStatusError):
         asyncio.run(sb.stop(7))
+
+
+def test_app_waits_for_a_restarting_sandboxd(tmp_path):
+    """No one on the socket yet (sandboxd restarts on a release): the call is tried again until it is back."""
+    import threading
+    import time as _time
+    import uvicorn
+    from fastapi import FastAPI
+    from app.sandbox.docker import DockerSandbox
+    sock = str(tmp_path / "sandboxd.sock")
+    api = FastAPI()
+
+    @api.post("/stop")
+    def stop():
+        return {"ok": True}
+    server = uvicorn.Server(uvicorn.Config(api, uds=sock, log_level="warning"))
+    threading.Timer(1.0, server.run).start()  # comes up a second after the call
+    start = _time.monotonic()
+    asyncio.run(DockerSandbox(sock).stop(4))
+    assert _time.monotonic() - start >= 0.9
+    server.should_exit = True
+
+
+def test_token_also_guards_the_vnc_websocket(sandboxd_token):
+    from starlette.websockets import WebSocketDisconnect
+    with pytest.raises(WebSocketDisconnect) as e:
+        with sandboxd_token.websocket_connect("/vnc/7"):
+            pass
+    assert e.value.code == 1008

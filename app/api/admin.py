@@ -42,8 +42,16 @@ def list_all(_: db.User = Depends(admin_user), session: Session = Depends(db.get
     for p in session.exec(select(db.Project).order_by(db.Project.name)).all():
         team = _team(session, p.id)
         out.append({"id": p.id, "name": p.name, "owners": [u.email for u, m in team if m.role == "owner"],
-                    "member_count": len(team), "archived": p.archived_at is not None, "memory_gb": p.memory_gb})
+                    "member_count": len(team), "archived": p.archived_at is not None, "memory_gb": p.memory_gb,
+                    "voice_beta": p.voice_beta, "compute_target": p.compute_target})
     return out
+
+
+@router.get("/compute-targets")
+def compute_targets(_: db.User = Depends(admin_user)):
+    """Where a project computer can run (sandbox/targets.py); names and labels only."""
+    from ..sandbox.targets import choices
+    return choices()
 
 
 class OwnerIn(BaseModel):
@@ -76,23 +84,53 @@ def set_owner(project_id: int, user_id: int, body: OwnerIn, admin: db.User = Dep
 MEMORY_CHOICES = (2, 4, 8)  # GB; the VM has 16 GB for all projects together
 
 
+def _bot_busy(session: Session, project_id: int) -> bool:
+    """A turn that has not finished yet in one of the project's chats."""
+    return session.exec(select(db.Turn.id).join(db.Chat, db.Chat.id == db.Turn.chat_id).where(
+        db.Chat.project_id == project_id, db.Turn.status.in_(db.LIVE_TURN)).limit(1)).first() is not None
+
+
 class ProjectSettings(BaseModel):
-    memory_gb: int
+    memory_gb: int | None = None
+    voice_beta: bool | None = None  # beta: talk to the bots through GPT-Live (voice.py)
+    compute_target: str | None = None  # where the project computer runs (sandbox/targets.py)
 
 
 @router.patch("/projects/{project_id}")
 async def project_settings(project_id: int, body: ProjectSettings, _: db.User = Depends(admin_user),
                            session: Session = Depends(db.get_session)):
-    if body.memory_gb not in MEMORY_CHOICES:
+    if body.memory_gb is not None and body.memory_gb not in MEMORY_CHOICES:
         raise HTTPException(400, "Kies 2, 4 of 8 GB")
     p = _project(session, project_id)
-    p.memory_gb = body.memory_gb
+    moved_from = None
+    if body.compute_target is not None and body.compute_target != p.compute_target:
+        from ..sandbox.targets import targets
+        if body.compute_target not in targets():
+            raise HTTPException(400, "Onbekende rekenomgeving")
+        if _bot_busy(session, p.id):
+            raise HTTPException(409, "Er is een bot bezig in dit project; wissel als het project stilstaat")
+        moved_from, p.compute_target = p.compute_target, body.compute_target
+    if body.voice_beta is not None:
+        p.voice_beta = body.voice_beta
+    if body.memory_gb is not None:
+        p.memory_gb = body.memory_gb
+    if moved_from is not None:
+        # Stop the computer on the old host first: it must not keep running there. The files stay on that host;
+        # moving them along is a later step (docs/plans/compute-targets.md).
+        from ..sandbox import assign_target, get_sandbox
+        try:
+            await get_sandbox().stop(p.id)
+        except Exception:
+            log.exception("could not stop project %s on %s", p.id, moved_from)
+        assign_target(p.id, p.compute_target)
+        log.info("project %s moved from compute target %s to %s", p.id, moved_from, p.compute_target)
     session.add(p)
     session.commit()
-    from ..sandbox import get_sandbox
-    await get_sandbox().set_memory(p.id, p.memory_gb)
-    events.publish(p.id, {"type": "project"})  # the coding-run advice in the project settings follows the memory
-    return {"id": p.id, "memory_gb": p.memory_gb}
+    if body.memory_gb is not None or moved_from is not None:
+        from ..sandbox import get_sandbox
+        await get_sandbox().set_memory(p.id, p.memory_gb)
+    events.publish(p.id, {"type": "project"})  # the coding-run advice and the voice button follow these settings
+    return {"id": p.id, "memory_gb": p.memory_gb, "voice_beta": p.voice_beta, "compute_target": p.compute_target}
 
 
 @router.post("/projects/{project_id}/archive")

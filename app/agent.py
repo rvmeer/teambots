@@ -18,7 +18,7 @@ from zoneinfo import ZoneInfo
 
 from sqlmodel import Session, select
 
-from . import config, db, events, llm, people, telemetry, tools
+from . import config, db, events, llm, people, project_secrets, telemetry, tools, trace
 from .sandbox import get_sandbox
 
 log = logging.getLogger(__name__)
@@ -67,20 +67,31 @@ use its name without @. With post_chat you can place a message in another chat o
 project, for example a summary.
 - Your terminal and files are on the project's shared computer (folder /workspace); other bots of this project use \
 the same computer. Uploaded files are in /workspace/uploads.
+- Secrets the team set under Instellingen > Geheimen (API keys, passwords) are in /workspace/.secrets/<name>.env. \
+Load them in your script (`set -a; . /workspace/.secrets/<name>.env; set +a`, or dotenv) and never print, copy or \
+commit them. Missing a key? Ask for it with request_secret (a card where a member types it), never in the chat.
 - You see only this chat. To look at another chat of this project, use list_chats and read_chat.
 - To show an image in the chat, put ![short description](/workspace/path/to/image.png) in your reply (PNG, JPG, GIF \
 or WebP). Use view_image to look at an image yourself, for example to check one you made or one someone uploaded.
+- Check your own work: browser_screenshot shows a web page (also one you serve on localhost), drawio_render shows a \
+.drawio diagram. To use a site, browser_open, then browser_click / browser_type with what browser_open returned. \
+The project's browser shares its logins with everyone in the project. When someone has to log in or watch along, \
+turn the screen on (screen); they find it under Scherm in the app. Turn it off again when nobody needs it.
 - Make diagrams as draw.io files (.drawio, uncompressed XML) with a PNG of the same name next to them, and show both: \
 ![short description](/workspace/path/name.png) and [name.drawio](/workspace/path/name.drawio). People open that \
 link in the draw.io editor in TeamBots; saving there writes the .drawio file and its PNG again. So read a \
 .drawio file again right before you change it (someone may have edited it), change only what was asked, and make \
-the PNG again after every change; if you cannot, say that the PNG is outdated until someone saves the diagram in the \
-editor.
+the PNG again with drawio_render after every change, and look at it.
 - The team section below lists the people in this project with their role. Adapt your reply to the role of the \
 person who addressed you.
 - When you lack information or need a decision, ask the person whose role fits with their @handle and end your \
 reply there. Their next message in this chat comes back to you, also without mentioning you."""
 APPROVAL_RULE = "\n- Some actions wait for approval by {requester}; if they deny it, accept that and continue or explain."
+
+
+def _may_start(bot: db.Bot, user_id: int | None) -> bool:
+    """A personal bot only starts for its owner: for a message of theirs, or a bot chain they started."""
+    return bot.owner_user_id is None or bot.owner_user_id == user_id
 
 
 def parse_mentions(text: str, bots: list) -> list:
@@ -97,6 +108,9 @@ def message_out(session: Session, m: db.Message) -> dict:
     if m.author_bot_id:
         bot = session.get(db.Bot, m.author_bot_id)
         author = {"type": "bot", "id": m.author_bot_id, "name": bot.name if bot else "?"}
+        if bot and bot.owner_user_id:  # a personal bot: everyone sees whose it is
+            owner = session.get(db.User, bot.owner_user_id)
+            author["owner"] = {"id": bot.owner_user_id, "name": (owner.name or owner.email) if owner else "?"}
     else:
         user = session.get(db.User, m.author_user_id) if m.author_user_id else None
         author = {"type": "user", "id": m.author_user_id, "name": user.name if user else "?"}
@@ -127,13 +141,16 @@ def _publish_turn(project_id: int, t: db.Turn) -> None:
 
 def set_progress(session: Session, project_id: int, turn: db.Turn, **changes) -> None:
     """Update what the bot is doing now (see db.Turn.progress) and send it to the browsers."""
-    turn.progress = {**(turn.progress or {}), **changes}
+    turn.progress = {**(turn.progress or {}), **project_secrets.mask(session, project_id, changes)}
     session.add(turn)
     session.commit()
     _publish_turn(project_id, turn)
 
 
 def add_message(session: Session, project_id: int, **fields) -> db.Message:
+    if fields.get("author_bot_id"):  # a bot that printed a project secret: it is masked before anyone sees it
+        fields = {**fields, **project_secrets.mask(session, project_id, {k: fields[k] for k in ("content", "meta")
+                                                                         if k in fields})}
     m = db.Message(**fields)
     session.add(m)
     session.commit()
@@ -204,12 +221,14 @@ def _schedule(turn_id: int) -> None:
 
 
 def _start_turn(session: Session, project: db.Project, bot: db.Bot, message: db.Message,
-                task_by: Optional[int] = None, acting: Optional[int] = None, bot_depth: int = 0) -> db.Turn:
+                task_by: Optional[int] = None, acting: Optional[int] = None, bot_depth: int = 0,
+                voice: bool = False, parent_turn_id: Optional[int] = None) -> db.Turn:
     """The author of the message acts in the turn (approvals, DevOps), or `acting` for a message from a bot;
     task_by is who gave the task when that is someone else."""
     acting = acting if acting is not None else message.author_user_id
     turn = db.Turn(bot_id=bot.id, chat_id=message.chat_id, requested_by=acting,
-                   task_by=task_by if task_by != acting else None, trigger_message_id=message.id, bot_depth=bot_depth)
+                   task_by=task_by if task_by != acting else None, trigger_message_id=message.id, bot_depth=bot_depth,
+                   voice=voice, parent_turn_id=parent_turn_id)
     session.add(turn)
     session.commit()
     session.refresh(turn)
@@ -218,6 +237,9 @@ def _start_turn(session: Session, project: db.Project, bot: db.Bot, message: db.
     if not _shutting_down:  # else it stays queued and the next app process starts it
         _schedule(turn.id)
     return turn
+
+
+start_turn = _start_turn  # for voice.py
 
 
 def question_cutoff():
@@ -247,10 +269,11 @@ def on_bot_message(session: Session, ctx: "tools.TurnContext", message: db.Messa
     if depth > MAX_BOT_CHAIN:
         return []
     bots = session.exec(select(db.Bot).where(db.Bot.project_id == ctx.project.id)).all()
-    named = [b for b in parse_mentions(message.content, bots) if b.id != message.author_bot_id]
     owner = (ctx.task_owner or ctx.requester).id
-    return [_start_turn(session, ctx.project, b, message, task_by=owner, acting=ctx.requester.id, bot_depth=depth)
-            for b in named]
+    named = [b for b in parse_mentions(message.content, bots) if b.id != message.author_bot_id
+             and _may_start(b, owner) and _may_start(b, ctx.requester.id)]
+    return [_start_turn(session, ctx.project, b, message, task_by=owner, acting=ctx.requester.id, bot_depth=depth,
+                        parent_turn_id=ctx.turn.id) for b in named]
 
 
 def has_open_question(session: Session, chat_id: int, user_id: int) -> bool:
@@ -266,7 +289,7 @@ def on_human_message(session: Session, project: db.Project, message: db.Message)
     """Start a queued turn for every bot named in a person's message, or, when it names no bot and no person, for
     the bot that most recently asked this person something here. Must run on the event loop."""
     bots = session.exec(select(db.Bot).where(db.Bot.project_id == project.id)).all()
-    named = parse_mentions(message.content, bots)
+    named = [b for b in parse_mentions(message.content, bots) if _may_start(b, message.author_user_id)]
     open_qs = session.exec(select(db.Question).where(
         db.Question.chat_id == message.chat_id, db.Question.user_id == message.author_user_id,
         db.Question.answered_at == None)  # noqa: E711
@@ -289,7 +312,8 @@ def on_human_message(session: Session, project: db.Project, message: db.Message)
         q.answered_at = db.now()  # one answer closes every open question here
         session.add(q)
     bot = session.get(db.Bot, open_qs[-1].bot_id) if open_qs else None
-    if bot is not None and bot.deleted_at is None:  # only the bot that asked last continues
+    if bot is not None and bot.deleted_at is None and _may_start(bot, message.author_user_id) \
+            and _may_start(bot, open_qs[-1].requester_id):  # only the bot that asked last continues
         turns.append((bot, open_qs[-1].requester_id))
     session.commit()
     return [_start_turn(session, project, bot, message, task_by) for bot, task_by in turns]
@@ -314,7 +338,7 @@ def _team_section(members: list[tuple[db.User, db.Membership]]) -> str:
 
 
 def _system_prompt(session: Session, bot: db.Bot, project: db.Project, requester: db.User,
-                   task_owner: db.User | None = None) -> str:
+                   task_owner: db.User | None = None, chat_id: int | None = None) -> str:
     members = people.team(session, project.id)
     owner = task_owner or requester
     handle = next((m.handle for u, m in members if u.id == owner.id), "")
@@ -335,9 +359,23 @@ def _system_prompt(session: Session, bot: db.Bot, project: db.Project, requester
     scm = scm_prompt(bot, project)
     if scm:
         parts.append(scm)
+    if chat_id is not None:
+        from . import workitems
+        items = workitems.prompt(session, bot, project, chat_id)
+        if items:
+            parts.append(items)
     now = datetime.now(ZoneInfo(config.TIMEZONE))
     parts.append(f"Current date and time: {now:%A %d %B %Y %H:%M} ({config.TIMEZONE}).")
     return "\n\n".join(parts)
+
+
+def via_label(m: db.Message) -> str:
+    """" (via Grok)" for a message posted through the MCP server (meta.via, set by the server, never by the client);
+    a PR wake-up (prwatch.py) is marked too, so the bot knows the person did not type it."""
+    if (m.meta or {}).get("pr_watch"):
+        return " (automatisch bericht van TeamBots over een PR)"
+    via = (m.meta or {}).get("via") or {}
+    return f" (via {via.get('client') or 'MCP'})" if via else ""
 
 
 def _history(session: Session, bot: db.Bot, chat_id: int, upto_id: int, budget_tokens: int) -> list[dict]:
@@ -354,7 +392,7 @@ def _history(session: Session, bot: db.Bot, chat_id: int, upto_id: int, budget_t
             entry = {"role": "user", "content": f"{other.name if other else 'bot'} (bot): {m.content}"}
         else:
             user = session.get(db.User, m.author_user_id)
-            entry = {"role": "user", "content": f"{user.name if user else '?'}: {m.content}"}
+            entry = {"role": "user", "content": f"{user.name if user else '?'}{via_label(m)}: {m.content}"}
         cost = len(entry["content"]) // 4 + 4
         if out and used + cost > budget_tokens:
             break
@@ -468,6 +506,7 @@ def _finish(session: Session, turn: db.Turn, status: str) -> None:
     _expire_approvals(session, turn.id, chat.project_id)
     _publish_turn(chat.project_id, turn)
     _cancelled.pop(turn.id, None)
+    trace.forget(turn.id)
 
 
 async def _wait_for_slot(session: Session, turn: db.Turn, project: db.Project, cancel: asyncio.Event) -> bool:
@@ -571,6 +610,7 @@ async def _run_started(session: Session, turn: db.Turn, bot: db.Bot, chat: db.Ch
         turn.progress = {**turn.progress, "note": "⟳ TeamBots is herstart; gaat verder"}
     else:
         turn.progress = {"started": db.now().isoformat(), "steps": 0}  # after a wait for a slot, not before
+    trace.start_turn(session, turn, bot, project)
     session.add(turn)
     session.commit()
     project.last_used_at = db.now()
@@ -583,9 +623,14 @@ async def _run_started(session: Session, turn: db.Turn, bot: db.Bot, chat: db.Ch
         status = await runner(session, tools.TurnContext(turn, bot, chat, project, requester, get_sandbox(),
                                                         task_owner(session, turn)),
                               cancel)
+    except llm.ModelAccessError as e:  # the person lacks access to the bot's model: tell them, no stack trace
+        add_message(session, project.id, chat_id=chat.id, author_bot_id=bot.id, turn_id=turn.id,
+                    kind="error", content=str(e)[:1].upper() + str(e)[1:] + ".")
+        status = "error"
     except Exception as e:
         log.exception("turn %s failed", turn_id)
         telemetry.trace.get_current_span().record_exception(e)
+        turn.error = str(e)[:2000]
         add_message(session, project.id, chat_id=chat.id, author_bot_id=bot.id, turn_id=turn.id,
                     kind="error", content=f"Er ging iets mis: {e}")
         status = "error"
@@ -594,18 +639,19 @@ async def _run_started(session: Session, turn: db.Turn, bot: db.Bot, chat: db.Ch
 
 async def _loop(session: Session, ctx: tools.TurnContext, cancel: asyncio.Event) -> str:
     params = llm.model_params(ctx.bot.model)
-    system = _system_prompt(session, ctx.bot, ctx.project, ctx.requester, ctx.task_owner)
+    system = _system_prompt(session, ctx.bot, ctx.project, ctx.requester, ctx.task_owner, ctx.chat.id)
     if ctx.turn.resumes:
         system += "\n\n" + resume_note(session, ctx.turn)
     budget = params.context_tokens - REPLY_RESERVE_TOKENS - len(system) // 4
     messages = [{"role": "system", "content": system}] + _history(
         session, ctx.bot, ctx.chat.id, ctx.turn.trigger_message_id, budget)
-    tool_defs = tools.definitions(ctx.bot, ctx.project)
+    tool_defs = tools.definitions(ctx.bot, ctx.project, ctx.requester.id)
     for _ in range(config.MAX_STEPS):
         if cancel.is_set() or _archived(session, ctx.project):
             return "stopped"
         set_progress(session, ctx.project.id, ctx.turn, activity="denkt na…", tool=None, since=db.now().isoformat())
-        reply_task = asyncio.ensure_future(llm.chat(ctx.bot.model, messages, tool_defs))
+        reply_task = asyncio.ensure_future(llm.chat(ctx.bot.model, messages, tool_defs, ctx.requester.id,
+                                                    ctx.project.github_models_org))
         cancel_task = asyncio.ensure_future(cancel.wait())
         done, _ = await asyncio.wait([reply_task, cancel_task], return_when=asyncio.FIRST_COMPLETED)
         if reply_task not in done:
@@ -633,21 +679,33 @@ async def _loop(session: Session, ctx: tools.TurnContext, cancel: asyncio.Event)
                 args = {}
             set_progress(session, ctx.project.id, ctx.turn, activity=f"{name}: {tools.summary(args)}", tool=name,
                          since=db.now().isoformat())
-            if tools.needs_approval(session, ctx.bot, ctx.chat.id, name, args, ctx.requester.id):
+            started_at, approval_id, status = db.now(), None, None
+            if tools.needs_approval(session, ctx.bot, ctx.chat.id, name, args, ctx.requester.id, ctx.turn.voice):
                 decision = await _ask_approval(session, ctx, name, args, cancel)
+                approval_id = _latest_approval_id(session, ctx.turn.id)
                 if decision == "cancelled":
+                    trace.record_tool_call(session, ctx.turn.id, ctx.project.id, name, args, "stopped",
+                                           started_at=started_at, approval_id=approval_id)
                     return "stopped"
                 if decision == "deny":
                     result = f"Geweigerd door {ctx.requester.name or ctx.requester.email}; voer dit niet uit."
+                    status = "denied"
                 else:
                     result = await tools.execute(ctx, name, args)
             else:
                 result = await tools.execute(ctx, name, args)
+            if isinstance(result, str):  # a project secret a command printed does not reach the model or the chat
+                result = project_secrets.mask(session, ctx.project.id, result)
             if cancel.is_set():
+                trace.record_tool_call(session, ctx.turn.id, ctx.project.id, name, args, "stopped", str(result),
+                                       started_at=started_at, approval_id=approval_id)
                 return "stopped"
-            add_message(session, ctx.project.id, chat_id=ctx.chat.id, author_bot_id=ctx.bot.id, turn_id=ctx.turn.id,
-                        kind="step", content=f"{name}: {tools.summary(args)}",
-                        meta={"tool": name, "args": args, "output": str(result)})
+            step = add_message(session, ctx.project.id, chat_id=ctx.chat.id, author_bot_id=ctx.bot.id,
+                               turn_id=ctx.turn.id, kind="step", content=f"{name}: {tools.summary(args)}",
+                               meta={"tool": name, "args": args, "output": str(result)})
+            trace.record_tool_call(session, ctx.turn.id, ctx.project.id, name, args,
+                                   status or trace.tool_status(result), str(result), started_at=started_at,
+                                   approval_id=approval_id, message_id=step.id)
             set_progress(session, ctx.project.id, ctx.turn, steps=(ctx.turn.progress or {}).get("steps", 0) + 1)
             messages.append({"role": "tool", "tool_call_id": call["id"], "content": str(result)})
             if isinstance(result, tools.ToolImage):
@@ -660,6 +718,11 @@ async def _loop(session: Session, ctx: tools.TurnContext, cancel: asyncio.Event)
     add_message(session, ctx.project.id, chat_id=ctx.chat.id, author_bot_id=ctx.bot.id, turn_id=ctx.turn.id,
                 kind="text", content=f"Gestopt na {config.MAX_STEPS} stappen zonder eindantwoord.")
     return "done"
+
+
+def _latest_approval_id(session: Session, turn_id: int) -> Optional[int]:
+    return session.exec(select(db.Approval.id).where(db.Approval.turn_id == turn_id)
+                        .order_by(db.Approval.id.desc())).first()
 
 
 def resume_note(session: Session, turn: db.Turn) -> str:

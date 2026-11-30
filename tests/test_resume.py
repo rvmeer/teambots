@@ -43,8 +43,8 @@ def test_running_chat_turn_continues_after_a_restart(login, agent_env):
     assert "hoi" in reply
     system = mock_llm.SEEN["requests"][-1]["messages"][0]["content"]
     assert "interrupted by a restart" in system and "run_command: ls → a.txt" in system
-    turn = next(t for t in a.get(f"/api/chats/{chat}/turns").json() if t["id"] == tid)
-    assert turn["status"] == "done"
+    # The reply is posted just before the turn is marked done (agent._finish), so wait for the status too.
+    wait_for(lambda: next(t for t in a.get(f"/api/chats/{chat}/turns").json() if t["id"] == tid)["status"] == "done")
 
 
 def test_queued_turn_waits_for_the_next_process_when_shutting_down(login, agent_env):

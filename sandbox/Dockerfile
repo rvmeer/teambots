@@ -15,7 +15,35 @@ RUN npm install -g @anthropic-ai/claude-code && claude --version
 # No COPY --chmod: ACR builds with the classic builder, which needs BuildKit for that
 COPY tb-worktree /usr/local/bin/tb-worktree
 RUN chmod 755 /usr/local/bin/tb-worktree
-RUN useradd -m -u 1000 bot && mkdir /workspace && chown bot:bot /workspace
+# The project's browser and screen (see the script and app/browser.py): Chromium through Playwright in its own
+# venv, so bots' own pip installs cannot break it, and Xvfb + x11vnc for the screen people can watch, started
+# only on request. The draw.io viewer renders .drawio files offline; same version as the editor
+# (docker-compose.yml, drawio). libatomic1: Playwright's own node needs it, also to install the deps.
+ARG DRAWIO_VERSION=v32.7.7
+ARG DRAWIO_VIEWER_SHA256=96a2186cdecaf94c51d414871029ec0a6a39e8e189c400f06bd99e49eb52bbc9
+ENV PLAYWRIGHT_BROWSERS_PATH=/opt/ms-playwright
+RUN apt-get update && apt-get install -y --no-install-recommends xvfb x11vnc fonts-dejavu fonts-liberation \
+        fonts-noto-color-emoji libatomic1 \
+    && python3 -m venv /opt/tb-browser && /opt/tb-browser/bin/pip install --no-cache-dir playwright==1.65.2 \
+    && /opt/tb-browser/bin/playwright install --with-deps chromium \
+    && curl -fsSL -o /opt/tb-browser/viewer-static.min.js \
+        "https://raw.githubusercontent.com/jgraph/drawio/${DRAWIO_VERSION}/src/main/webapp/js/viewer-static.min.js" \
+    && echo "${DRAWIO_VIEWER_SHA256}  /opt/tb-browser/viewer-static.min.js" | sha256sum -c - \
+    && rm -rf /var/lib/apt/lists/* && command -v Xvfb && command -v x11vnc
+COPY tb-browser /usr/local/bin/tb-browser
+RUN chmod 755 /usr/local/bin/tb-browser && tb-browser --help >/dev/null
+# SSH for people (VS Code Remote-SSH, docs/decisions/028-vscode-via-ssh.md): sshd runs as user bot on port 2222
+# (sandbox/tb-sshd), only when sandboxd sets TB_SSH_LISTEN. No host keys in the image: each project gets its own in
+# the read-only volume /etc/tb-ssh, together with the members' public keys.
+RUN apt-get update && apt-get install -y --no-install-recommends openssh-server \
+    && rm -rf /var/lib/apt/lists/* /etc/ssh/ssh_host_* && command -v sshd && command -v ssh-keygen
+COPY sshd_config /etc/tb-sshd/sshd_config
+COPY tb-sshd /usr/local/bin/tb-sshd
+RUN chmod 644 /etc/tb-sshd/sshd_config && chmod 755 /usr/local/bin/tb-sshd && mkdir -m 755 /etc/tb-ssh
+# ~/.vscode-server is its own volume (tb-p<id>-vscode), so VS Code's server survives a new image; the folder exists
+# here so the new volume gets bot as owner.
+RUN useradd -m -u 1000 bot && mkdir /workspace /home/bot/.vscode-server \
+    && chown bot:bot /workspace /home/bot/.vscode-server
 USER bot
 WORKDIR /workspace
 CMD ["sleep", "infinity"]

@@ -9,13 +9,17 @@ HTTPS with a bearer token when sandboxd runs on another host (TB_SANDBOXD_URL).
 """
 import asyncio
 import base64
+import json
+import logging
 import os
 import time
 from collections import defaultdict
 
 import httpx
 
-from .base import GIT_WORKER, ExecResult, FileEntry, SandboxBase, cpus_for_memory
+from .base import GIT_WORKER, SSH_KEY_LINE, ExecResult, FileEntry, SandboxBase, cpus_for_memory
+
+log = logging.getLogger(__name__)
 
 RUNNING_CACHE_SECONDS = 10
 _running: dict[int, float] = {}  # project id -> when it was last seen running
@@ -47,6 +51,36 @@ def _image() -> str:
     return os.environ.get("TB_SANDBOX_IMAGE", "teambots-sandbox:latest")
 
 
+def _ssh_listen() -> str:
+    """Address sshd in the project computer listens on (port 2222); empty: no sshd. Until the project pod has
+    Tailscale (besluit 001) only for a test, e.g. 0.0.0.0, which the VM itself reaches on the container's address."""
+    return os.environ.get("TB_SSH_LISTEN", "").strip()
+
+
+# Runs as root in a one-off container with only the project's SSH volume (no network). stdin: the authorized_keys
+# lines, already checked by sandboxd. Makes the project's host key once; prints JSON with the host's public key and
+# whether a key was removed (then open sessions are closed).
+_SSH_WRITER = r'''
+import json, os, subprocess, sys
+d = "/etc/tb-ssh"
+os.chown(d, 0, 0); os.chmod(d, 0o755)
+ak, hk = os.path.join(d, "authorized_keys"), os.path.join(d, "ssh_host_ed25519_key")
+for p in (ak, hk, hk + ".pub", ak + ".tmp"):
+    if os.path.islink(p):
+        os.remove(p)
+if not os.path.exists(hk):
+    subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", "teambots", "-f", hk], check=True)
+os.chown(hk, 1000, 1000); os.chmod(hk, 0o600); os.chown(hk + ".pub", 0, 0); os.chmod(hk + ".pub", 0o644)
+new = sys.stdin.read()
+old = open(ak).read() if os.path.exists(ak) else ""
+with open(ak + ".tmp", "w") as f:
+    f.write(new)
+os.chown(ak + ".tmp", 0, 0); os.chmod(ak + ".tmp", 0o644); os.replace(ak + ".tmp", ak)
+removed = bool(set(old.splitlines()) - set(new.splitlines()))
+print(json.dumps({"host_key": open(hk + ".pub").read().strip(), "removed": removed}))
+'''
+
+
 class DockerDirectSandbox(SandboxBase):
     def workspace(self, project_id: int) -> str:
         return "/workspace"
@@ -59,7 +93,8 @@ class DockerDirectSandbox(SandboxBase):
         args = ["run", "-d", "--init", "--name", name, "--hostname", name, "--memory", mem, "--memory-swap", mem, "--cpus", cpus,
                 "--pids-limit", "1024", "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
                 "--network", os.environ.get("TB_SANDBOX_NETWORK", "tb-sandbox"),
-                "-v", f"{name}:/workspace", "--label", "teambots=1", "--restart", "no"]
+                "-v", f"{name}:/workspace", "-v", f"{name}-ssh:/etc/tb-ssh:ro",
+                "-v", f"{name}-vscode:/home/bot/.vscode-server", "--label", "teambots=1", "--restart", "no"]
         runtime = os.environ.get("TB_SANDBOX_RUNTIME", "")
         if runtime:
             args += ["--runtime", runtime]
@@ -85,11 +120,56 @@ class DockerDirectSandbox(SandboxBase):
             r = await docker(self._run_args(project_id), None, 120)
             if r.exit_code != 0:
                 raise RuntimeError(f"kon de projectcomputer niet starten: {r.output.strip()}")
+            await self._start_sshd(name)
         elif running != "true":
             r = await docker(["start", name], None, 60)
             if r.exit_code != 0:
                 raise RuntimeError(f"kon de projectcomputer niet starten: {r.output.strip()}")
+            await self._start_sshd(name)
         _running[project_id] = time.monotonic()
+
+    async def _start_sshd(self, name: str, restart: bool = False) -> None:
+        """Start sshd in a running project computer when SSH is on (TB_SSH_LISTEN); tb-sshd itself does nothing
+        without keys. restart: first close the listener and every open session (a key was removed)."""
+        listen = _ssh_listen()
+        if restart:
+            await docker(["exec", "-u", "1000", name, "tb-sshd", "stop", "--sessions"], None, 30)
+        if listen:
+            r = await docker(["exec", "-u", "1000", name, "tb-sshd", "start", listen], None, 30)
+            if r.exit_code != 0:
+                log.warning("%s: sshd did not start: %s", name, r.output.strip()[-300:])
+
+    async def set_ssh_keys(self, project_id: int, keys: list[str]) -> dict:
+        """Write the members' public keys (authorized_keys lines) into the project's SSH volume, which the computer
+        mounts read-only at /etc/tb-ssh. Works whether the computer runs or not; returns the host's public key."""
+        if any(not SSH_KEY_LINE.match(k) for k in keys):
+            raise ValueError("ongeldige SSH-sleutel")
+        name = _name(project_id)
+        run = ["run", "--rm", "-i", "--user", "0:0", "--cap-drop", "ALL", "--cap-add", "CHOWN", "--cap-add", "FOWNER",
+               "--cap-add", "DAC_OVERRIDE", "--security-opt", "no-new-privileges", "--network", "none",
+               "--pids-limit", "64", "--memory", "256m", "-v", f"{name}-ssh:/etc/tb-ssh", "--label", "teambots=1"]
+        runtime = os.environ.get("TB_SANDBOX_RUNTIME", "")
+        if runtime:
+            run += ["--runtime", runtime]
+        r = await docker(run + [_image(), "python3", "-c", _SSH_WRITER], "".join(k + "\n" for k in keys).encode(), 60)
+        try:
+            out = json.loads(r.output.strip().splitlines()[-1])
+        except (ValueError, IndexError):
+            out = None
+        if r.exit_code != 0 or not isinstance(out, dict):
+            raise RuntimeError(f"kon de SSH-sleutels niet schrijven: {r.output.strip()[-300:]}")
+        running = await docker(["inspect", "-f", "{{.State.Running}}", name], None, 30)
+        if running.exit_code == 0 and running.output.strip() == "true":
+            await self._start_sshd(name, restart=bool(out.get("removed")) or not keys)
+        return {"host_key": str(out.get("host_key", ""))}
+
+    async def ssh_sessions(self, project_id: int) -> int:
+        """Logged-in SSH sessions in the project computer; 0 when it does not run."""
+        r = await docker(["exec", "-u", "1000", _name(project_id), "tb-sshd", "sessions"], None, 30)
+        try:
+            return int(r.output.strip()) if r.exit_code == 0 else 0
+        except ValueError:
+            return 0
 
     async def set_memory(self, project_id: int, gb: int) -> None:
         """Remembered for when the container is created; a running or stopped one is updated in place.
@@ -106,6 +186,13 @@ class DockerDirectSandbox(SandboxBase):
     async def stop(self, project_id: int) -> None:
         _running.pop(project_id, None)
         await docker(["stop", "-t", "5", _name(project_id)], None, 60)
+
+    async def outdated(self, project_id: int) -> bool:
+        """Whether the project computer runs on an older image than the current one. A stopped one gets the new
+        image on its next start (ensure); a running one only after a stop."""
+        state = await docker(["inspect", "-f", "{{.State.Running}} {{.Config.Image}}", _name(project_id)], None, 30)
+        running, image = (state.output.split() + ["", ""])[:2]
+        return state.exit_code == 0 and running == "true" and image != _image()
 
     async def _git_worker(self, project_id, args, stdin) -> ExecResult:
         """A one-off container with the project's volume: the bots' processes cannot see the token."""
@@ -149,9 +236,23 @@ class DockerSandbox:
         transport = httpx.AsyncHTTPTransport(uds=self.socket_path)
         return httpx.AsyncClient(transport=transport, base_url="http://sandboxd", timeout=timeout)
 
+    # sandboxd restarts on a release that changes it: a call then finds no one on the socket for a few seconds.
+    # Nothing was sent yet, so trying again is safe; a bot no longer stops with "Connection refused".
+    CONNECT_RETRY_SECONDS = 90
+
     async def _post(self, path: str, body: dict, timeout: float = 120) -> dict:
-        async with self._client(timeout) as c:
-            r = await c.post(path, json=body)
+        deadline, wait = asyncio.get_running_loop().time() + self.CONNECT_RETRY_SECONDS, 0.5
+        while True:
+            try:
+                async with self._client(timeout) as c:
+                    r = await c.post(path, json=body)
+                break
+            except httpx.ConnectError:
+                if asyncio.get_running_loop().time() + wait > deadline:
+                    raise
+                log.warning("sandboxd not reachable, trying %s again in %.1f s", path, wait)
+                await asyncio.sleep(wait)
+                wait = min(wait * 2, 5)
         if r.status_code == 400:
             raise ValueError(r.json().get("detail", "ongeldig pad"))
         if r.status_code == 404:
@@ -162,11 +263,20 @@ class DockerSandbox:
     async def ensure(self, project_id):
         await self._post("/ensure", {"project_id": project_id})
 
+    async def outdated(self, project_id) -> bool:
+        return bool((await self._post("/outdated", {"project_id": project_id}))["outdated"])
+
     async def stop(self, project_id):
         await self._post("/stop", {"project_id": project_id})
 
     async def set_memory(self, project_id, gb):
         await self._post("/memory", {"project_id": project_id, "gb": gb})
+
+    async def set_ssh_keys(self, project_id, keys) -> dict:
+        return await self._post("/ssh_keys", {"project_id": project_id, "keys": keys})
+
+    async def ssh_sessions(self, project_id) -> int:
+        return int((await self._post("/ssh_sessions", {"project_id": project_id}, 60))["sessions"])
 
     async def interrupt(self, project_id, bot_id, chat_id=None):
         await self._post("/interrupt", {"project_id": project_id, "bot_id": bot_id, "chat_id": chat_id})
@@ -187,8 +297,9 @@ class DockerSandbox:
                                       "auth_header_b64": base64.b64encode(auth_header.encode()).decode()}, 700)
         return ExecResult(**r)
 
-    async def read_file(self, project_id, path) -> bytes:
-        return base64.b64decode((await self._post("/read", {"project_id": project_id, "path": path}))["data_b64"])
+    async def read_file(self, project_id, path, shared=False) -> bytes:
+        r = await self._post("/read", {"project_id": project_id, "path": path, "shared": shared})
+        return base64.b64decode(r["data_b64"])
 
     async def write_file(self, project_id, path, data) -> None:
         await self._post("/write", {"project_id": project_id, "path": path,
@@ -200,3 +311,16 @@ class DockerSandbox:
 
     async def delete_file(self, project_id, path) -> None:
         await self._post("/delete", {"project_id": project_id, "path": path})
+
+    def screen(self, project_id: int):
+        """A websocket to the project screen's VNC stream (sandboxd /vnc), as an async context manager."""
+        import websockets
+        if self.url:
+            import ssl
+            from websockets.asyncio.client import connect
+            ctx = ssl.create_default_context(cafile=self.ca or None) if self.url.startswith("https://") else None
+            ws_url = "ws" + self.url[len("http"):] + f"/vnc/{int(project_id)}"
+            return connect(ws_url, ssl=ctx, additional_headers={"Authorization": f"Bearer {self.token}"},
+                           max_size=None, compression=None)
+        return websockets.unix_connect(self.socket_path, f"ws://sandboxd/vnc/{int(project_id)}", max_size=None,
+                                       compression=None)

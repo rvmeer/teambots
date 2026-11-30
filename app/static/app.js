@@ -4,8 +4,9 @@
 
 const S = {
   me: null, config: {}, projects: [], project: null, bots: [], chatId: null, messages: [], turns: [],
-  view: 'empty', models: null, es: null, showArchived: false,
+  view: 'empty', models: null, es: null,
   workOpen: {}, // turn id -> whether its "Stappen" are open, once someone clicked them
+  stepOpen: {}, // step message id -> scroll positions of its Invoer/Uitvoer, while it is unfolded
 };
 
 // ---------------------------------------------------------------- keyboard on phones
@@ -87,12 +88,7 @@ async function waitUntilUp() {
   setTimeout(waitUntilUp, 2000);
 }
 
-function reloadHere() {
-  const qs = new URLSearchParams();
-  if (S.project) qs.set('project', S.project.id);
-  if (S.project && S.view === 'chat' && S.chatId) qs.set('chat', S.chatId);
-  location.replace('/' + (qs.toString() ? `?${qs}` : ''));
-}
+function reloadHere() { location.replace(S.me ? urlOf() : here()); }
 
 // The event stream breaks first when the app stops; check whether the app is gone or this was a blip.
 async function checkUp() {
@@ -269,11 +265,13 @@ const EMOTICONS = { ':-)': '🙂', ':)': '🙂', ';-)': '😉', ';)': '😉', ':
 const EMO_RE = new RegExp(`(^|\\s)(${Object.keys(EMOTICONS).sort((x, y) => y.length - x.length).map((k) => k.replace(/[.*+?^${}()|[\]\\\/]/g, '\\$&')).join('|')})(?=$|\\s|[.,!?])`, 'g');
 function inline(s) {
   const codes = [];
+  const keep = (html) => { codes.push(html); return `\u0000${codes.length - 1}\u0000`; };  // later rules leave it alone
+  const kept = (fn) => (...a) => keep(fn(...a));
   return esc(s)
-    .replace(/`([^`]+)`/g, (_, c) => { codes.push(`<code>${c}</code>`); return `\u0000${codes.length - 1}\u0000`; })
-    .replace(/!\[([^\]]*)\]\((\/workspace\/[^)\s]+)\)/g, wsImage)
-    .replace(/\[([^\]]+)\]\((\/workspace\/[^)\s]+\.drawio)\)/gi, wsDiagram)
-    .replace(/\[([^\]]+)\]\((\/workspace\/[^)\s]+)\)/g, wsFile)
+    .replace(/`([^`]+)`/g, (_, c) => keep(docLink(c, `<code>${c}</code>`)))
+    .replace(/!\[([^\]]*)\]\((\/workspace\/[^)\s]+)\)/g, kept(wsImage))
+    .replace(/\[([^\]]+)\]\((\/workspace\/[^)\s]+\.drawio)\)/gi, kept(wsDiagram))
+    .replace(/\[([^\]]+)\]\((\/workspace\/[^)\s]+)\)/g, kept(wsFile))
     .replace(/\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)/g, '<a href="$2" target="_blank" rel="noopener">$1</a>')
     .replace(/(^|[^\w"=\/>])(https?:\/\/[^\s<)]+[^\s<).,;:!?'"])/g, '$1<a href="$2" target="_blank" rel="noopener">$2</a>')
     .replace(/\*\*(?=\S)([\s\S]*?\S)\*\*/g, '<strong>$1</strong>')
@@ -281,9 +279,17 @@ function inline(s) {
     .replace(/(^|[^\w*])\*(?=[^\s*])([^*\n]*?[^\s*])\*(?![\w*])/g, '$1<em>$2</em>')
     .replace(/(^|[^\w])_(?=\S)([^_\n]*?\S)_(?!\w)/g, '$1<em>$2</em>')
     .replace(/~~(?=\S)([^~\n]*?\S)~~/g, '<del>$1</del>')
+    .replace(/(^|[\s(])((?:\/workspace\/)?[\w.-]+(?:\/[\w.-]+)*\.md)(?::(\d+))?(?![\w/])/g, (all, pre, p, n) => pre + docLink(p + (n ? `:${n}` : ''), p + (n ? `:${n}` : '')))
     .replace(/(^|[\s(])(@[a-z0-9][a-z0-9-]*)/gi, (_, pre, m) => `${pre}<span class="mention${m.slice(1).toLowerCase() === myHandle() ? ' mention-me' : ''}">${m}</span>`)
     .replace(EMO_RE, (_, pre, e) => pre + EMOTICONS[e])
     .replace(/\u0000(\d+)\u0000/g, (_, n) => codes[+n]);
+}
+// `docs/plan.md` or docs/plan.md:12 in a message opens that document in the app (docs.js).
+const DOC_REF = /^((?:\/workspace\/)?[\w.-]+(?:\/[\w.-]+)*\.md)(?::(\d+))?$/;
+function docLink(ref, html) {
+  const m = ref.match(DOC_REF);
+  if (!m || m[1].split('/').includes('..')) return html;
+  return `<a href="#" class="doclink" data-doc="${m[1]}"${m[2] ? ` data-line="${m[2]}"` : ''} title="Openen in Documenten">${html}</a>`;
 }
 function myHandle() {
   const me = S.me && (S.members || []).find((m) => m.user_id === S.me.id);
@@ -297,13 +303,15 @@ function mentionsMe(text) {
 // ---------------------------------------------------------------- data
 async function loadProjects() { S.projects = await api('/api/projects'); }
 
-async function openProject(id, chatId = null) {
+async function openProject(id, chatId = null, { chat = true } = {}) {
+  navStart();
   S.project = await api(`/api/projects/${id}`);
   S.bots = await api(`/api/projects/${id}/bots`);
   S.members = await api(`/api/projects/${id}/members`);
   try { localStorage.setItem('tb_project', id); } catch (e) {}
   connectEvents(id);
-  if (chatId || S.view === 'chat' || S.view === 'empty' || !S.chatId) {
+  if (!chat) { S.chatId = null; return; }
+  if (chatId || S.view === 'chat' || S.view === 'empty' || S.view === 'admin' || !S.chatId) {
     await openChat(chatId || firstChatId());
   } else render();
 }
@@ -326,9 +334,24 @@ function firstChatId() {
   return c && c.id;
 }
 
+// Whether the "Gearchiveerd" list in the sidebar is open: only the person's own click decides, kept per project.
+// Closed by default.
+function archiveOpen(pid) {
+  try { return localStorage.getItem(`tb-archopen-${pid}`) === '1'; } catch (x) { return false; }
+}
+function setArchiveOpen(pid, open) {
+  try { if (open) localStorage.setItem(`tb-archopen-${pid}`, '1'); else localStorage.removeItem(`tb-archopen-${pid}`); } catch (x) { /* private mode */ }
+}
+const CHEVRON_RIGHT = '<svg class="chev" width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><path d="M6 4l4 4-4 4" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+const ARCHIVE_ICON = '<svg width="13" height="13" viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 3.5h11v3h-11zM3.5 6.5v6h9v-6M6.5 9h3" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+
 async function openChat(chatId) {
+  navStart();
   if (!chatId) { S.view = 'empty'; render(); return; }
   S.chatId = chatId; S.view = 'chat';
+  // Opening an archived chat (link, notification) while the archive is closed opens it once; a click closes it again.
+  const opened = S.project && S.project.chats.find((c) => c.id === chatId);
+  if (opened && opened.archived) setArchiveOpen(S.project.id, true);
   [S.messages, S.turns] = await Promise.all([api(`/api/chats/${chatId}/messages?limit=200`), api(`/api/chats/${chatId}/turns`)]);
   if (seeing(chatId)) markRead(chatId);
   render();
@@ -337,6 +360,7 @@ async function openChat(chatId) {
 
 function connectEvents(projectId) {
   if (S.es) S.es.close();
+  S.screenOn = false;
   const es = new EventSource(`/api/projects/${projectId}/events`);
   S.es = es;
   let opened = false;
@@ -383,6 +407,7 @@ function setDraft(chatId, text) {
 
 function onEvent(e) {
   if (e.type === 'turn') trackBusy(e.turn);
+  docOnEvent(e); // documents and their remarks (docs.js)
   if (e.type === 'message' && e.chat_id === S.chatId) {
     if (!S.messages.some((m) => m.id === e.message.id)) {
       const near = nearBottom();
@@ -409,8 +434,19 @@ function onEvent(e) {
     if (c && c.unread) { c.unread = 0; renderSide(); syncUnread(); }
   } else if (['bots', 'chats', 'project', 'members'].includes(e.type)) {
     guard(refreshProject)();
+  } else if (e.type === 'secrets' && S.view === 'settings' && !document.querySelector('#secrets form')) {
+    guard(renderSecrets)();
+  } else if (e.type === 'mcp_servers' && S.view === 'settings' && !document.querySelector('#mcpservers form')) {
+    guard(renderMcpServers)(S.project?.role === 'owner');
+  } else if (e.type === 'ssh_keys' && S.view === 'settings' && !document.querySelector('#sshkeys form')) {
+    guard(renderSshKeys)(S.project?.role === 'owner');
+  } else if (e.type === 'screen') {
+    if (S.screenOn !== !!e.on) { S.screenOn = !!e.on; renderSide(); }
+    if (S.screenView) S.screenView(!!e.on);
   } else if (e.type === 'files' && S.view === 'files') {
     guard(showFiles)();
+  } else if (e.type === 'doc') {
+    docEvent(e);
   }
 }
 
@@ -470,7 +506,133 @@ function render() {
       <main id="main"><div id="top"></div><div id="view"><div id="col"></div></div><div id="dock"></div></main>
     </div>`));
   }
-  renderSide(); renderTop(); renderView(); syncUnread();
+  renderSide(); renderTop(); renderView(); syncUnread(); syncUrl();
+}
+
+// ---------------------------------------------------------------- URL and browser back
+// The URL always says what is on screen (/?project=&chat=, view=files|docs|settings|admin), so back/forward,
+// reload and sharing a link work. A navigation by the person (navStart()) adds one history entry; refinements and
+// corrections after it replace that entry. Overlays (the sidebar on a phone, the screen, the diagram editor)
+// get their own entry on the same URL, so back closes them first. Spec: docs/specs/app-en-ui.md, "URL en terug-knop".
+const NAV = {
+  push: false,      // the next URL change is a navigation: pushState instead of replaceState
+  restoring: false, // applyUrl is showing a URL from history: don't touch history meanwhile
+  skip: 0,          // popstate events caused by our own history.back(), to ignore
+  stale: false,     // the current entry belongs to an overlay that a navigation just closed: replace it
+  overlays: [],     // open overlays, innermost last: { close() -> false when it refuses (unsaved work) }
+  side: null,       // the sidebar's overlay while it is open on a phone
+};
+const navStart = () => { if (!NAV.restoring) NAV.push = true; };
+const here = () => location.pathname + location.search;
+
+function urlOf() {
+  const q = new URLSearchParams();
+  if (S.view === 'admin') q.set('view', 'admin');
+  else if (S.view === 'overview') { q.set('project', S.overviewId); q.set('view', 'overview'); }
+  else if (S.project) {
+    q.set('project', S.project.id);
+    if (S.view === 'chat' && S.chatId) q.set('chat', S.chatId);
+    else if (S.view === 'files') {
+      q.set('view', 'files');
+      if (FILES.path && FILES.path !== '.') q.set('path', FILES.path);
+      if (FILES.open) q.set('open', FILES.open);
+    } else if (S.view === 'docs') { q.set('view', 'docs'); if (D.cur) q.set('doc', D.cur); }
+    else if (S.view === 'settings') q.set('view', 'settings');
+  }
+  const s = q.toString();
+  return '/' + (s ? `?${s}` : '');
+}
+
+function pageTitle() {
+  const chat = S.view === 'chat' && S.project && chatById(S.chatId);
+  const what = chat ? `# ${chat.name}` : { files: 'Bestanden', docs: D.cur ? D.cur.split('/').pop() : 'Documenten', settings: 'Instellingen', admin: 'Beheer', overview: 'Overzicht' }[S.view];
+  return [what, S.view === 'overview' ? S.overviewName : S.view !== 'admin' && S.project && S.project.name, 'TeamBots'].filter(Boolean).join(' · ');
+}
+
+function syncUrl() {
+  if (NAV.restoring || !S.me) return;
+  document.title = pageTitle();
+  const url = urlOf();
+  if (NAV.stale) {
+    NAV.stale = false;
+    if (url === here()) { NAV.skip++; history.back(); return; } // nothing changed: drop the overlay's entry
+    NAV.push = false; history.replaceState(null, '', url); return;
+  }
+  if (url === here()) return;
+  if (NAV.push) { NAV.push = false; history.pushState(null, '', url); } else history.replaceState(history.state, '', url);
+}
+
+// An overlay opened: give it a history entry, so back closes it. Returns its handle for overlayClosed.
+function overlayOpened(close) {
+  const o = { close };
+  NAV.overlays.push(o);
+  if (NAV.stale) { NAV.stale = false; history.replaceState({ overlay: true }, '', here()); }
+  else history.pushState({ overlay: true }, '', here());
+  return o;
+}
+// The overlay was closed in the page (✕, Esc, a click). navigating: a navigation follows and takes over its entry.
+function overlayClosed(o, navigating = false) {
+  const i = NAV.overlays.indexOf(o);
+  if (i < 0) return; // closed by back: its entry is already gone
+  NAV.overlays.splice(i, 1);
+  if (navigating) NAV.stale = true;
+  else if (history.state && history.state.overlay) { NAV.skip++; history.back(); }
+}
+
+window.addEventListener('popstate', () => {
+  if (NAV.skip) { NAV.skip--; return; }
+  const o = NAV.overlays.pop();
+  if (o) {
+    if (o.close() === false) { NAV.overlays.push(o); history.pushState({ overlay: true }, '', here()); }
+    return;
+  }
+  if (S.me) guard(applyUrl)(new URLSearchParams(location.search));
+});
+
+// Show what a URL describes (start, back/forward). Unknown projects or chats fall back; the URL is then corrected.
+async function applyUrl(qs) {
+  NAV.restoring = true;
+  try {
+    const view = qs.get('view');
+    if (view === 'admin' && S.me.is_admin) { await showAdmin(); return; }
+    if (view === 'overview' && Number(qs.get('project'))) { await showOverview(Number(qs.get('project'))); return; }
+    const known = (id) => id && S.projects.some((p) => p.id === id);
+    let pid = Number(qs.get('project')) || null;
+    if (pid && !known(pid)) { toast('Dit project bestaat niet (meer) of je bent er geen lid van', true); pid = null; }
+    if (!pid) pid = S.project ? S.project.id : null;
+    if (!pid) { try { pid = Number(localStorage.getItem('tb_project')) || null; } catch (e) {} }
+    if (!known(pid)) { if (S.project) { S.project = null; S.view = 'empty'; if (S.es) { S.es.close(); S.es = null; } } render(); return; }
+    const chat = Number(qs.get('chat')) || null;
+    const toChat = !['files', 'docs', 'settings'].includes(view);
+    if (!S.project || S.project.id !== pid) await openProject(pid, toChat ? chat : null, { chat: toChat });
+    if (view === 'files') {
+      const open = qs.get('open');
+      FILES.path = qs.get('path') || (open && open.includes('/') ? open.slice(0, open.lastIndexOf('/')) : '.');
+      FILES.open = open || null;
+      await showFiles();
+    } else if (view === 'docs') {
+      const doc = qs.get('doc');
+      try { if (doc) await openDoc(doc); else await showDocs(); } catch (e) { toast(`${doc}: ${e.message}`, true); await showDocs(); }
+    } else if (view === 'settings') { S.view = 'settings'; render(); }
+    else {
+      const target = chat && chatById(chat) ? chat : (S.view === 'chat' && S.chatId) || firstChatId();
+      if (S.view !== 'chat' || S.chatId !== target) await openChat(target);
+      const mid = Number(qs.get('message'));
+      if (mid && target === chat) showMessage(mid);
+    }
+  } finally {
+    NAV.restoring = false;
+    if (S.me) { document.title = pageTitle(); history.replaceState(history.state, '', urlOf()); }
+  }
+}
+
+// A link to one message (/?project=&chat=&message=): scroll to it and light it up briefly.
+function showMessage(id) {
+  const el = document.querySelector(`#col [data-mid="${id}"]`);
+  if (!el) { toast('Dat bericht staat niet (meer) in de laatste 200 berichten van deze chat'); return; }
+  el.scrollIntoView({ block: 'center' });
+  el.classList.add('flash');
+  setTimeout(() => el.classList.remove('flash'), 2500);
 }
 
 // The sidebar width can be dragged with the grip on its right edge and is remembered per browser.
@@ -501,7 +663,8 @@ function renderAuth() {
   const qs = new URLSearchParams(location.search);
   const invite = qs.get('invite');
   const loginError = qs.get('login_error');
-  const next = invite ? `/?invite=${encodeURIComponent(invite)}` : '/';
+  const keep = new URLSearchParams(location.search); keep.delete('login_error');
+  const next = '/' + (keep.toString() ? `?${keep}` : ''); // back where the link pointed after logging in
   const el = h(`<div id="auth"><div class="authbox">
     <img class="logo" src="/static/icon.svg" alt="">
     <h1>TeamBots</h1>
@@ -521,7 +684,17 @@ function renderAuth() {
   return el;
 }
 
+// Rebuilding the sidebar replaces #sideScroll; keep its scroll position so the list doesn't jump
+// (new badges, busy bots, or opening/closing the archive while scrolled down).
 function renderSide() {
+  const prev = $('#sideScroll');
+  const top = prev ? prev.scrollTop : 0;
+  buildSide();
+  const sc = $('#sideScroll');
+  if (sc && top) sc.scrollTop = top;
+}
+
+function buildSide() {
   const side = $('#side');
   const p = S.project;
   syncUnread();
@@ -545,7 +718,7 @@ function renderSide() {
     for (const pr of S.projects) {
       const on = !!cur && pr.id === cur.id;
       const o = h(`<button class="popt ${on ? 'on' : ''}" role="option" aria-selected="${on}"><span class="pname"><b>${esc(pr.name)}</b><small>${sub(pr)}</small></span>${on ? '<span class="check">✓</span>' : badge(pr.unread)}</button>`);
-      o.onclick = guard(() => { close(); if (on) return; closeSide(); return openProject(pr.id); });
+      o.onclick = guard(() => { close(); if (on) return; closeSide(true); return openProject(pr.id); });
       list.append(o);
     }
     const add = h(`<button class="popt add"><span class="plus">+</span><span>Nieuw project</span></button>`);
@@ -567,26 +740,41 @@ function renderSide() {
   if (p) {
     sc.append(h(`<div class="sec">Chats <button class="ib" id="newChat" title="Nieuwe chat">+</button></div>`));
     const chatItem = (c) => {
-      const it = h(`<div class="item ${c.archived ? 'archived' : ''} ${S.view === 'chat' && S.chatId === c.id ? 'on' : ''}"><span class="lead">#</span><span class="grow" title="${esc(c.name)}">${esc(c.name)}</span>
+      const lead = c.archived ? ARCHIVE_ICON : '#';
+      const it = h(`<div class="item ${c.archived ? 'archived' : ''} ${S.view === 'chat' && S.chatId === c.id ? 'on' : ''}"><span class="lead">${lead}</span><span class="grow" title="${esc(c.name)}">${esc(c.name)}</span>
         ${busyDot(c)}${badge(c.unread)}<button class="ib more" title="Chat-opties">⋯</button></div>`);
-      it.onclick = guard(() => { closeSide(); return openChat(c.id); });
+      it.onclick = guard(() => { closeSide(true); return openChat(c.id); });
       it.querySelector('.more').onclick = (ev) => { ev.stopPropagation(); chatMenu(ev.currentTarget, c); };
       return it;
     };
     const archived = p.chats.filter((c) => c.archived);
     for (const c of p.chats.filter((x) => !x.archived)) sc.append(chatItem(c));
     if (archived.length) {
-      const open = S.showArchived || archived.some((c) => S.view === 'chat' && c.id === S.chatId);
-      const tog = h(`<button class="item archtoggle" aria-expanded="${open}"><span class="lead">${open ? '▾' : '▸'}</span><span class="grow">Gearchiveerd (${archived.length})</span></button>`);
-      tog.onclick = () => { S.showArchived = !open; renderSide(); };
-      sc.append(tog);
-      if (open) for (const c of archived) sc.append(chatItem(c));
+      const open = archiveOpen(p.id);
+      const tog = h(`<button class="sec archtoggle ${open ? 'open' : ''}" aria-expanded="${open}" title="${open ? 'Archief inklappen' : 'Archief uitklappen'}">
+        <span class="archhead">${CHEVRON_RIGHT}Gearchiveerd <span class="count">${archived.length}</span></span></button>`);
+      const box = h(`<div class="archlist" ${open ? '' : 'hidden'}></div>`);
+      for (const c of archived) box.append(chatItem(c));
+      // Toggle in place (no rebuild) and keep the header under the mouse: closing near the bottom makes
+      // the browser clamp scrollTop, so correct by how far the header moved.
+      tog.onclick = () => {
+        const now = box.hidden;
+        const before = tog.getBoundingClientRect().top;
+        box.hidden = !now;
+        tog.classList.toggle('open', now);
+        tog.setAttribute('aria-expanded', String(now));
+        tog.title = now ? 'Archief inklappen' : 'Archief uitklappen';
+        setArchiveOpen(p.id, now);
+        sc.scrollTop += tog.getBoundingClientRect().top - before;
+      };
+      sc.append(tog, box);
     }
     sc.append(h(`<div class="sec">Bots <button class="ib" id="newBot" title="Nieuwe bot">+</button></div>`));
     if (!S.bots.length) sc.append(h(`<div class="emptyhint">Nog geen bots.</div>`));
     for (const bot of S.bots) {
       const it = h(`<div class="item"><span class="av bot" style="width:20px;height:20px;font-size:10px">${initials(bot.name)}</span>
-        <span class="grow">${esc(bot.name)} <span class="muted">@${esc(bot.handle)}</span></span></div>`);
+        <span class="grow">${esc(bot.name)} <span class="muted">@${esc(bot.handle)}${bot.personal ? ' · van jou' : ''}</span></span></div>`);
+      if (bot.personal) it.title = 'Persoonlijke bot: alleen jij ziet en spreekt hem aan, op je eigen GitHub-account';
       it.onclick = () => botDialog(bot);
       sc.append(it);
     }
@@ -600,14 +788,23 @@ function renderSide() {
     }
     sc.append(h(`<div class="sec">Project</div>`));
     const files = h(`<div class="item ${S.view === 'files' ? 'on' : ''}"><span class="lead">▤</span><span class="grow">Bestanden</span></div>`);
-    files.onclick = guard(() => { closeSide(); return showFiles(null); });
+    files.onclick = guard(() => { closeSide(true); return showFiles(null); });
+    const docs = h(`<div class="item ${S.view === 'docs' ? 'on' : ''}"><span class="lead">¶</span><span class="grow">Documenten</span></div>`);
+    docs.onclick = guard(() => { closeSide(true); return showDocs(); });
     const settings = h(`<div class="item ${S.view === 'settings' ? 'on' : ''}"><span class="lead">⚙</span><span class="grow">Instellingen</span></div>`);
-    settings.onclick = () => { closeSide(); S.view = 'settings'; render(); };
-    sc.append(files, settings);
+    settings.onclick = () => { closeSide(true); navStart(); S.view = 'settings'; render(); };
+    const screen = h(`<div class="item"><span class="lead">▣</span><span class="grow">Scherm</span>${S.screenOn ? '<span class="screendot" title="Het scherm staat aan"></span>' : ''}</div>`);
+    screen.onclick = () => { closeSide(true); openScreen(); };
+    sc.append(docs, files, screen, settings);
+    if (S.project.role === 'owner') {
+      const ov = h(`<div class="item ${S.view === 'overview' && S.overviewId === S.project.id ? 'on' : ''}"><span class="lead">∑</span><span class="grow">Overzicht</span></div>`);
+      ov.onclick = guard(() => { closeSide(true); return showOverview(S.project.id); });
+      sc.append(ov);
+    }
   }
   if (S.me.is_admin) {
     const adm = h(`<div class="item ${S.view === 'admin' ? 'on' : ''}" style="margin-top:14px"><span class="lead">★</span><span class="grow">Beheer</span></div>`);
-    adm.onclick = guard(() => { closeSide(); return showAdmin(); });
+    adm.onclick = guard(() => { closeSide(true); return showAdmin(); });
     sc.append(adm);
   }
   $('#newProject').onclick = newProjectDialog;
@@ -624,33 +821,162 @@ function renderSide() {
   };
 }
 
-function closeSide() { const a = $('#app'); if (a) a.classList.remove('sideopen'); }
+// On a phone the sidebar slides over the page; back closes it. navigating: a navigation follows right away.
+function openSide() {
+  $('#app').classList.add('sideopen');
+  if (!NAV.side) NAV.side = overlayOpened(() => { NAV.side = null; const a = $('#app'); if (a) a.classList.remove('sideopen'); });
+}
+function closeSide(navigating = false) {
+  const a = $('#app'); if (a) a.classList.remove('sideopen');
+  const o = NAV.side; NAV.side = null;
+  if (o) overlayClosed(o, navigating);
+}
 
 function renderTop() {
   const top = $('#top');
   const chat = S.project && S.project.chats.find((c) => c.id === S.chatId);
-  const titles = { chat: chat ? `# ${chat.name}${chat.archived ? ' (gearchiveerd)' : ''}` : '', files: 'Bestanden', settings: 'Instellingen', admin: 'Beheer', empty: '' };
+  const titles = { chat: chat ? `# ${chat.name}${chat.archived ? ' (gearchiveerd)' : ''}` : '', files: 'Bestanden', docs: 'Documenten', settings: 'Instellingen', admin: 'Beheer', overview: 'Overzicht', empty: '' };
   top.innerHTML = `<button class="ib" id="menuBtn" title="Menu">☰</button>
     <span class="title">${esc(titles[S.view] || '')}</span>
-    <span class="sub grow">${S.project && S.view !== 'admin' ? esc(S.project.name) : ''}</span>
+    ${S.view === 'chat' && chat ? workItemChips(chat) : ''}
+    <span class="sub grow">${S.view === 'overview' ? esc(S.overviewName || '') : S.project && S.view !== 'admin' ? esc(S.project.name) : ''}</span>
     ${S.view === 'chat' && chat ? '<button class="ib" id="chatMenu" title="Chat-opties">⋯</button>' : ''}`;
-  $('#menuBtn').onclick = () => $('#app').classList.toggle('sideopen');
+  $('#menuBtn').onclick = () => ($('#app').classList.contains('sideopen') ? closeSide() : openSide());
   const cm = $('#chatMenu');
   if (cm) cm.onclick = (ev) => { ev.stopPropagation(); chatMenu(cm, chat); };
+}
+
+// A chat's linked work items or issues: state at a glance, a click opens the item.
+const PR_STATUS = { active: 'open', completed: 'gemerged', abandoned: 'afgebroken' };
+const prText = (x) => `PR ${x.id} ${PR_STATUS[x.status] || x.status}`;
+function workItemChips(chat) {
+  return (chat.work_items || []).map((w) => `<a class="tag wi ${w.done ? 'ok' : ''} ${w.error ? 'warn' : ''}" href="${esc(w.url)}" target="_blank" rel="noopener"
+    title="${esc(`${w.label} ${w.title}\nStatus: ${w.state}${w.prs.length ? `\n${w.prs.map(prText).join(', ')}` : ''}${w.error ? `\nBijwerken mislukt: ${w.error}` : ''}`)}">${esc(w.label)} · ${esc(w.state)}</a>`).join('');
+}
+
+function workItemsDialog(chat) {
+  const scm = S.project.scm;
+  const hint = scm.provider === 'github' ? 'repo#12 of de link naar het issue' : 'AB#123, 123 of de link naar het werkitem';
+  const list = (chat.work_items || []).map((w) => `<div class="li"><div class="tx"><a href="${esc(w.url)}" target="_blank" rel="noopener">${esc(w.label)}</a> ${esc(w.title)}<small>${esc(w.state)}${w.prs.length ? ' · ' + esc(w.prs.map(prText).join(', ')) : ''}${w.error ? ` · <span class="warn">${esc(w.error)}</span>` : ''}</small></div><button type="button" class="btn sm" data-unlink="${w.id}">Ontkoppelen</button></div>`).join('');
+  const d = dialog(`Werkitems van # ${chat.name}`, `${list ? `<div class="list">${list}</div>` : ''}
+    <label class="field"><span>Koppel ${scm.provider === 'github' ? 'een issue' : 'een werkitem'}</span><input name="ref" placeholder="${esc(hint)}" ${chat.archived ? 'disabled' : ''}></label>
+    <p class="muted">De status volgt de pull requests: in behandeling zodra een PR ernaar verwijst${scm.provider === 'github' ? ' (<code>Closes #12</code>)' : ' (<code>AB#123</code>)'}, klaar na de merge. Niet elke chat heeft een item nodig.</p>`, {
+    ok: 'Koppelen',
+    onOk: chat.archived ? null : async (dl) => {
+      const ref = dl.querySelector('[name=ref]').value.trim();
+      if (!ref) return;
+      await api(`/api/chats/${chat.id}/work-items`, { method: 'POST', body: { ref } });
+      await refreshProject();
+    },
+  });
+  if (d) d.querySelectorAll('[data-unlink]').forEach((b) => { b.onclick = guard(async () => {
+    await api(`/api/chats/${chat.id}/work-items/${b.dataset.unlink}`, { method: 'DELETE' });
+    b.closest('.li').remove(); await refreshProject();
+  }); });
 }
 
 function chatMenu(anchor, chat) {
   popMenu(anchor, [
     ['Hernoemen', () => renameChatDialog(chat)],
+    ...(S.project.scm ? [[S.project.scm.provider === 'github' ? 'Issues…' : 'Werkitems…', () => workItemsDialog(chat)]] : []),
+    ['Gepland', () => guard(schedulesDialog)(chat)],
     chat.archived ? ['Terughalen', () => unarchiveChat(chat)] : ['Archiveren', () => archiveChatDialog(chat)],
     ...(chat.can_delete ? [['Verwijderen', () => deleteChatDialog(chat)]] : []),
   ]);
 }
 
+// ---------------------------------------------------------------- planned tasks (app/schedules.py)
+// Per chat: what is planned, switch on/off, run now, delete; and a form to plan a new task. A run is a message
+// from whoever planned it, with @bot in front.
+const SCHEDULE_PRESETS = [
+  ['werkdagen', 'Elke werkdag', (h, m) => `${m} ${h} * * 1-5`],
+  ['dagelijks', 'Elke dag', (h, m) => `${m} ${h} * * *`],
+  ['maandag', 'Elke maandag', (h, m) => `${m} ${h} * * 1`],
+  ['vrijdag', 'Elke vrijdag', (h, m) => `${m} ${h} * * 5`],
+  ['uur', 'Elk uur (werkdagen 8-18)', (h, m) => `${m} 8-18 * * 1-5`],
+  ['eenmalig', 'Eenmalig', null],
+  ['cron', 'Eigen cron', null],
+];
+
+async function schedulesDialog(chat) {
+  const rows = await api(`/api/projects/${S.project.id}/schedules?chat_id=${chat.id}`);
+  const bots = S.bots.filter((b) => !b.deleted_at);
+  const item = (s) => `<div class="sched ${s.enabled ? '' : 'off'}" data-sid="${s.id}">
+      <div><b>@${esc(s.bot ? s.bot.handle : '?')}</b> · ${esc(s.cron ? s.description : `eenmalig ${s.run_at}`)}${s.enabled ? '' : ' · <i>uit</i>'}</div>
+      <div class="muted small">${esc(s.content.length > 160 ? s.content.slice(0, 160) + '…' : s.content)}</div>
+      <div class="muted small">door ${esc(s.creator)}${s.enabled && s.upcoming.length ? ` · volgende: ${esc(s.upcoming.join(', '))}` : ''}${s.last_run_at ? ` · laatst: ${timeOf(s.last_run_at)} (${esc(s.last_status || '?')})` : ''}${s.note ? ` · ${esc(s.note)}` : ''}</div>
+      <div class="sched-act">
+        ${s.can_edit || (s.can_manage && s.enabled) ? `<button type="button" class="btn" data-a="toggle">${s.enabled ? 'Uitzetten' : 'Aanzetten'}</button>` : ''}
+        ${s.can_edit ? '<button type="button" class="btn" data-a="run">Nu draaien</button>' : ''}
+        ${s.can_manage ? '<button type="button" class="btn danger" data-a="del">Verwijderen</button>' : ''}
+      </div></div>`;
+  const now = new Date(Date.now() + 3600e3);
+  const local = new Date(now.getTime() - now.getTimezoneOffset() * 60e3).toISOString().slice(0, 16);
+  const d = dialog(`Gepland in # ${chat.name}`, `
+    <div class="schedlist">${rows.map(item).join('') || '<p class="muted">Nog niets gepland in deze chat.</p>'}</div>
+    ${chat.archived ? '' : `<h3>Nieuwe opdracht</h3>
+    <label class="field"><span>Bot</span><select name="bot">${bots.map((b) => `<option value="${b.id}">${esc(b.name)} (@${esc(b.handle)})</option>`).join('')}</select></label>
+    <label class="field"><span>Opdracht</span><textarea name="content" rows="3" placeholder="Bijv. vat de pull requests van gisteren samen"></textarea>
+      <small>De bot krijgt alleen deze tekst en de chat; schrijf hem als volledige opdracht. Hij draait namens jou.</small></label>
+    <label class="field"><span>Wanneer</span><select name="preset">${SCHEDULE_PRESETS.map(([k, l]) => `<option value="${k}">${esc(l)}</option>`).join('')}</select></label>
+    <label class="field" data-w="time"><span>Tijd</span><input type="time" name="time" value="08:00"></label>
+    <label class="field" data-w="once" hidden><span>Moment</span><input type="datetime-local" name="run_at" value="${local}"></label>
+    <label class="field" data-w="cron" hidden><span>Cron (minuut uur dag maand weekdag, 0 = zondag)</span><input name="cron" placeholder="0 8 * * 1-5"></label>
+    <p class="muted small" data-preview></p>`}`, chat.archived || !bots.length ? {} : {
+    ok: 'Plannen',
+    onOk: async (dl) => {
+      const v = (n) => dl.querySelector(`[name=${n}]`).value;
+      const body = { bot_id: Number(v('bot')), content: v('content') };
+      const when = schedWhen(dl);
+      if (when.run_at) body.run_at = when.run_at; else body.cron = when.cron;
+      await api(`/api/chats/${chat.id}/schedules`, { method: 'POST', body });
+      toast('Gepland');
+    },
+  });
+  for (const b of d.querySelectorAll('.sched button')) {
+    b.onclick = guard(async () => {
+      const id = Number(b.closest('.sched').dataset.sid); const s = rows.find((x) => x.id === id);
+      if (b.dataset.a === 'toggle') await api(`/api/schedules/${id}`, { method: 'PATCH', body: { enabled: !s.enabled } });
+      if (b.dataset.a === 'run') { await api(`/api/schedules/${id}/run`, { method: 'POST' }); toast('Gestart'); }
+      if (b.dataset.a === 'del') { if (!confirm('Deze geplande opdracht verwijderen?')) return; await api(`/api/schedules/${id}`, { method: 'DELETE' }); }
+      d.close(); await schedulesDialog(chat);
+    });
+  }
+  const preset = d.querySelector('[name=preset]');
+  if (!preset) return;
+  const update = async () => {
+    const k = preset.value;
+    d.querySelector('[data-w=time]').hidden = k === 'eenmalig' || k === 'cron';
+    d.querySelector('[data-w=once]').hidden = k !== 'eenmalig';
+    d.querySelector('[data-w=cron]').hidden = k !== 'cron';
+    const out = d.querySelector('[data-preview]'); const w = schedWhen(d);
+    if (!w.cron) { out.textContent = ''; return; }
+    try {
+      const r = await api(`/api/schedules/preview?cron=${encodeURIComponent(w.cron)}`);
+      out.textContent = `Volgende keren: ${r.upcoming.join(', ')} (${r.timezone})`;
+    } catch (e) { out.textContent = e.message; }
+  };
+  for (const n of ['preset', 'time', 'cron']) d.querySelector(`[name=${n}]`).addEventListener('change', update);
+  d.querySelector('[name=cron]').addEventListener('input', update);
+  update();
+}
+
+function schedWhen(d) {
+  const k = d.querySelector('[name=preset]').value;
+  if (k === 'eenmalig') return { run_at: d.querySelector('[name=run_at]').value };
+  if (k === 'cron') return { cron: d.querySelector('[name=cron]').value.trim() };
+  const [hh, mm] = (d.querySelector('[name=time]').value || '08:00').split(':').map(Number);
+  return { cron: SCHEDULE_PRESETS.find(([x]) => x === k)[2](hh, mm) };
+}
+
 function archiveChatDialog(chat) {
-  dialog('Chat archiveren', `<p>Chat <b># ${esc(chat.name)}</b> archiveren? De chat blijft leesbaar onder <i>Gearchiveerd</i>, maar niemand kan er nog berichten in plaatsen; lopende bot-beurten worden gestopt. Je kunt hem later terughalen.</p>`, {
+  dialog('Chat archiveren', `<p>Chat <b># ${esc(chat.name)}</b> archiveren? De chat blijft leesbaar onder <i>Gearchiveerd</i>, maar niemand kan er nog berichten in plaatsen; lopende bot-beurten worden gestopt. Je kunt hem later terughalen. Verwijderen kan alleen bij een gearchiveerde chat.</p>`, {
     ok: 'Archiveren',
-    onOk: async () => { await api(`/api/chats/${chat.id}/archive`, { method: 'POST' }); await refreshProject(); },
+    onOk: async () => {
+      await api(`/api/chats/${chat.id}/archive`, { method: 'POST' });
+      if (S.chatId === chat.id) setArchiveOpen(S.project.id, true);  // keep the open chat visible in the sidebar
+      await refreshProject();
+    },
   });
 }
 
@@ -676,9 +1002,11 @@ function renameChatDialog(chat) {
 function renderView() {
   const col = $('#col'); const dock = $('#dock');
   dock.replaceChildren();
+  col.classList.toggle('wide', S.view === 'docs');
+  if (S.view === 'docs') return; // filled by showDocs (docs.js)
   if (S.view === 'chat') { renderMessages(); renderComposer(); return; }
   if (S.view === 'files') return; // filled by showFiles
-  if (S.view === 'admin') return; // filled by showAdmin
+  if (S.view === 'admin' || S.view === 'overview') return; // filled by showAdmin / showOverview
   if (S.view === 'settings') { renderSettings(); return; }
   col.innerHTML = `<div class="empty"><img class="logo" src="/static/icon.svg" alt="" style="width:52px;height:52px">
     <h1>${S.projects.length ? 'Kies een project' : 'Welkom bij TeamBots'}</h1>
@@ -717,9 +1045,16 @@ function renderMessages() {
   const live = new Set(S.turns.filter(isLive).map((t) => t.id));
   let work = null; let workTurn = null;
   for (const m of S.messages) {
-    if (m.kind === 'step' || m.kind === 'approval' || m.kind === 'relogin') {
+    if (m.kind === 'notice') {
+      work = null; workTurn = null;
+      const n = h(`<div class="notice"><span class="muted">${timeOf(m.created_at)}</span> <span class="tx"></span></div>`);
+      n.querySelector('.tx').innerHTML = md(m.content);
+      col.append(n);
+      continue;
+    }
+    if (m.kind === 'step' || m.kind === 'approval' || m.kind === 'relogin' || m.kind === 'secret_request') {
       if (workTurn !== m.turn_id || !work) {
-        const wrap = h(`<div class="msg bot"><div class="who"><span class="av bot">${initials(m.author.name)}</span>${esc(m.author.name)}<time>${timeOf(m.created_at)}</time></div><div class="body"></div></div>`);
+        const wrap = h(`<div class="msg bot"><div class="who"><span class="av bot">${initials(m.author.name)}</span>${esc(m.author.name)}${ownerTag(m.author)}<time>${timeOf(m.created_at)}</time></div><div class="body"></div></div>`);
         work = h(`<details class="work"><summary><span class="tn">Stappen</span><span class="muted" data-n></span></summary><div class="steps"></div></details>`);
         wrap.querySelector('.body').append(work);
         col.append(wrap);
@@ -739,7 +1074,7 @@ function renderMessages() {
         work.querySelector('.steps').append(renderStep(m));
       } else {
         // Approval and re-login cards always show, outside the folded steps.
-        work.parentElement.append(m.kind === 'approval' ? renderApproval(m) : renderRelogin(m));
+        work.parentElement.append(m.kind === 'approval' ? renderApproval(m) : m.kind === 'secret_request' ? renderSecretRequest(m) : renderRelogin(m));
       }
       continue;
     }
@@ -756,6 +1091,19 @@ function renderStep(m) {
   const [inp, outp] = el.querySelectorAll('pre');
   inp.textContent = JSON.stringify(m.meta.args, null, 2);
   outp.textContent = out;
+  // Claude Code writes an image a tool returned (screenshot, rendered diagram) as `[Image: source: /workspace/…png]`:
+  // show those images under the output.
+  const imgs = [...out.matchAll(/\[Image: source: (\/workspace\/[^\]\n]+?\.(?:png|jpe?g|gif|webp))\]/gi)];
+  if (imgs.length) outp.insertAdjacentHTML('afterend', imgs.map(([, p]) => wsImage('', 'afbeelding', esc(p))).join(''));
+  // renderMessages rebuilds the chat on every new step: keep unfolded steps open and where they were scrolled.
+  const kept = S.stepOpen[m.id];
+  if (kept) {
+    el.open = true;
+    requestAnimationFrame(() => { inp.scrollTop = kept[0]; outp.scrollTop = kept[1]; });
+  }
+  el.ontoggle = () => { if (el.open) S.stepOpen[m.id] = S.stepOpen[m.id] || [0, 0]; else delete S.stepOpen[m.id]; };
+  inp.onscroll = () => { if (S.stepOpen[m.id]) S.stepOpen[m.id][0] = inp.scrollTop; };
+  outp.onscroll = () => { if (S.stepOpen[m.id]) S.stepOpen[m.id][1] = outp.scrollTop; };
   return el;
 }
 
@@ -775,9 +1123,37 @@ function renderApproval(m) {
   return el;
 }
 
+// A bot asks for a secret (request_secret): any member types the values here; they go to /workspace/.secrets/<name>.env
+// and never into the chat. Keys that already exist may stay empty (unchanged). Kept open while S.messages re-renders.
+function renderSecretRequest(m) {
+  const meta = m.meta || {}; const open = meta.status === 'open';
+  const done = { set: `gezet door ${esc(meta.by || '?')}`, dismissed: `afgewezen door ${esc(meta.by || '?')}` }[meta.status] || '';
+  const el = h(`<form class="askbox secreq ${open ? '' : 'done'}" autocomplete="off"><span class="t">🔑 ${esc(m.content)} <small class="muted">${esc(meta.path || '')}</small>${done ? ` · <b>${done}</b>` : ''}</span></form>`);
+  if (!open) return el;
+  S.secretDraft = S.secretDraft || {};
+  const draft = S.secretDraft[m.id] = S.secretDraft[m.id] || {};
+  const existing = new Set(meta.existing || []);
+  for (const k of meta.keys || []) {
+    const row = h(`<label class="secrow"><code>${esc(k)}</code><input type="password" autocomplete="new-password" placeholder="${existing.has(k) ? 'ongewijzigd' : 'waarde'}" ${existing.has(k) ? '' : 'required'}></label>`);
+    const inp = row.querySelector('input'); inp.value = draft[k] || ''; inp.oninput = () => { draft[k] = inp.value; };
+    const fk = `${m.id}:${k}`; inp.onfocus = () => { S.secretFocus = fk; }; inp.onblur = () => { if (S.secretFocus === fk) S.secretFocus = null; };
+    if (S.secretFocus === fk) requestAnimationFrame(() => inp.focus());
+    inp.dataset.k = k; el.append(row);
+  }
+  el.append(h('<div class="rowbtns"><button class="btn sm primary">Opslaan</button><button type="button" class="btn sm" data-x>Afwijzen</button></div>'));
+  const send = (body) => api(`/api/messages/${m.id}/secret`, { method: 'POST', body }).then(() => { delete S.secretDraft[m.id]; });
+  el.onsubmit = guard(async (ev) => {
+    ev.preventDefault();
+    await send({ entries: [...el.querySelectorAll('input[data-k]')].map((i) => ({ key: i.dataset.k, value: i.value })) });
+    toast(`Opgeslagen in ${meta.path}`);
+  });
+  el.querySelector('[data-x]').onclick = guard(async () => { await send({ dismiss: true }); });
+  return el;
+}
+
 function renderRelogin(m) {
   const mine = m.meta && m.meta.user_id === S.me.id;
-  const next = `/?project=${S.project.id}&chat=${S.chatId}`;
+  const next = urlOf();
   const login = (m.meta && m.meta.login) || '/auth/login';
   const label = login === '/auth/login' ? 'Opnieuw inloggen' : `Koppel ${(m.meta && m.meta.label) || 'account'}`;
   return h(`<div class="askbox"><span class="t">${esc(m.content)}</span>${mine ? `<a class="btn sm primary" href="${esc(login)}?next=${encodeURIComponent(next)}">${esc(label)}</a>` : ''}</div>`);
@@ -786,8 +1162,8 @@ function renderRelogin(m) {
 function renderMessage(m) {
   const isBot = m.author.type === 'bot';
   const mine = !isBot && m.author.id === S.me.id;
-  const el = h(`<div class="msg ${isBot ? 'bot' : 'user'} ${mine ? 'mine' : ''} ${m.kind === 'error' ? 'error' : ''} ${!mine && mentionsMe(m.content) ? 'tome' : ''}">
-    <div class="who"><span class="av ${isBot ? 'bot' : ''}">${initials(m.author.name)}</span>${esc(m.author.name)}<time>${timeOf(m.created_at)}</time></div>
+  const el = h(`<div data-mid="${m.id}" class="msg ${isBot ? 'bot' : 'user'} ${mine ? 'mine' : ''} ${m.kind === 'error' ? 'error' : ''} ${!mine && mentionsMe(m.content) ? 'tome' : ''}">
+    <div class="who"><span class="av ${isBot ? 'bot' : ''}">${initials(m.author.name)}</span>${esc(m.author.name)}${ownerTag(m.author)}${m.meta && m.meta.via && m.meta.via.client === 'spraak' ? ' <span class="muted" title="Ingesproken">🎙</span>' : ''}${m.meta && m.meta.schedule && m.meta.schedule.description ? ` <span class="muted" title="Geplande opdracht ${m.meta.schedule.id}: ${esc(m.meta.schedule.description)}">🕒 gepland</span>` : ''}${m.meta && m.meta.pr_watch ? ` <span class="muted" title="Automatisch bericht: TeamBots volgt PR ${esc(String(m.meta.pr_watch.pr))} voor de bot">🔔 PR</span>` : ''}<time>${timeOf(m.created_at)}</time></div>
     <div class="body"></div></div>`);
   el.querySelector('.body').innerHTML = md(m.content);
   markAutoMention(el, m);
@@ -803,7 +1179,7 @@ function mentionPicker(m) {
     return b ? b.name : p ? (p.name || p.email) : o.handle;
   };
   const box = h(`<div class="askbox pick"><span class="t">Je noemde niemand, dus niemand reageert. Bedoelde je:</span>
-    ${opts.map((o) => `<button class="btn sm ${o === opts[0] ? 'primary' : ''}" data-h="${esc(o.handle)}" title="${Math.round(o.confidence * 100)}% volgens het model">@${esc(o.handle)} <small>${esc(name(o))}${o.bot ? ' (bot)' : ''}</small></button>`).join('')}
+    ${opts.map((o) => `<button class="btn sm ${o === opts[0] ? 'primary' : ''}" data-h="${esc(o.handle)}" title="${o.confidence ? `${Math.round(o.confidence * 100)}% volgens het model` : 'Nog geen gesprek om op af te gaan'}">@${esc(o.handle)} <small>${esc(name(o))}${o.bot ? ' (bot)' : ''}</small></button>`).join('')}
     <button class="btn sm" data-h="">Niemand</button></div>`);
   for (const b of box.querySelectorAll('button')) {
     b.onclick = guard(async () => {
@@ -857,6 +1233,139 @@ function renderRunning() {
   }
 }
 
+// Voice (beta, app/voice.py): the microphone goes as PCM16 24 kHz over a websocket to the app, which relays it to
+// GPT-Live; GPT-Live's audio comes back the same way. Questions go to the chosen bot as a normal turn.
+const V = { ws: null, ctx: null, stream: null, bot: null, chatId: null, next: 0, status: '', heard: '', said: '' };
+const voiceOn = () => !!(S.project && S.project.voice && S.project.voice.enabled);
+const MIC_WORKLET = `class Mic extends AudioWorkletProcessor {
+  constructor() { super(); this.buf = []; this.pos = 0; this.step = sampleRate / 24000; }
+  process(inputs) {
+    const ch = inputs[0] && inputs[0][0]; if (!ch) return true;
+    for (; this.pos < ch.length; this.pos += this.step) {
+      const i = Math.floor(this.pos); const f = this.pos - i; const a = ch[i]; const b = i + 1 < ch.length ? ch[i + 1] : a;
+      const v = Math.max(-1, Math.min(1, a + (b - a) * f)); this.buf.push(v < 0 ? v * 0x8000 : v * 0x7fff);
+    }
+    this.pos -= ch.length;
+    if (this.buf.length >= 2400) { this.port.postMessage(Int16Array.from(this.buf).buffer); this.buf = []; }
+    return true;
+  }
+}
+registerProcessor('tb-mic', Mic);`;
+
+function pickVoiceBot(anchor, text) {
+  if (V.ws) { stopVoice(); return; }
+  const named = S.bots.find((b) => new RegExp(`(^|\\s)@${b.handle}\\b`, 'i').test(text || ''));
+  if (named || S.bots.length === 1) { startVoice(named || S.bots[0]); return; }
+  if (!S.bots.length) { toast('Er is nog geen bot in dit project', true); return; }
+  const menu = h(`<div class="mmenu"></div>`);
+  for (const b of S.bots) {
+    const r = h(`<button type="button" class="mrow"><span class="av bot" style="width:22px;height:22px;font-size:10px">${initials(b.name)}</span><b>@${esc(b.handle)}</b><span class="md">${esc(b.name)}</span></button>`);
+    r.onmousedown = (ev) => { ev.preventDefault(); menu.remove(); startVoice(b); };
+    menu.append(r);
+  }
+  anchor.closest('form').append(menu);
+  setTimeout(() => document.addEventListener('mousedown', () => menu.remove(), { once: true }), 0);
+}
+
+async function startVoice(bot) {
+  // The AudioContext is made right away, inside the click: made after the microphone prompt it can start
+  // "suspended" (autoplay rules), and then the microphone is never read and nothing is played.
+  const ctx = new AudioContext();
+  try {
+    V.stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
+  } catch (e) { ctx.close(); toast('Geen toegang tot de microfoon', true); return; }
+  V.ctx = ctx;
+  await ctx.resume();
+  await ctx.audioWorklet.addModule(URL.createObjectURL(new Blob([MIC_WORKLET], { type: 'text/javascript' })));
+  const src = ctx.createMediaStreamSource(V.stream);
+  const node = new AudioWorkletNode(ctx, 'tb-mic');
+  // A node that leads nowhere may not be processed; a muted path to the speakers keeps the worklet running.
+  const mute = ctx.createGain(); mute.gain.value = 0;
+  src.connect(node); node.connect(mute); mute.connect(ctx.destination);
+  Object.assign(V, { bot, chatId: S.chatId, next: 0, status: 'verbinden…', heard: '', said: '', started: Date.now(), loudAt: 0, heardAt: 0, chunks: 0 });
+  const ws = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/api/chats/${S.chatId}/voice/ws?bot=${bot.id}`);
+  ws.binaryType = 'arraybuffer';
+  V.ws = ws;
+  node.port.onmessage = (ev) => {
+    const pcm = new Int16Array(ev.data); let peak = 0;
+    for (let i = 0; i < pcm.length; i += 8) peak = Math.max(peak, Math.abs(pcm[i]));
+    V.chunks += 1; V.level = Math.max(peak, (V.level || 0) * 0.7); if (peak > 1500) V.loudAt = Date.now();
+    if (ws.readyState === 1) ws.send(ev.data);
+  };
+  V.timer = setInterval(renderVoiceBar, 1000);
+  ws.onmessage = (ev) => {
+    if (typeof ev.data !== 'string') { playVoice(ev.data); return; }
+    const e = JSON.parse(ev.data);
+    if (e.type === 'ready') V.status = 'luistert';
+    else if (e.type === 'heard') { V.heard = (V.heard + e.delta).slice(-160); V.said = ''; V.heardAt = Date.now(); }
+    else if (e.type === 'said') { V.said = (V.said + e.delta).slice(-160); V.heardAt = 0; }
+    else if (e.type === 'working') V.status = `${bot.name} is bezig…`;
+    else if (e.type === 'answered') V.status = 'luistert';
+    else if (e.type === 'error') toast(e.message || 'Fout bij spraak', true);
+    else if (e.type === 'hangup') { // hung up by voice: let the goodbye finish playing, then close as the button does
+      V.status = 'opgehangen'; const ctx = V.ctx; const left = ctx ? Math.max(0, V.next - ctx.currentTime) : 0;
+      if (V.ws === ws) V.ws = null;
+      setTimeout(() => { V.ws = ws; stopVoice(); toast('Opgehangen'); }, Math.min(left, 5) * 1000);
+    }
+    renderVoiceBar();
+  };
+  ws.onclose = (ev) => {
+    if (V.ws === ws) { if (ev.code === 1008) toast('Spraak staat niet aan voor dit project', true); stopVoice(); }
+  };
+  renderVoiceUi();
+}
+
+function playVoice(buf) {
+  const pcm = new Int16Array(buf); if (!pcm.length || !V.ctx) return;
+  const ab = V.ctx.createBuffer(1, pcm.length, 24000); const ch = ab.getChannelData(0);
+  for (let i = 0; i < pcm.length; i++) ch[i] = pcm[i] / 0x8000;
+  const src = V.ctx.createBufferSource(); src.buffer = ab; src.connect(V.ctx.destination);
+  const now = V.ctx.currentTime;
+  if (V.next < now || V.next > now + 1) V.next = now + 0.05; // never let playback drift behind the conversation
+  src.start(V.next); V.next += ab.duration;
+}
+
+function stopVoice() {
+  const ws = V.ws; V.ws = null;
+  if (ws) { try { ws.send(JSON.stringify({ type: 'stop' })); } catch (e) { /* closed */ } ws.close(); }
+  if (V.stream) V.stream.getTracks().forEach((t) => t.stop());
+  clearInterval(V.timer);
+  if (V.ctx) V.ctx.close();
+  Object.assign(V, { ctx: null, stream: null, bot: null, chatId: null });
+  renderVoiceUi();
+}
+
+// Re-render just the bits the voice state touches: the mic button and the bar above the composer.
+function renderVoiceUi() {
+  const mic = document.querySelector('.composer .mic');
+  if (mic) { mic.classList.toggle('on', !!V.ws); mic.title = V.ws ? 'Stoppen met praten' : 'Praten met een bot (beta)'; }
+  renderVoiceBar();
+}
+
+function renderVoiceBar() {
+  if (V.ws && V.chatId !== S.chatId) { stopVoice(); return; }
+  const dock = $('#dock'); if (!dock) return;
+  let bar = $('#voicebar');
+  if (!V.ws) { if (bar) bar.remove(); return; }
+  if (!bar) { bar = h(`<div id="voicebar"></div>`); dock.prepend(bar); }
+  // What goes wrong is said in the bar: no sound from the microphone, or GPT-Live heard something but stays quiet.
+  const now = Date.now(); let hint = '';
+  const track = V.stream && V.stream.getAudioTracks ? V.stream.getAudioTracks()[0] : null;
+  // Microphone level, so you see whether your voice arrives: 0-5 bars on a log scale of the peak.
+  const bars = Math.max(0, Math.min(5, Math.round(Math.log10(Math.max(1, V.level || 0)) * 2 - 3)));
+  const meter = `<span class="muted" title="${esc(track ? track.label : '')}">🎤${'▮'.repeat(bars)}${'▯'.repeat(5 - bars)}</span>`;
+  if (V.ctx && V.ctx.state !== 'running') hint = 'geluid staat uit in de browser, klik op deze balk';
+  else if (V.status === 'luistert' && !V.chunks && now - V.started > 3000) hint = 'microfoon levert niets';
+  else if (track && (track.muted || track.readyState !== 'live')) hint = `microfoon staat uit of op stil (${track.label || 'onbekend'})`;
+  else if (V.status === 'luistert' && now - V.started > 6000 && now - V.loudAt > 6000 && !V.heard) hint = `geen geluid van ${track && track.label ? track.label : 'je microfoon'}; kies een andere via het slotje in de adresbalk`;
+  else if (V.heardAt && now - V.heardAt > 10000) hint = 'geen antwoord ontvangen';
+  bar.innerHTML = `<span class="dot"></span><b>🎙 ${esc(V.bot.name)}</b> <span class="muted">${esc(V.status)} · beta</span> ${meter}${hint ? ` <span class="tag warn">${esc(hint)}</span>` : ''}
+    <span class="grow cap">${V.said ? `<span class="muted">${esc(V.bot.name)}:</span> ${esc(V.said)}` : V.heard ? `<span class="muted">Jij:</span> ${esc(V.heard)}` : ''}</span>
+    <button class="btn sm danger">Ophangen</button>`;
+  bar.querySelector('button').onclick = stopVoice;
+  bar.onclick = () => { if (V.ctx && V.ctx.state !== 'running') V.ctx.resume(); };
+}
+
 function renderComposer() {
   const dock = $('#dock');
   const chat = S.project && S.project.chats.find((c) => c.id === S.chatId);
@@ -867,7 +1376,7 @@ function renderComposer() {
     return;
   }
   const el = h(`<form class="composer"><div class="catt" hidden></div><textarea rows="1" placeholder="Bericht aan het team, of @bot ..."></textarea>
-    <div class="crow"><button type="button" class="cbtn" title="Bestand toevoegen">📎</button>
+    <div class="crow"><button type="button" class="cbtn" title="Bestand toevoegen">📎</button>${voiceOn() ? '<button type="button" class="cbtn mic" title="Praten met een bot (beta)">🎙</button>' : ''}
     <span class="hint">Enter verstuurt, Shift+Enter nieuwe regel. ${S.project && S.project.auto_mention && S.project.auto_mention.enabled
       ? 'Zonder @ kiest TeamBots zelf een ontvanger als het zeker genoeg is.' : 'Bots reageren alleen op @naam.'}</span>
     <button class="send" title="Versturen" disabled>↑</button></div>
@@ -955,6 +1464,9 @@ function renderComposer() {
     grow(); ta.focus();
   });
   el.querySelector('.cbtn').onclick = () => file.click();
+  const mic = el.querySelector('.mic');
+  if (mic) mic.onclick = () => pickVoiceBot(mic, ta.value);
+  renderVoiceUi();
   file.onchange = () => { upload([...file.files]); file.value = ''; };
   el.ondragover = (ev) => { ev.preventDefault(); el.classList.add('drop'); };
   el.ondragleave = () => el.classList.remove('drop');
@@ -985,10 +1497,19 @@ function newProjectDialog() {
 }
 
 function newChatDialog() {
-  dialog('Nieuwe chat', `<label class="field"><span>Naam</span><input name="name" required autofocus></label>`, {
+  const scm = S.project.scm;
+  const what = scm && scm.provider === 'github' ? 'issue' : 'werkitem';
+  dialog('Nieuwe chat', `<label class="field"><span>Naam</span><input name="name" autofocus></label>
+    ${scm ? `<label class="field"><span>Of vanuit een ${what}</span><input name="ref" placeholder="${what === 'issue' ? 'repo#12 of link' : 'AB#123 of link'}">
+      <small>Opent de chat die al bij dit ${what} hoort, of maakt er een met de titel ervan en koppelt ze.</small></label>` : ''}`, {
     ok: 'Aanmaken',
     onOk: async (d) => {
-      const c = await api(`/api/projects/${S.project.id}/chats`, { method: 'POST', body: { name: d.querySelector('[name=name]').value } });
+      const ref = scm ? d.querySelector('[name=ref]').value.trim() : '';
+      const name = d.querySelector('[name=name]').value.trim();
+      if (!ref && !name) throw new Error('Geef een naam of een ' + what);
+      const c = ref
+        ? await api(`/api/projects/${S.project.id}/work-item-chat`, { method: 'POST', body: { ref } })
+        : await api(`/api/projects/${S.project.id}/chats`, { method: 'POST', body: { name } });
       await refreshProject(); await openChat(c.id);
     },
   });
@@ -1009,15 +1530,22 @@ function personDialog(m) {
   });
 }
 
+// A personal bot (besluit 031) shows whose it is, so everyone sees that only that person can address it.
+const ownerTag = (a) => (a && a.owner ? ` <span class="muted" title="Persoonlijke bot: alleen ${esc(a.owner.name)} kan hem aanspreken">van ${esc(a.owner.name)}</span>` : '');
+
 async function botDialog(bot) {
   if (!S.models) { try { S.models = await api('/api/models'); } catch (e) { S.models = []; toast(e.message, true); } }
   const kind = bot ? bot.kind : 'chat';
-  const modelsFor = (k) => {
-    const list = S.models.filter((m) => k !== 'coding' || m.format === 'Anthropic').map((m) => m.name);
+  // A personal bot (besluit 031) runs on a GitHub model of your own account; a project bot on the project's Foundry.
+  const canPersonal = S.models.some((m) => m.format === 'GitHub');
+  const modelsFor = (k, personal) => {
+    const list = S.models.filter((m) => (m.format === 'GitHub') === personal && (k !== 'coding' || m.format === 'Anthropic')).map((m) => m.name);
     if (bot && bot.model && !list.includes(bot.model)) list.unshift(bot.model);
     return list;
   };
-  const options = (k) => modelsFor(k).map((m) => `<option ${bot && bot.model === m ? 'selected' : ''}>${esc(m)}</option>`).join('');
+  const opt = (m, sel) => `<option ${sel === m ? 'selected' : ''}>${esc(m)}</option>`;
+  const options = (k, personal) => modelsFor(k, personal).map((m) => opt(m, bot && bot.model)).join('');
+  const personal0 = !!(bot && bot.personal);
   const scm = S.project.scm;
   const linked = !!scm;
   const repoOn = linked && (bot ? bot.scm_enabled : true);  // on by default for a new bot in a linked project
@@ -1027,8 +1555,11 @@ async function botDialog(bot) {
       <option value="chat" ${kind === 'chat' ? 'selected' : ''}>Chatbot</option>
       <option value="coding" ${kind === 'coding' ? 'selected' : ''}>Coding-bot (Claude Code)</option></select>
       <small>Een coding-bot draait Claude Code op de projectcomputer en werkt zelfstandig in /workspace. De soort ligt vast na het aanmaken.</small></label>
-    <label class="field"><span>Model</span><select name="model">${options(kind)}</select>
-      <small>Deployments in AI Foundry tandi-openai.</small></label>
+    ${bot ? (personal0 ? '<p class="muted">Persoonlijke bot: alleen jij ziet, stelt in en spreekt hem aan; hij draait op je eigen GitHub-account. Anderen zien zijn antwoorden in de chat.</p>' : '')
+      : `<label class="check ${canPersonal ? '' : 'off'}"><input type="checkbox" name="personal" ${canPersonal ? '' : 'disabled'}><span>Persoonlijke bot
+      <small>${canPersonal ? 'Alleen voor jou, op je eigen GitHub-account en kosten. Anderen zien zijn antwoorden in de chat, maar kunnen hem niet aanspreken of instellen.' : 'Koppel eerst GitHub (Instellingen) om een persoonlijke bot met je eigen GitHub-modellen te maken.'}</small></span></label>`}
+    <label class="field"><span>Model</span><select name="model">${options(kind, personal0)}</select>
+      <small data-modelhint>${personal0 ? 'GitHub-modellen van je eigen account.' : 'Deployments in AI Foundry tandi-openai, betaald door het project.'}</small></label>
     <label class="field"><span>Instructies</span><textarea name="instructions" rows="5">${esc(bot ? bot.instructions : '')}</textarea></label>
     <label class="check"><input type="checkbox" name="auto_approve" ${bot && bot.auto_approve ? 'checked' : ''}><span>Commando's automatisch goedkeuren
       <small>Terminal-commando's en het schrijven van bestanden vragen dan geen goedkeuring. Dit geldt niet voor pushes en andere wijzigingen in de repo's: die vragen om goedkeuring van wie de bot aanspreekt.</small></span></label>
@@ -1044,7 +1575,7 @@ async function botDialog(bot) {
         instructions: dl.querySelector('[name=instructions]').value,
         auto_approve: dl.querySelector('[name=auto_approve]').checked, scm_enabled: linked ? dl.querySelector('[name=scm_enabled]').checked : undefined,  // unlinked: keep what it was
       };
-      if (!bot) body.kind = dl.querySelector('[name=kind]').value;
+      if (!bot) { body.kind = dl.querySelector('[name=kind]').value; body.personal = !!(dl.querySelector('[name=personal]') || {}).checked; }
       if (!body.model) throw new Error('Kies een model');
       if (bot) await api(`/api/bots/${bot.id}`, { method: 'PATCH', body });
       else await api(`/api/projects/${S.project.id}/bots`, { method: 'POST', body });
@@ -1055,8 +1586,16 @@ async function botDialog(bot) {
       await refreshProject();
     },
   });
-  const kindSel = d.querySelector('[name=kind]');
-  kindSel.onchange = () => { d.querySelector('[name=model]').innerHTML = options(kindSel.value); };
+  const kindSel = d.querySelector('[name=kind]'); const modelSel = d.querySelector('[name=model]');
+  const personalCb = d.querySelector('[name=personal]');
+  const refill = () => {
+    const personal = personalCb ? personalCb.checked : personal0;
+    modelSel.innerHTML = options(kindSel.value, personal);
+    d.querySelector('[data-modelhint]').textContent = personal ? 'GitHub-modellen van je eigen account.' : 'Deployments in AI Foundry tandi-openai, betaald door het project.';
+    if (personalCb) { kindSel.querySelector('[value=coding]').disabled = personal; }  // a personal coding bot comes later
+  };
+  kindSel.onchange = refill;
+  if (personalCb) personalCb.onchange = () => { if (personalCb.checked) kindSel.value = 'chat'; refill(); };
   const del = d.querySelector('[data-del]');
   if (del) del.onclick = guard(async () => {
     if (!confirm(`Bot ${bot.name} verwijderen? Zijn berichten blijven staan.`)) return;
@@ -1065,6 +1604,92 @@ async function botDialog(bot) {
 }
 
 // ---------------------------------------------------------------- draw.io
+// The project computer's screen (app/api/screen.py): a browser on a virtual display, off by default. A person
+// turns it on here or a bot does (tool screen), for example so someone can log in on a site for the bots. The
+// viewer is noVNC (/novnc/), over a websocket the app only opens for project members. Its logins are shared with
+// the whole project, hence the banner. One screen per project: the list in the bar chooses which chat's tab it shows,
+// so a bot working in another chat does not take it over; opened from a chat, it shows that chat's tab if it has one.
+async function openScreen() {
+  if (!S.project) return;
+  const pid = S.project.id;
+  const d = h(`<dialog class="dlg screen" aria-label="Scherm van de projectcomputer">
+    <div class="screenbar"><span class="title">Scherm</span><span class="sub grow">${esc(S.project.name)}</span>
+      <select class="screenpick" title="Welke chat het scherm laat zien" hidden></select>
+      <button class="btn sm" data-act="toggle" disabled>…</button><button class="ib" data-act="close" title="Sluiten">✕</button></div>
+    <div class="screenwarn" role="note">⚠ Dit is de browser van de projectcomputer. Waar je hier inlogt, deel je met het hele project:
+      alle projectleden en bots kunnen die login gebruiken. Log alleen in met accounts die daarvoor bedoeld zijn.</div>
+    <div class="screenview"><div class="screenmsg muted">Even kijken of het scherm aanstaat…</div></div></dialog>`);
+  document.body.append(d);
+  const view = d.querySelector('.screenview'), toggle = d.querySelector('[data-act=toggle]'), pick = d.querySelector('.screenpick');
+  const fromChat = S.view === 'chat' ? S.chatId : null;
+  let picked = false, poll = null;
+  // The tabs bots have open, by chat; '' follows whichever bot acted last.
+  function renderPick(st) {
+    const tabs = st.tabs || [];
+    pick.hidden = !st.on || !tabs.length;
+    pick.innerHTML = `<option value="">Volgt de laatste actie</option>` + tabs.map((t) =>
+      `<option value="${esc(t.key)}" title="${esc(t.url)}">${esc(t.chat)} · ${esc(t.bot)}</option>`).join('');
+    pick.value = tabs.some((t) => t.key === st.shown) ? st.shown : '';
+  }
+  async function refreshPick() {
+    if (closed || !on) return;
+    const st = await api(`/api/projects/${pid}/screen`);
+    if (closed) return;
+    if (!picked && !st.shown && fromChat) {
+      const mine = (st.tabs || []).find((t) => t.chat_id === fromChat);
+      if (mine) st.shown = (await api(`/api/projects/${pid}/screen/show`, { method: 'POST', body: { key: mine.key } })).shown;
+    }
+    picked = true;
+    renderPick(st);
+  }
+  pick.onchange = guard(async () => {
+    await api(`/api/projects/${pid}/screen/show`, { method: 'POST', body: { key: pick.value || null } });
+  });
+  let rfb = null, on = false, closed = false, viewer = true; // viewer false: this installation cannot relay the screen
+  const msg = (text) => { view.innerHTML = `<div class="screenmsg muted">${esc(text)}</div>`; };
+  const disconnect = () => { if (rfb) { const r = rfb; rfb = null; try { r.disconnect(); } catch (e) { /* already gone */ } } };
+  async function connect() {
+    if (rfb || closed) return;
+    if (!viewer) { msg('Het scherm staat aan, maar deze installatie kan het niet in de app laten zien: de projectcomputer geeft het beeld niet door. Bots kunnen het scherm wel gebruiken.'); return; }
+    let RFB;
+    try { ({ default: RFB } = await import('/novnc/core/rfb.js')); } catch (e) { msg('De schermviewer ontbreekt in deze installatie.'); return; }
+    if (rfb || closed || !on) return;
+    view.innerHTML = '';
+    const url = `${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/api/projects/${pid}/screen/ws`;
+    const r = new RFB(view, url, { shared: true });
+    r.scaleViewport = true; r.resizeSession = false; r.focusOnClick = true;
+    r.addEventListener('disconnect', () => {
+      if (rfb !== r) return;
+      rfb = null;
+      if (!closed && on) { msg('Verbinding met het scherm verbroken, opnieuw verbinden…'); setTimeout(() => { if (on) connect(); }, 2000); }
+    });
+    rfb = r;
+  }
+  function show(state) {
+    on = state; S.screenOn = state;
+    toggle.disabled = false;
+    toggle.textContent = on ? 'Scherm uitzetten' : 'Scherm aanzetten';
+    toggle.classList.toggle('danger', on);
+    if (on) { connect(); guard(refreshPick)(); } else { pick.hidden = true; disconnect(); msg('Het scherm staat uit. Zet het aan om de browser van de projectcomputer te zien en te gebruiken, bijvoorbeeld om in te loggen voor de bots. Het kost geheugen: zet het weer uit als niemand het nodig heeft.'); }
+  }
+  S.screenView = show;
+  toggle.onclick = guard(async () => {
+    toggle.disabled = true;
+    try { show((await api(`/api/projects/${pid}/screen`, { method: 'POST', body: { on: !on } })).on); }
+    finally { toggle.disabled = false; }
+    renderSide();
+  });
+  let overlay = null;
+  poll = setInterval(() => { if (on && document.activeElement !== pick) guard(refreshPick)(); }, 10000);
+  const close = () => { closed = true; clearInterval(poll); disconnect(); if (S.screenView === show) S.screenView = null; d.close(); d.remove(); overlayClosed(overlay); };
+  d.querySelector('[data-act=close]').onclick = close;
+  d.addEventListener('cancel', (ev) => { ev.preventDefault(); close(); });
+  d.showModal();
+  overlay = overlayOpened(close); // browser back closes the screen
+  try { const st = await api(`/api/projects/${pid}/screen`); viewer = st.viewer !== false; show(st.on); }
+  catch (e) { msg(e.message || 'De projectcomputer reageerde niet.'); }
+}
+
 // The self-hosted draw.io editor (/drawio/, docker-compose.yml) in embed mode, in an iframe over the page.
 // It only talks to us with postMessage; reading and saving go through /api/projects/{id}/diagram, which
 // refuses a save when the file changed in the meantime. While the editor is open it looks every 10 s (and when the
@@ -1081,6 +1706,7 @@ document.addEventListener('click', (ev) => {
   if (!a || !S.project) return;
   ev.preventDefault();
   const raw = a.dataset.wsfile.replace(/^\/workspace\//, '');
+  if (/\.md$/i.test(raw)) { guard(() => openDoc(raw))(); return; } // markdown opens in the editor (docs.js)
   const rel = raw.replace(/\/+$/, '') || '.';
   if (raw.endsWith('/') || rel === '.') { FILES.path = rel; FILES.open = null; } // a folder
   else { FILES.path = rel.includes('/') ? rel.slice(0, rel.lastIndexOf('/')) : '.'; FILES.open = rel; }
@@ -1142,8 +1768,10 @@ async function openDiagram(path, { create = false } = {}) {
       else if (cur !== 'same') takeIn(cur, 'Iemand anders heeft het diagram gewijzigd. ');
     } catch (e) { /* try again on the next tick */ } finally { busy = false; }
   }
+  let overlay = null;
   const close = () => {
     clearInterval(timer); window.removeEventListener('message', onMsg); window.removeEventListener('focus', check); d.remove();
+    overlayClosed(overlay);
   };
   async function save(png) {
     const headers = etag ? { 'If-Match': etag } : { 'If-None-Match': '*' };
@@ -1200,6 +1828,8 @@ async function openDiagram(path, { create = false } = {}) {
   d.addEventListener('cancel', (ev) => ev.preventDefault()); // Esc belongs to the editor; close with its own button
   document.body.append(d);
   d.showModal();
+  // Browser back closes the editor too, but not over unsaved changes without asking.
+  overlay = overlayOpened(() => { if (dirty && !confirm('Er zijn niet-opgeslagen wijzigingen. Toch sluiten?')) return false; close(); });
 }
 
 // After a save the chat's copy of the PNG is stale (cached for a minute): load it again.
@@ -1221,7 +1851,8 @@ const wtOf = (wts, path) => wts.find((w) => path === w.path || path.startsWith(w
 const wtLabel = (w) => `${w.chat_name ? '# ' + esc(w.chat_name) : 'chat ' + w.chat_id} · ${esc(w.branch || 'losse commit')}`;
 
 // path undefined: stay where you are (refresh); null: the default (the chat's worktree); else that folder.
-async function showFiles(path) {
+async function showFiles(path, fallback = false) {
+  if (!fallback) navStart();
   if (path !== undefined) { FILES.path = path; FILES.open = null; }
   S.view = 'files'; render();
   const pid = S.project.id;
@@ -1235,9 +1866,10 @@ async function showFiles(path) {
     listing = await api(`/api/projects/${pid}/tree?path=${encodeURIComponent(FILES.path)}${FILES.hidden ? '&hidden=1' : ''}`);
   } catch (e) {
     if (FILES.path === '.' || (e.status !== 404 && e.status !== 400)) throw e;
-    FILES.path = '.'; FILES.open = null; return showFiles();
+    FILES.path = '.'; FILES.open = null; return showFiles(undefined, true);
   }
   if (S.view !== 'files') return;
+  syncUrl();
   const col = $('#col');
   col.innerHTML = `<div class="page files"><h1>Bestanden</h1>
     <p class="muted">De hele /workspace van de projectcomputer, alleen lezen. Je begint in de worktree van deze chat; via het pad ga je omhoog naar de andere worktrees en mappen.</p>
@@ -1330,9 +1962,11 @@ async function showFiles(path) {
 async function showFileIn(el, path) {
   const base = `/api/projects/${S.project.id}/tree/file?path=${encodeURIComponent(path)}`;
   const box = h(`<div class="fview"><div class="rowbtns"><button class="btn sm" id="fclose">Terug naar de map</button>
+    ${/\.md$/i.test(path) ? '<button class="btn sm primary" id="fdoc">Bewerken en opmerkingen</button>' : ''}
     <a class="btn sm" href="${base}&download=1">Downloaden</a></div><div class="fbody"><div class="spin"></div></div></div>`);
   el.append(box);
   box.querySelector('#fclose').onclick = () => { FILES.open = null; guard(showFiles)(); };
+  const fdoc = box.querySelector('#fdoc'); if (fdoc) fdoc.onclick = () => guard(openDoc)(path);
   const body = box.querySelector('.fbody');
   const r = await fetch(base, { credentials: 'same-origin' });
   const ctype = r.headers.get('Content-Type') || '';
@@ -1354,7 +1988,15 @@ function renderSettings() {
         <small>Gedeelde instructies voor alle bots in dit project. Elk lid kan dit aanpassen.</small></label>
       <button class="btn primary">Opslaan</button></form>
     <h2>Automatische @mention <span class="beta">beta</span></h2><div id="automention"></div>
+    <div id="githubmodels"></div>
+    <h2>Spraak <span class="beta">beta</span></h2><p class="muted">${p.voice && p.voice.enabled
+      ? 'Staat aan: met 🎙 naast 📎 in een chat praat je met een bot (GPT-Live).'
+      : 'Staat uit. Een TeamBots-admin zet het per project aan via Beheer → Spraak (beta).'}${S.me.is_admin ? ' <a href="?view=admin">Naar Beheer</a>' : ''}</p>
     <h2>Coding-runs</h2><div id="coding"></div>
+    <h2>Projectcomputer</h2><div id="computer"></div>
+    <h2>Geheimen</h2><div id="secrets"></div>
+    <h2>MCP-servers</h2><div id="mcpservers"></div>
+    <h2>SSH (VS Code) <span class="beta">beta</span></h2><div id="sshkeys"></div>
     <h2>Repo-koppeling</h2><div id="scm"></div>
     <h2>Leden</h2><div id="members"></div>
     ${owner ? '<h2>Uitnodigingslinks</h2><div id="invites"></div><div class="rowbtns"><button class="btn" id="newInvite">Nieuwe link</button></div>' : ''}
@@ -1366,7 +2008,12 @@ function renderSettings() {
     await loadProjects(); await refreshProject(); toast('Opgeslagen');
   });
   renderAutoMention(owner);
+  renderGithubModels(owner);
   renderCoding(owner);
+  guard(renderComputer)();
+  guard(renderSecrets)();
+  guard(renderMcpServers)(owner);
+  guard(renderSshKeys)(owner);
   renderScm(owner);
   guard(renderMembers)(owner);
   if (owner) { guard(renderInvites)(); $('#newInvite').onclick = guard(async () => { await api(`/api/projects/${p.id}/invites`, { method: 'POST' }); await renderInvites(); }); }
@@ -1386,6 +2033,50 @@ function renderAutoMention(owner) {
     await api(`/api/projects/${p.id}`, { method: 'PATCH', body: { auto_mention: cb.checked } });
     await refreshProject(); toast(cb.checked ? 'Automatische mention staat aan' : 'Automatische mention staat uit');
   });
+}
+
+// GitHub models (besluit 030) are paid by the person who addresses the bot, or by the organisation set here; owner only.
+function renderGithubModels(owner) {
+  const p = S.project; const box = $('#githubmodels'); const g = p.github_models;
+  if (!box) return;
+  if (!g || !g.available) { box.innerHTML = ''; return; }
+  box.innerHTML = `<h2>GitHub-modellen</h2>
+    <label class="field"><span>Betalende GitHub-organisatie</span><input name="github_models_org" value="${esc(g.org)}" placeholder="leeg: ieder op eigen abonnement" ${owner ? '' : 'disabled'}>
+      <small>Bots met een GitHub-model draaien op het GitHub-account van wie ze aanspreekt. Met een organisatie gaan de aanroepen via die organisatie: zij betaalt en haar beleid bepaalt de modellen.${owner ? '' : ' Alleen een eigenaar kan dit aanpassen.'}</small></label>
+    ${owner ? '<div class="rowbtns"><button type="button" class="btn sm" data-save>Opslaan</button></div>' : ''}`;
+  renderGithubHosts(box);
+  if (!owner) return;
+  box.querySelector('[data-save]').onclick = guard(async () => {
+    const org = box.querySelector('[name=github_models_org]').value.trim();
+    await api(`/api/projects/${p.id}`, { method: 'PATCH', body: { github_models_org: org } });
+    await refreshProject(); toast(org ? `GitHub-modellen via ${org}` : 'GitHub-modellen op eigen abonnement');
+  });
+}
+
+// GHE hosts (e.g. ictgroup.ghe.com) have no GitHub App: each person pastes their own fine-grained token, per host.
+function renderGithubHosts(box) {
+  guard(async () => {
+    for (const g of await api('/api/github/hosts')) {
+      const howto = `Maak op <a href="${esc(g.token_url)}" target="_blank" rel="noopener">${esc(g.host)}</a> een fine-grained token met Account permissions → <b>Models: Read-only</b>, en plak het hier. Het wordt versleuteld bewaard; verloopt het, dan vraagt een bot om een nieuw.`;
+      const row = h(`<div class="li"><div class="tx">Jouw account op ${esc(g.host)}<small>${g.linked ? `Gekoppeld als <b>@${esc(g.account)}</b>. ` : 'Niet gekoppeld. '}${howto}</small>
+        <input type="password" name="ghe_token" autocomplete="off" placeholder="github_pat_…"></div>
+        <div class="li-act"><button class="btn sm primary" data-save>${g.linked ? 'Vervangen' : 'Koppelen'}</button>${g.linked ? '<button class="btn sm" data-off>Ontkoppel</button>' : ''}</div></div>`);
+      row.querySelector('[data-save]').onclick = guard(async () => {
+        const input = row.querySelector('input'); const token = input.value.trim();
+        if (!token) throw new Error('Plak eerst een token');
+        const r = await api(`/api/github/hosts/${encodeURIComponent(g.host)}/token`, { method: 'PUT', body: { token } });
+        input.value = '';
+        toast(r.models ? `Gekoppeld als @${r.account}` : `Gekoppeld als @${r.account}, maar GitHub Models werkt nog niet op ${g.host} (HTTP ${r.models_status})`, !r.models);
+        renderGithubModels(S.project.role === 'owner');
+      });
+      const off = row.querySelector('[data-off]');
+      if (off) off.onclick = guard(async () => {
+        await api(`/api/github/hosts/${encodeURIComponent(g.host)}/token`, { method: 'DELETE' });
+        renderGithubModels(S.project.role === 'owner');
+      });
+      box.append(row);
+    }
+  })();
 }
 
 // How many coding bots may run at the same time; owner only. Empty follows the advice for the computer's size.
@@ -1411,6 +2102,218 @@ function renderCoding(owner) {
   };
   f.onsubmit = guard(async (ev) => { ev.preventDefault(); await save(f.max.value === '' ? null : Number(f.max.value)); });
   $('#cadvice').onclick = guard(() => save(null));
+}
+
+// Restart the project computer (app/api/screen.py): it then runs on the newest image. Files stay; running bots stop.
+// Without a restart an outdated computer moves over by itself once no bot works in the project (app/idle.py).
+async function renderComputer() {
+  const p = S.project; const box = $('#computer');
+  if (!box) return;
+  const c = await api(`/api/projects/${p.id}/computer`);
+  if (S.project !== p) return;
+  const note = c.outdated
+    ? `Er staat een nieuwere versie klaar. De computer gaat vanzelf over zodra er geen bot bezig is${c.busy ? ' (nu is er een bot bezig)' : ''}, of herstart hem nu.`
+    : 'Draait op de nieuwste versie.';
+  box.innerHTML = `<div class="li"><div class="tx">${c.outdated ? 'Nieuwere versie beschikbaar' : 'Actueel'}<small>${note} Bestanden blijven staan; lopend werk van bots stopt.</small></div>
+    <div class="li-act"><button class="btn sm ${c.outdated ? 'primary' : ''}" id="restartComputer">Herstarten</button></div></div>`;
+  $('#restartComputer').onclick = guard(async () => {
+    if (!confirm(c.busy ? 'Er is een bot bezig; die stopt. Projectcomputer herstarten?' : 'Projectcomputer herstarten?')) return;
+    const b = $('#restartComputer'); b.disabled = true; b.textContent = 'Herstarten…';
+    try { await api(`/api/projects/${p.id}/computer/restart`, { method: 'POST' }); toast('Projectcomputer herstart'); }
+    finally { await renderComputer(); }
+  });
+}
+
+// Secrets for the bots (app/api/project_secrets.py), written to /workspace/.secrets/<name>.env on the project computer.
+// Every member sees names and keys and adds, changes and deletes them inline. A value never comes back from the server:
+// an empty value field keeps the value a key has now.
+async function renderSecrets() {
+  const p = S.project;
+  const list = await api(`/api/projects/${p.id}/secrets`);
+  const box = $('#secrets'); if (!box || S.project !== p) return;
+  box.replaceChildren(h(`<small class="muted secnote">Voor API-sleutels en wachtwoorden die bots nodig hebben, zonder ze in de chat te zetten. Bots lezen ze uit het bestand; een waarde die in hun uitvoer opduikt wordt gemaskeerd. Waarden zijn na opslaan niet meer te zien.</small>`));
+  if (!list.length) box.append(h('<div class="none">Nog geen geheimen.</div>'));
+  for (const sec of list) {
+    const row = h(`<div class="li"><div class="tx"><code>${esc(sec.name)}</code> <small>${sec.keys.map(esc).join(', ')} · ${esc(sec.path)}<br>gezet door ${esc(sec.updated_by || '?')}, ${esc(new Date(sec.updated_at).toLocaleString('nl-NL'))}</small></div>
+      <div class="li-act"><button class="btn sm" data-e>Wijzigen</button><button class="btn sm danger" data-d>Verwijderen</button></div></div>`);
+    row.querySelector('[data-e]').onclick = () => secretEditor(row, sec);
+    row.querySelector('[data-d]').onclick = guard(async () => {
+      if (!confirm(`Geheim ${sec.name} verwijderen? Bots die het gebruiken werken dan niet meer.`)) return;
+      await api(`/api/projects/${p.id}/secrets/${encodeURIComponent(sec.name)}`, { method: 'DELETE' });
+      toast('Verwijderd'); await renderSecrets();
+    });
+    box.append(row);
+  }
+  const add = h('<div class="rowbtns"><button class="btn" type="button">Nieuw geheim</button></div>');
+  add.firstElementChild.onclick = () => secretEditor(add, null);
+  box.append(add);
+}
+
+// The inline editor replaces the row (or the "Nieuw geheim" button) it was opened from; Annuleren puts it back.
+function secretEditor(anchor, sec) {
+  const p = S.project;
+  const open = $('#secrets form'); if (open) open.querySelector('[data-cancel]').click();
+  const f = h(`<form class="secedit" autocomplete="off">
+    ${sec ? `<div class="sechead"><code>${esc(sec.name)}</code> <small class="muted">${esc(sec.path)}</small></div>`
+      : '<label class="field"><span>Naam</span><input name="name" required pattern="[a-z0-9][a-z0-9_\\-]{0,39}" placeholder="gmail" autocapitalize="off" spellcheck="false"><small>Wordt /workspace/.secrets/&lt;naam&gt;.env. Kleine letters, cijfers, - en _.</small></label>'}
+    <div class="seckeys"></div>
+    <div class="rowbtns"><button type="button" class="btn sm" data-add>+ Sleutel</button></div>
+    <div class="rowbtns"><button class="btn primary">Opslaan</button><button type="button" class="btn" data-cancel>Annuleren</button></div></form>`);
+  const keys = f.querySelector('.seckeys');
+  const line = (key = '', existing = false) => {
+    const r = h(`<div class="secrow"><input class="mono" data-k placeholder="SLEUTEL" value="${esc(key)}" autocapitalize="off" spellcheck="false" required>
+      <input type="password" data-v placeholder="${existing ? 'ongewijzigd' : 'waarde'}" autocomplete="new-password" ${existing ? '' : 'required'}>
+      <button type="button" class="btn sm" data-x title="Sleutel weghalen">×</button></div>`);
+    r.dataset.existing = existing ? key : '';
+    r.querySelector('[data-x]').onclick = () => r.remove();
+    keys.append(r);
+    return r;
+  };
+  if (sec) sec.keys.forEach((k) => line(k, true)); else line();
+  f.querySelector('[data-add]').onclick = () => line().querySelector('[data-k]').focus();
+  f.querySelector('[data-cancel]').onclick = () => f.replaceWith(anchor);
+  f.onsubmit = guard(async (ev) => {
+    ev.preventDefault();
+    const name = sec ? sec.name : f.name.value.trim();
+    const entries = [...keys.querySelectorAll('.secrow')].map((r) => {
+      const key = r.querySelector('[data-k]').value.trim(); const value = r.querySelector('[data-v]').value;
+      // Unchanged and still under the same key: keep the stored value.
+      return { key, value: value === '' && r.dataset.existing === key ? null : value };
+    });
+    await api(`/api/projects/${p.id}/secrets/${encodeURIComponent(name)}`, { method: 'PUT', body: { entries } });
+    toast(`Opgeslagen in /workspace/.secrets/${name}.env`); await renderSecrets();
+  });
+  anchor.replaceWith(f);
+  (f.name || f.querySelector('[data-v]'))?.focus();
+}
+
+// External MCP servers the bots use (app/api/mcp_servers.py, besluit 027). They run in the project computer.
+// Every member sees them and their tools; owners add, change and delete them and choose per tool on/off and
+// read (no approval) or write (asks approval). "Alleen eigenaar": the tools are only there when its owner addresses the bot.
+async function renderMcpServers(owner) {
+  const p = S.project;
+  const list = await api(`/api/projects/${p.id}/mcp-servers`);
+  const box = $('#mcpservers'); if (!box || S.project !== p) return;
+  box.replaceChildren(h(`<small class="muted secnote">Externe MCP-servers waarvan chatbots en coding-bots de tools gebruiken. Ze draaien op de projectcomputer; inloggegevens komen uit een geheim. Een tool op <b>lezen</b> mag zonder goedkeuring, <b>schrijven</b> vraagt eerst goedkeuring.${owner ? '' : ' Alleen een eigenaar kan servers toevoegen of wijzigen.'}</small>`));
+  if (!list.length) box.append(h('<div class="none">Nog geen MCP-servers.</div>'));
+  for (const srv of list) {
+    const where = srv.transport === 'stdio' ? srv.command : srv.url;
+    const row = h(`<div class="mcpsrv"><div class="li"><div class="tx"><code>${esc(srv.name)}</code>${srv.enabled ? '' : ' <small>(uit)</small>'}
+        <small><span class="mono">${esc(where)}</span>${srv.secret ? ` · geheim <code>${esc(srv.secret)}</code>` : ''}<br>
+        van ${esc(srv.owner || '?')}${srv.owner_only ? ' · alleen als die de bot aanspreekt' : ' · voor iedereen in het project'} · ${srv.tools.length} tools</small>
+        ${srv.error ? `<small class="warnnote">Fout bij ophalen van de tools: ${esc(srv.error)}</small>` : ''}</div>
+      <div class="li-act"><button class="btn sm" data-t>Tools</button>${srv.can_edit ? '<button class="btn sm" data-r>Vernieuwen</button><button class="btn sm" data-e>Wijzigen</button><button class="btn sm danger" data-d>Verwijderen</button>' : ''}</div></div>
+      <div class="mcptools" hidden></div></div>`);
+    const toolsBox = row.querySelector('.mcptools');
+    for (const t of srv.tools) {
+      const tr = h(`<div class="mcptool"><label class="check ${srv.can_edit ? '' : 'off'}"><input type="checkbox" ${t.enabled ? 'checked' : ''} ${srv.can_edit ? '' : 'disabled'}><span><code>${esc(t.name)}</code><small>${esc(t.description || '')}</small></span></label>
+        <select ${srv.can_edit ? '' : 'disabled'}><option value="read" ${t.access === 'read' ? 'selected' : ''}>lezen</option><option value="write" ${t.access === 'write' ? 'selected' : ''}>schrijven</option></select></div>`);
+      const patch = (body) => api(`/api/projects/${p.id}/mcp-servers/${encodeURIComponent(srv.name)}/tools/${encodeURIComponent(t.name)}`, { method: 'PATCH', body });
+      tr.querySelector('input').onchange = guard(async (ev) => { await patch({ enabled: ev.target.checked }); toast('Opgeslagen'); });
+      tr.querySelector('select').onchange = guard(async (ev) => { await patch({ access: ev.target.value }); toast('Opgeslagen'); });
+      toolsBox.append(tr);
+    }
+    if (!srv.tools.length) toolsBox.append(h('<div class="none">Geen tools.</div>'));
+    row.querySelector('[data-t]').onclick = () => { toolsBox.hidden = !toolsBox.hidden; };
+    if (srv.can_edit) {
+      row.querySelector('[data-r]').onclick = guard(async (ev) => {
+        ev.target.disabled = true; ev.target.textContent = 'Bezig…';
+        try { await api(`/api/projects/${p.id}/mcp-servers/${encodeURIComponent(srv.name)}/refresh`, { method: 'POST' }); toast('Tools opgehaald'); }
+        finally { await renderMcpServers(owner); }
+      });
+      row.querySelector('[data-e]').onclick = () => mcpEditor(row, srv, owner);
+      row.querySelector('[data-d]').onclick = guard(async () => {
+        if (!confirm(`MCP-server ${srv.name} verwijderen? Bots kunnen de tools dan niet meer gebruiken.`)) return;
+        await api(`/api/projects/${p.id}/mcp-servers/${encodeURIComponent(srv.name)}`, { method: 'DELETE' });
+        toast('Verwijderd'); await renderMcpServers(owner);
+      });
+    }
+    box.append(row);
+  }
+  if (!owner) return;
+  const add = h('<div class="rowbtns"><button class="btn" type="button">Nieuwe MCP-server</button><button class="btn" type="button" data-log>Logboek</button></div>');
+  add.firstElementChild.onclick = () => mcpEditor(add, null, owner);
+  add.querySelector('[data-log]').onclick = guard(async () => {
+    const rows = await api(`/api/projects/${p.id}/mcp-calls`);
+    const old = $('#mcplog'); if (old) { old.remove(); return; }
+    box.append(h(`<div id="mcplog">${rows.length ? rows.map((c) => `<div class="li"><div class="tx"><code>${esc(c.server)}/${esc(c.tool)}</code> ${esc(c.outcome)}<small>${esc(new Date(c.at).toLocaleString('nl-NL'))} · ${esc(c.bot)} voor ${esc(c.user)} · ${c.duration_ms} ms${c.detail ? ' · ' + esc(c.detail) : ''}</small></div></div>`).join('') : '<div class="none">Nog geen aanroepen.</div>'}</div>`));
+  });
+  box.append(add);
+}
+
+function mcpEditor(anchor, srv, owner) {
+  const p = S.project;
+  const open = $('#mcpservers form'); if (open) open.querySelector('[data-cancel]').click();
+  const hdrs = Object.entries(srv?.headers || {}).map(([k, v]) => `${k}: ${v}`).join('\n');
+  const f = h(`<form class="secedit" autocomplete="off">
+    ${srv ? `<div class="sechead"><code>${esc(srv.name)}</code></div>`
+      : '<label class="field"><span>Naam</span><input name="name" required pattern="[a-z0-9][a-z0-9\\-]{0,19}" placeholder="github" autocapitalize="off" spellcheck="false"><small>Kleine letters, cijfers en -. De tools heten mcp__&lt;naam&gt;__&lt;tool&gt;.</small></label>'}
+    <label class="field"><span>Type</span><select name="transport"><option value="stdio">stdio (commando op de projectcomputer)</option><option value="http">http (URL)</option></select></label>
+    <label class="field" data-stdio><span>Commando</span><input name="command" class="mono" placeholder="npx -y @modelcontextprotocol/server-everything" value="${esc(srv?.command || '')}" spellcheck="false"><small>Draait op de projectcomputer, per aanroep. De sleutels van het geheim staan in zijn omgeving.</small></label>
+    <label class="field" data-http><span>URL</span><input name="url" class="mono" placeholder="https://example.org/mcp" value="${esc(srv?.url || '')}" spellcheck="false"></label>
+    <label class="field" data-http><span>Headers</span><textarea name="headers" rows="2" class="mono" placeholder="Authorization: Bearer \${TOKEN}">${esc(hdrs)}</textarea><small>Eén per regel. \${SLEUTEL} wordt de waarde uit het geheim.</small></label>
+    <label class="field"><span>Geheim (optioneel)</span><input name="secret" class="mono" placeholder="naam bij Geheimen" value="${esc(srv?.secret || '')}" autocapitalize="off" spellcheck="false"></label>
+    <label class="check"><input type="checkbox" name="owner_only" ${srv && !srv.owner_only ? '' : 'checked'}><span>Alleen voor de eigenaar<small>De tools zijn er alleen als de eigenaar (${esc(srv?.owner || 'jij')}) de bot aanspreekt. Zet dit aan voor persoonlijke koppelingen, zoals je eigen mail.</small></span></label>
+    <label class="check"><input type="checkbox" name="enabled" ${srv && !srv.enabled ? '' : 'checked'}><span>Aan</span></label>
+    <div class="rowbtns"><button class="btn primary">Opslaan</button><button type="button" class="btn" data-cancel>Annuleren</button></div></form>`);
+  f.transport.value = srv?.transport || 'stdio';
+  const kind = () => { f.querySelectorAll('[data-stdio]').forEach((e) => { e.hidden = f.transport.value !== 'stdio'; }); f.querySelectorAll('[data-http]').forEach((e) => { e.hidden = f.transport.value !== 'http'; }); };
+  f.transport.onchange = kind; kind();
+  f.querySelector('[data-cancel]').onclick = () => f.replaceWith(anchor);
+  f.onsubmit = guard(async (ev) => {
+    ev.preventDefault();
+    const name = srv ? srv.name : f.name.value.trim();
+    const headers = {};
+    for (const line of f.headers.value.split('\n')) { const i = line.indexOf(':'); if (i > 0) headers[line.slice(0, i).trim()] = line.slice(i + 1).trim(); }
+    const btn = f.querySelector('.primary'); btn.disabled = true; btn.textContent = 'Tools ophalen…';
+    try {
+      const r = await api(`/api/projects/${p.id}/mcp-servers/${encodeURIComponent(name)}`, { method: 'PUT', body: {
+        transport: f.transport.value, command: f.command.value, url: f.url.value.trim(), headers,
+        secret: f.secret.value.trim(), owner_only: f.owner_only.checked, enabled: f.enabled.checked } });
+      toast(r.error ? 'Opgeslagen, maar de tools ophalen mislukte' : `Opgeslagen: ${r.tools.length} tools`);
+      await renderMcpServers(owner);
+    } finally { btn.disabled = false; btn.textContent = 'Opslaan'; }
+  });
+  anchor.replaceWith(f);
+  (f.name || f.command)?.focus();
+}
+
+// SSH keys for the project computer (app/api/ssh_keys.py): people open it in VS Code Remote-SSH as user bot.
+// Each member adds their own public keys; everyone sees whose keys there are; an owner can remove any.
+async function renderSshKeys(owner) {
+  const p = S.project;
+  const d = await api(`/api/projects/${p.id}/ssh-keys`);
+  const box = $('#sshkeys'); if (!box || S.project !== p) return;
+  box.replaceChildren(h(`<small class="muted secnote">Met je publieke SSH-sleutel open je de projectcomputer in VS Code (Remote-SSH) als gebruiker <code>bot</code>, poort ${d.port}. Je werkt dan in dezelfde bestanden als de bots. Verbinden kan zodra de projectcomputer een eigen netwerk heeft (Tailscale); de sleutels staan dan al klaar. Agent forwarding staat uit, zodat bots je sleutels niet kunnen gebruiken.</small>`));
+  if (!d.keys.length) box.append(h('<div class="none">Nog geen SSH-sleutels.</div>'));
+  for (const k of d.keys) {
+    const row = h(`<div class="li"><div class="tx">${esc(k.label || k.type)} <small>${esc(k.owner)} · <code>${esc(k.fingerprint)}</code><br>${esc(k.type)}, toegevoegd ${esc(new Date(k.created_at).toLocaleString('nl-NL'))}</small></div>
+      ${k.mine || owner ? '<div class="li-act"><button class="btn sm danger" data-d>Verwijderen</button></div>' : ''}</div>`);
+    const del = row.querySelector('[data-d]');
+    if (del) del.onclick = guard(async () => {
+      if (!confirm(`SSH-sleutel ${k.label || k.fingerprint} verwijderen? Open SSH-sessies op de projectcomputer worden dan gesloten.`)) return;
+      await api(`/api/projects/${p.id}/ssh-keys/${k.id}`, { method: 'DELETE' });
+      toast('Verwijderd'); await renderSshKeys(owner);
+    });
+    box.append(row);
+  }
+  if (d.host_key) box.append(h(`<small class="muted secnote">Hostsleutel van ${esc(d.host)}: <code class="mono">${esc(d.host_key)}</code></small>`));
+  const add = h('<div class="rowbtns"><button class="btn" type="button">SSH-sleutel toevoegen</button></div>');
+  add.firstElementChild.onclick = () => {
+    const f = h(`<form class="secedit" autocomplete="off">
+      <label class="field"><span>Publieke sleutel</span><textarea name="public_key" rows="3" class="mono" required placeholder="ssh-ed25519 AAAA… jij@laptop" spellcheck="false"></textarea>
+        <small>De inhoud van bijvoorbeeld <code>~/.ssh/id_ed25519.pub</code>. Nooit je privésleutel.</small></label>
+      <label class="field"><span>Naam (optioneel)</span><input name="label" maxlength="80" placeholder="laptop"></label>
+      <div class="rowbtns"><button class="btn primary">Toevoegen</button><button type="button" class="btn" data-cancel>Annuleren</button></div></form>`);
+    f.querySelector('[data-cancel]').onclick = () => f.replaceWith(add);
+    f.onsubmit = guard(async (ev) => {
+      ev.preventDefault();
+      await api(`/api/projects/${p.id}/ssh-keys`, { method: 'POST', body: { public_key: f.public_key.value, label: f.label.value } });
+      toast('SSH-sleutel toegevoegd'); await renderSshKeys(owner);
+    });
+    add.replaceWith(f); f.public_key.focus();
+  };
+  box.append(add);
 }
 
 function renderScm(owner) {
@@ -1448,7 +2351,7 @@ function renderScm(owner) {
       f.org.onchange = load; load();
     };
     const github = () => {
-      const next = `/?project=${p.id}&view=settings`;
+      const next = `/?project=${p.id}&view=settings&github=1`;
       if (!gh.linked) {
         fields.innerHTML = `<div class="none">Koppel eerst je GitHub-account. De bots werken op GitHub namens wie ze aanspreekt.</div>
           <div class="rowbtns"><a class="btn" href="${esc(gh.login)}?next=${encodeURIComponent(next)}">Koppel GitHub</a></div>`;
@@ -1527,7 +2430,7 @@ function renderGithubAccount(box) {
   guard(async () => {
     const gh = (await api('/api/scm/providers')).find((x) => x.name === 'github');
     if (!gh) return;
-    const next = `/?project=${S.project.id}&view=settings`;
+    const next = `/?project=${S.project.id}&view=settings&github=1`;
     const linkUrl = `${esc(gh.login)}?next=${encodeURIComponent(next)}`;
     const as = gh.account ? `Gekoppeld als <b>@${esc(gh.account)}</b>` : 'Gekoppeld';
     const row = h(`<div class="li"><div class="tx">Jouw GitHub-account<small>${gh.linked ? `${as}: bots werken op GitHub namens dit account als jij ze aanspreekt, met de rechten die het daar heeft. Verkeerd account? Log op github.com eerst in met het goede en koppel opnieuw.` : 'Niet gekoppeld: bots kunnen op GitHub niets voor jou doen.'}</small></div>
@@ -1583,8 +2486,29 @@ async function renderMembers(owner) {
       });
       act.append(tr, rm);
     }
+    row.dataset.uid = m.user_id;
     box.append(row);
   }
+  checkMembersScm(box);
+}
+
+// Whether every member can reach the linked repo, each checked with their own token (app/api/scm.py): a bot acts
+// with the rights of whoever addresses it, so a member without access gets nothing done there.
+function checkMembersScm(box) {
+  const pid = S.project.id;
+  if (!S.project.scm) return;
+  api(`/api/projects/${pid}/scm/members-check`).then((r) => {
+    if (!S.project || S.project.id !== pid || !box.isConnected) return;
+    for (const m of r.members || []) {
+      const tx = box.querySelector(`[data-uid="${m.user_id}"] .tx`);
+      if (!tx || m.ok === true) continue;
+      const tag = m.ok === false ? '<span class="tag warn">geen repo-toegang</span>'
+        : `<span class="tag warn">repo-toegang onbekend</span>`;
+      const why = m.ok === false ? m.message : m.relogin ? 'Moet (opnieuw) inloggen in TeamBots' + (S.project.scm.provider === 'github' ? ' en GitHub koppelen' : '') + ' om dit te kunnen controleren.' : m.message;
+      tx.querySelector('small').insertAdjacentHTML('beforebegin', ` ${tag}`);
+      tx.append(h(`<small class="warnnote">${esc(why || '')}</small>`));
+    }
+  }).catch(() => {});
 }
 
 async function renderInvites() {
@@ -1601,18 +2525,39 @@ async function renderInvites() {
 }
 
 async function showAdmin() {
-  S.view = 'admin'; render();
-  const rows = await api('/api/admin/projects');
+  navStart(); S.view = 'admin'; render();
+  const [rows, targets] = await Promise.all([api('/api/admin/projects'), api('/api/admin/compute-targets')]);
   const col = $('#col');
   col.innerHTML = `<div class="page"><h1>Beheer</h1><p class="muted">Alle projecten. Je ziet geen inhoud van projecten waar je geen lid van bent. Een gearchiveerd project is voor niemand toegankelijk; de gegevens blijven bewaard. Het geheugen per projectcomputer delen alle projecten samen (16 GB op de VM).</p><h2>Projecten</h2><div id="adm"></div></div>`;
   const box = $('#adm');
   if (!rows.length) box.append(h(`<div class="none">Geen projecten.</div>`));
   for (const r of rows) {
     const row = h(`<div class="li"><div class="tx">${esc(r.name)} ${r.archived ? '<span class="tag warn">gearchiveerd</span>' : ''}<small>${r.owners.length ? `eigenaar${r.owners.length === 1 ? '' : 's'}: ${r.owners.map(esc).join(', ')}` : 'geen eigenaar'} · ${r.member_count} ${r.member_count === 1 ? 'lid' : 'leden'}</small></div>
-      <div class="li-act"><select class="mem" title="Geheugen van de projectcomputer">${[2, 4, 8].map((g) => `<option value="${g}" ${r.memory_gb === g ? 'selected' : ''}>${g} GB</option>`).join('')}</select>
+      <div class="li-act">${targets.length > 1 ? `<select class="target" title="Waar de projectcomputer draait">${targets.map((t) => `<option value="${esc(t.name)}" ${r.compute_target === t.name ? 'selected' : ''}>${esc(t.label)}</option>`).join('')}</select>` : ''}
+      <select class="mem" title="Geheugen van de projectcomputer">${[2, 4, 8].map((g) => `<option value="${g}" ${r.memory_gb === g ? 'selected' : ''}>${g} GB</option>`).join('')}</select>
+      <label class="check" style="margin:0;align-items:center;font-size:13px" title="Beta: praten met de bots via GPT-Live"><input type="checkbox" data-v ${r.voice_beta ? 'checked' : ''}><span>Spraak (beta)</span></label>
+      <button class="btn sm" data-o>Overzicht</button>
       <button class="btn sm" data-m>Leden</button>
       <button class="btn sm ${r.archived ? '' : 'danger'}" data-a>${r.archived ? 'Terugzetten' : 'Archiveren'}</button></div></div>`);
     row.querySelector('[data-m]').onclick = guard(() => adminMembers(r));
+    row.querySelector('[data-o]').onclick = guard(() => showOverview(r.id));
+    row.querySelector('[data-v]').onchange = guard(async (ev) => {
+      await api(`/api/admin/projects/${r.id}`, { method: 'PATCH', body: { voice_beta: ev.target.checked } });
+      r.voice_beta = ev.target.checked;
+      toast(`${r.name}: spraak ${ev.target.checked ? 'aan' : 'uit'}`);
+    });
+    const target = row.querySelector('select.target');
+    if (target) target.onchange = guard(async (ev) => {
+      const t = targets.find((x) => x.name === ev.target.value);
+      if (!confirm(`${r.name} verplaatsen naar ${t.label}? De projectcomputer stopt en start daar leeg: de bestanden gaan (nog) niet mee.`)) {
+        ev.target.value = r.compute_target; return;
+      }
+      try {
+        await api(`/api/admin/projects/${r.id}`, { method: 'PATCH', body: { compute_target: ev.target.value } });
+      } catch (e) { ev.target.value = r.compute_target; throw e; }
+      r.compute_target = ev.target.value;
+      toast(`${r.name}: draait nu op ${t.label}`);
+    });
     row.querySelector('select.mem').onchange = guard(async (ev) => {
       await api(`/api/admin/projects/${r.id}`, { method: 'PATCH', body: { memory_gb: Number(ev.target.value) } });
       toast(`${r.name}: ${ev.target.value} GB geheugen`);
@@ -1650,20 +2595,86 @@ async function start() {
   if (!S.me) { render(); return; }
   const qs = new URLSearchParams(location.search);
   const invite = qs.get('invite');
-  let target = Number(qs.get('project')) || null; const chat = Number(qs.get('chat')) || null;
   if (invite) {
-    try { target = (await api(`/api/invites/${encodeURIComponent(invite)}/accept`, { method: 'POST' })).project_id; toast('Je bent lid van het project'); } catch (e) { toast(e.message, true); }
+    try {
+      qs.set('project', (await api(`/api/invites/${encodeURIComponent(invite)}/accept`, { method: 'POST' })).project_id);
+      qs.delete('chat'); toast('Je bent lid van het project');
+    } catch (e) { toast(e.message, true); }
   }
-  if (invite || target || qs.get('github_error')) history.replaceState(null, '', '/');
   await loadProjects();
-  if (!target) { try { target = Number(localStorage.getItem('tb_project')) || null; } catch (e) {} }
-  if (target && S.projects.some((p) => p.id === target)) {
-    await openProject(target, chat);
-    if (qs.get('view') === 'settings') { S.view = 'settings'; render(); }  // back from linking GitHub
-  } else render();
+  await guard(applyUrl)(qs); // also replaces the URL by the clean one: invite, github and message are used once
   const ghError = qs.get('github_error');
   if (ghError) toast(`GitHub koppelen mislukt (${ghError})`, true);
-  else if (qs.get('view') === 'settings') toast('GitHub gekoppeld');
+  else if (qs.get('github')) toast('GitHub gekoppeld');
 }
 
 start();
+
+// ---------------------------------------------------------------- project overview (owners and admins)
+// Members, bots, model costs (since usage was recorded), and from DevOps/GitHub with the viewer's own token: repos,
+// pipeline runs with a link to their log, open work items/issues. The provider part loads after the rest.
+const usd = (n) => (n >= 100 ? `$${n.toFixed(0)}` : n >= 1 ? `$${n.toFixed(2)}` : n > 0 ? `$${n.toFixed(4)}` : '$0');
+const kTok = (n) => (n >= 1e6 ? `${(n / 1e6).toFixed(1)}M` : n >= 1e3 ? `${(n / 1e3).toFixed(0)}k` : String(n));
+const costLine = (c) => `${c.calls} ${c.calls === 1 ? 'aanroep' : 'aanroepen'} · ${kTok(c.input_tokens)} tokens in / ${kTok(c.output_tokens)} uit${c.unpriced_calls ? ` · ${c.unpriced_calls} zonder bekende prijs` : ''}`;
+const runTag = (r) => {
+  const res = r.result || r.status;
+  const cls = ['succeeded', 'success'].includes(res) ? 'ok'
+    : ['failed', 'failure', 'canceled', 'cancelled', 'partiallySucceeded', 'timed_out'].includes(res) ? 'warn' : '';
+  return `<span class="tag ${cls}">${esc(res || '?')}</span>`;
+};
+const extLink = (url, text) => (url ? `<a href="${esc(url)}" target="_blank" rel="noopener">${text}</a>` : text);
+
+async function showOverview(pid) {
+  const o = await api(`/api/projects/${pid}/overview`);
+  // An owner's own project: open it too, so the sidebar shows it (an admin may look at a project without being a member).
+  if (S.projects.some((x) => x.id === pid) && (!S.project || S.project.id !== pid)) await openProject(pid, null, { chat: false });
+  navStart(); S.view = 'overview'; S.overviewId = pid; S.overviewName = o.project.name; render();
+  const p = o.project; const c = o.costs;
+  $('#col').innerHTML = `<div class="page"><h1>${esc(p.name)} ${p.archived ? '<span class="tag warn">gearchiveerd</span>' : ''}</h1>
+    <p class="muted">${p.description ? esc(p.description) + '<br>' : ''}Aangemaakt ${esc(fmtDate(p.created_at))}${p.last_used_at ? ` · laatst gebruikt ${esc(fmtDate(p.last_used_at))}` : ''} · projectcomputer ${p.memory_gb} GB</p>
+    <p class="muted" id="ovScmLink"></p>
+    <h2>Kosten (modelgebruik)</h2><div id="ovCost"></div>
+    <h2>Gebruikers (${o.members.length})</h2><div id="ovMembers"></div>
+    <h2>Bots (${o.bots.filter((b) => !b.deleted).length})</h2><div id="ovBots"></div>
+    <h2>Repo's</h2><div id="ovRepos" class="none">Laden ...</div>
+    <h2>Deployments (pipeline-runs)</h2><div id="ovRuns" class="none">Laden ...</div>
+    <h2>Open issues en werkitems</h2><div id="ovIssues" class="none">Laden ...</div></div>`;
+  const cost = $('#ovCost');
+  if (!c.total.calls) cost.append(h(`<div class="none">Nog geen modelgebruik vastgelegd; de kosten worden bijgehouden vanaf deze versie.</div>`));
+  else {
+    for (const [label, v] of [['Deze maand', c.this_month], ['Vorige maand', c.last_month], [`Totaal sinds ${fmtDate(c.since)}`, c.total]]) {
+      cost.append(h(`<div class="li"><div class="tx">${esc(label)}<small>${costLine(v)}</small></div><b>${usd(v.cost_usd)}</b></div>`));
+    }
+    if (c.per_model.length > 1) cost.append(h(`<div class="li"><div class="tx">Per model<small>${c.per_model.map((m) => `${esc(m.model)}: ${m.unpriced_calls === m.calls ? 'prijs onbekend' : usd(m.cost_usd)}`).join(' · ')}</small></div></div>`));
+    if (c.per_month.length > 1) cost.append(h(`<div class="li"><div class="tx">Per maand<small>${c.per_month.map((m) => `${esc(m.month)}: ${usd(m.cost_usd)}`).join(' · ')}</small></div></div>`));
+    cost.append(h(`<p class="muted" style="font-size:12.5px">Schatting in USD tegen de lijstprijs per model; de factuur van de AI Foundry is leidend. Coding bots: het totaal dat Claude Code per run meldt.</p>`));
+  }
+  const mem = $('#ovMembers');
+  for (const m of o.members) mem.append(h(`<div class="li"><span class="av">${initials(m.name || m.email)}</span><div class="tx">${esc(m.name || m.email)}${m.role === 'owner' ? ' <span class="tag">eigenaar</span>' : ''}<small>${m.handle ? '@' + esc(m.handle) + ' · ' : ''}${esc(m.email)}</small></div></div>`));
+  const bots = $('#ovBots');
+  if (!o.bots.length) bots.append(h(`<div class="none">Geen bots.</div>`));
+  for (const b of o.bots) {
+    bots.append(h(`<div class="li"><div class="tx">${esc(b.name)} <span class="muted">@${esc(b.handle)}</span>${b.deleted ? ' <span class="tag">verwijderd</span>' : ''}<small>${b.kind === 'coding' ? 'coding bot' : 'chatbot'} · ${esc(b.model || '?')} · ${b.turns} ${b.turns === 1 ? 'beurt' : 'beurten'}${b.last_turn_at ? `, laatst ${esc(fmtDate(b.last_turn_at))}` : ''}</small></div><b>${usd(b.cost_usd)}</b></div>`));
+  }
+  const parts = ['ovRepos', 'ovRuns', 'ovIssues'];
+  if (!p.scm_provider) {
+    for (const id of parts) $('#' + id).textContent = 'Dit project is niet gekoppeld aan Azure DevOps of GitHub (Instellingen, Repo\'s).';
+    return;
+  }
+  let scm;
+  try { scm = await api(`/api/projects/${pid}/overview/scm`); } catch (e) {
+    for (const id of parts) { const el = $('#' + id); if (el) el.textContent = e.message; }
+    return;
+  }
+  if (S.view !== 'overview' || S.overviewId !== pid) return; // navigated away meanwhile
+  const fill = (id, part, empty, row) => {
+    const box = $('#' + id); box.className = ''; box.replaceChildren();
+    if (part.error) box.append(h(`<div class="none">${esc(part.error)}</div>`));
+    else if (!part.items.length) box.append(h(`<div class="none">${empty}</div>`));
+    for (const it of part.items) box.append(h(row(it)));
+  };
+  $('#ovScmLink').innerHTML = extLink(scm.url, `${scm.provider === 'github' ? 'GitHub' : 'Azure DevOps'}: ${esc(scm.org)}${scm.provider === 'github' ? '' : ' / ' + esc(scm.project)}`);
+  fill('ovRepos', scm.repos, 'Geen repo\'s.', (r) => `<div class="li"><div class="tx">${extLink(r.url, esc(r.name))}<small>${r.default_branch ? 'standaard: ' + esc(r.default_branch) : ''}</small></div></div>`);
+  fill('ovRuns', scm.runs, 'Nog geen pipeline-runs.', (r) => `<div class="li"><div class="tx">${extLink(r.url, esc(r.pipeline) + (r.number ? ' ' + esc(r.number) : ''))} ${runTag(r)}<small>${esc(r.branch || '')}${r.by ? ' · ' + esc(r.by) : ''}${r.started_at ? ' · ' + esc(fmtDate(r.started_at)) : ''}</small></div><div class="li-act">${extLink(r.log_url, 'Log')}</div></div>`);
+  fill('ovIssues', scm.issues, 'Geen open issues.', (i) => `<div class="li"><div class="tx">${extLink(i.url, esc(i.title))}<small>${esc(i.type)} · ${esc(i.state)}${i.assigned_to ? ' · ' + esc(i.assigned_to) : ''}${i.updated_at ? ' · ' + esc(fmtDate(i.updated_at)) : ''}</small></div></div>`);
+}

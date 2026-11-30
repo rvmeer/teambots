@@ -12,3 +12,4 @@ pytest>=8
 azure-monitor-opentelemetry>=1.8
 opentelemetry-instrumentation-fastapi>=0.50b0
 opentelemetry-instrumentation-httpx>=0.50b0
+websockets>=13  # the project screen viewer reaches sandboxd over a unix-socket websocket (app/sandbox/docker.py)

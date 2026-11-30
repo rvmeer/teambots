@@ -2,9 +2,7 @@
 
 TeamBots lets a small team work together with AI bots in shared projects. Each project has its own computer (a container), shared chats where people talk with each other and address bots with `@name`, and optionally a link to an Azure DevOps project. In DevOps a bot always acts on behalf of the person who addressed it.
 
-The design is in `docs/superpowers/specs/2026-11-20-teambots-azure-design.md`, the build plan in `docs/superpowers/plans/`. A comparison with OpenShell (as a possible sandbox layer) is in `docs/vergelijking-teambots-openshell.md`.
-
-Full documentation (architecture, specs, decisions, operations): [docs/README.md](docs/README.md).
+Architecture, specs and design decisions are in [docs/](docs/README.md) ([architecture](docs/architecture/README.md), [specs](docs/specs/README.md), [decisions](docs/decisions/README.md), [operations](docs/operations/README.md)). The original design of 20-11 is kept in `docs/superpowers/`; a comparison with OpenShell (as a possible sandbox layer) is in `docs/vergelijking-teambots-openshell.md`.
 
 ## What it does
 
@@ -15,17 +13,22 @@ Full documentation (architecture, specs, decisions, operations): [docs/README.md
 - **Mentions**: a message from a person or a bot that names someone with `@handle`, and an approval card for the person who has to decide, give that person a red badge with the count on that chat, on the project in the project switcher and in the tab title, until they open the chat. Live for the open project; other projects are checked every minute.
 - **Bots** with their own instructions and a model from AI Foundry `tandi-openai`: OpenAI deployments through chat completions, Sol models through the Responses API (they take tools only there), Claude deployments through the Anthropic Messages API. Each bot has its own terminal session in the project computer. Commands and file writes need approval from the person who addressed the bot, unless the bot has "Commando's automatisch goedkeuren" turned on.
 - **Files** upload to `/workspace/uploads` (max 25 MB).
+- **Documents**: every `.md` file in `/workspace` opens under *Documenten*: tabs, source with line numbers, preview, and an editor that saves with a version check (a change by a bot or colleague in the meantime gives a conflict with a diff, never a silent overwrite). Open documents follow changes live. `docs/plan.md:12` in a chat message opens the file at that line. Files in `/workspace/repos` are read-only there; *Bewerken in worktree* opens a chat per repo per person with its own worktree and branch, so the edits end up in one PR.
 - **Markdown** in chats: headings, lists, tables, quotes, code blocks, bold, italics, strikethrough and links, for messages from people and bots.
 - **Images** in chats: `![description](/workspace/path.png)` shows a PNG, JPG, GIF or WebP from the project computer, for project members only. Pasting or dropping an image in the message box uploads it and inserts that reference. Bots can look at an image with the `view_image` tool.
 - **Diagrams**: a link `[name](/workspace/path.drawio)` in a chat opens the file in draw.io inside TeamBots (self-hosted, the `drawio` service behind caddy at `/drawio/`). Saving writes the `.drawio` file and a `.png` of the same name; when a bot changed the file in the meantime you are asked before overwriting. The Files page has *Nieuw diagram* and *Bewerken*. Locally (without caddy) the editor is not there.
-- **Shared project instructions** in `AGENTS.md`.
-- **Other chats**: bots read the other chats of their own project with `list_chats` and `read_chat` (text messages only, no deleted chats, no approval needed); coding bots get them through the bridge's MCP server.
+- **Shared project instructions** (AGENTS.md) in the project settings; bots get them in their instructions.
 - **Other chats**: a bot sees only the chat it is addressed in, but can list the chats of its project and read one (`list_chats`, `read_chat`; text messages only, no approval needed). Coding bots get the same tools through the bridge. Every member sees every chat, so this shows nothing the person who addressed the bot could not see.
-- **Coding bots** run Claude Code in the project computer instead of TeamBots' own tool loop. Claude Code reaches the AI Foundry and TeamBots only through the app's bridge (`app/bridge.py`), with a token per turn: a proxy for Claude deployments with the app's identity, and an MCP server for approvals (the usual card in the chat) and the DevOps tools. TeamBots admins set the memory of each project computer (2, 4 or 8 GB).
+- **Project secrets** (Instellingen → Geheimen, `app/project_secrets.py`): API keys the team gives, stored encrypted and placed in the project computer as `/workspace/.secrets/<name>.env`; a bot asks for a missing one with `request_secret` (a card in the chat) and its output is masked. See [decision 024](docs/decisions/024-projectgeheimen.md).
+- **Screen** (*Scherm*): each project computer has a browser and a screen (noVNC in the app) for logging in or watching a bot; bots use `browser_*`, `screen` and `drawio_render`. Instellingen → Projectcomputer restarts it.
+- **Project overview** (owners and admins): costs per bot and model, members, repos, deployments and open work items ([spec](docs/specs/projectoverzicht.md)).
+- **Voice (beta)**: talk with a bot through GPT-Live, per project switched on by an admin ([spec](docs/specs/spraak.md)).
+- **Planned tasks** (*Gepland* in the chat menu ⋯, `app/schedules.py`): a message that TeamBots posts in a chat on a cron (e.g. every weekday at 08:00) or once, as the person who planned it and with `@bot` in front, so the bot starts as if they had typed it. Every member can plan tasks; bots plan them with `schedule_create` (always with approval), `schedule_list` and `schedule_delete`. At most once per 15 minutes and 20 active tasks per project; a moment is skipped when the previous run is still busy or TeamBots was down; a task pauses itself when its creator left, its bot or chat is gone, or 3 runs in a row failed. See decision 025.
+- **Coding bots** run Claude Code in the project computer instead of TeamBots' own tool loop. Claude Code reaches the AI Foundry and TeamBots only through the app's bridge (`app/bridge.py`), with a token per turn: a proxy for Claude deployments with the app's identity, and an MCP server for approvals (the usual card in the chat), the browser and screen, the chat, secret and schedule tools, and the DevOps/GitHub and work-item tools. TeamBots admins set the memory of each project computer (2, 4 or 8 GB).
 - **Azure DevOps** (per bot, "Repo's gebruiken"; on by default for a new bot in a project with a repo link, and turned on for the existing bots when a project gets its first link):
   - the REST API (repos, pull requests, work items, pipelines);
   - clone, fetch and push, using the delegated token of the person who addressed the bot;
-  - any write to DevOps always needs approval.
+  - any write to DevOps always needs approval (except `work_item_note`, a short note on a linked work item, which follows the bot's auto-approve setting).
   - DevOps is one provider behind `ScmProvider` (`app/scm/base.py`): the REST API, git URL, auth header and the texts the bot sees. Tools, the git worker and approvals are shared, so another provider (GitHub, Bitbucket) is one subclass plus its sign-in.
 - **GitHub** (`app/scm/github.py`, `app/github_auth.py`): a project links to a GitHub account or organisation and the repos it chooses there. Each person links their own GitHub account once (project settings, or the card a bot shows), through the TeamBots GitHub App; bots then act on GitHub as whoever addresses them, with the same tools and approvals as DevOps, and only on the linked repos. Setup, once:
   1. Register a GitHub App. The account that owns it manages it (settings, client secret, permissions, callback URLs). Today that is the personal account `koenvanwijk`, so only that account can change the app or renew its client secret; GitHub can transfer an app to an organisation later (app settings, Advanced, Transfer ownership), after which every owner of that organisation can manage it. The secrets and installations stay valid after a transfer. The app's name, and so its slug (`github.com/apps/<slug>`) and client id, are unique on all of GitHub; a free-looking name (404 on `github.com/apps/<name>`) may still be taken by a private app, which you only find out when creating it. Callback URL `https://<fqdn>/auth/github/callback`, "Expire user authorization tokens" on, webhook off, repository permissions Contents and Pull requests read and write (Metadata read). Under "Where can this GitHub App be installed?" choose **Any account**, otherwise it can only be installed on the account that owns the app. No private key is needed: TeamBots only uses tokens per person.
@@ -74,7 +77,7 @@ Agents find the API on their own (`app/api/discovery.py`, all public, the API it
 
 ## MCP server (Grok and other assistants)
 
-`app/mcp/`: a remote MCP server at `/mcp` (streamable HTTP, MCP 2025-06-18 and 2025-03-26, stateless: one JSON answer per POST, no SSE, no session id), a thin layer over the read-only API above. Tools, all read-only: `projects_list`, `project_status`, `chats_list`, `chat_read`, `chats_search`, `my_open_items`, `tasks_list`, `pr_status`. Each calls the same function as its `/api/v1` endpoint, as the person who owns the key, so it sees exactly what they see in the app.
+`app/mcp/`: a remote MCP server at `/mcp` (streamable HTTP, MCP 2025-06-18 and 2025-03-26, stateless: one JSON answer per POST, no SSE, no session id), a thin layer over the read-only API above. Read tools: `projects_list`, `project_status`, `chats_list`, `chat_read`, `chats_search`, `my_open_items`, `tasks_list`, `pr_status`; each calls the same function as its `/api/v1` endpoint, as the person who owns the key, so it sees exactly what they see in the app. Write tool (scope `write`): `chat_post` posts a message in a chat as that person, through the same code as the composer (`api/chats.post_text`: auto-mention, `@bot` starts it, a reply without `@` answers the bot that asked). The server labels it in `Message.meta.via` (`source`, `credential`, `client` = the OAuth client's or key's name); the client can not set or change that. Bots see the author as `Koen (via Grok)`, `chat_read` returns `via`. It can not approve, delete or change settings. `TB_MCP_WRITES_PER_MINUTE` (default 10) per key or grant.
 
 - **API keys** (`app/mcp/keys.py`): `POST /api/me/api-keys` `{"name", "scope": "read"|"write", "expires_days": 1-365 (default 90)}` returns `tbk_...` once; `GET /api/me/api-keys` lists them (prefix, scope, expiry, last use, status); `DELETE /api/me/api-keys/{id}` revokes. Only an HMAC-SHA256 with a pepper from Key Vault is stored. Managing keys needs the normal sign-in; a key can not manage keys. At most 20 active keys per person.
 - **Calling**: `Authorization: Bearer tbk_...` (or `X-API-Key`). No, an unknown, revoked or expired key: 401 with `WWW-Authenticate: Bearer`.
@@ -84,6 +87,15 @@ Agents find the API on their own (`app/api/discovery.py`, all public, the API it
 - **No secrets out**: tools return chosen fields only, and every string goes through `app/mcp/redact.py` (tokens, keys, JWTs, `password=...`, private keys, credentials in URLs) before it leaves.
 - **Audit**: every request that reaches the key check is a row in `mcpaudit` (time, key, person, IP, method, tool, arguments without secrets, outcome, detail, duration), also the refused ones.
 - **Off** without the Key Vault secret `teambots-mcp-key-pepper` (at least 32 characters; env `TB_SECRET_TEAMBOTS_MCP_KEY_PEPPER`): `/mcp` answers 503 and no keys can be made. Changing the pepper invalidates every key.
+
+**OAuth** (`app/mcp/oauth.py`), for clients that connect as a person without a pasted key, such as Grok's custom connectors. TeamBots is the authorization server for `/mcp` only; who you are comes from the normal Microsoft login.
+
+- Discovery: `/mcp` without a valid token answers 401 with `WWW-Authenticate: Bearer resource_metadata="…/.well-known/oauth-protected-resource/mcp"` (RFC 9728); `/.well-known/oauth-authorization-server` (RFC 8414) lists the endpoints.
+- `POST /oauth/register` (RFC 7591): public clients only (`token_endpoint_auth_method` `none`). Redirect URIs must be https on a host in `TB_OAUTH_REDIRECT_ALLOWLIST` (default `grok.com,x.ai,localhost`; subdomains count) or http(s) on localhost/127.0.0.1 when `localhost` is in that list. Never approved: gone after 24 hours. 10 per IP per minute.
+- `GET /oauth/authorize`: authorization code with PKCE S256 only, exact redirect URI, `resource` (when given) must be this `/mcp`. Signed out, through `/auth/login` first. A consent page rendered by the server (not in `app/static`) shows the client, the host it sends you back to and the scope; Toestaan/Weigeren posts back with a signed, 10-minute form.
+- `POST /oauth/token`: code → access token `tbo_…` (1 hour) + refresh token `tbr_…` (30 days). A refresh rotates both; an old refresh token or a code used again revokes the whole grant. 30 per IP per minute.
+- `POST /oauth/revoke` (RFC 7009). `GET`/`DELETE /api/me/oauth-grants[/{id}]` (normal login only): the apps that have access, and revoking them.
+- Scopes `read` and `write` (write includes read; the consent page says what write allows). A client gets what it asks for; no scope means read. Tokens are stored as HMAC with the same pepper as the keys. An OAuth token passes the same checks in `/mcp` as an API key (scope per tool, membership, rate limit, audit with `oauth_grant_id`, redaction).
 
 Try it with MCP Inspector: `npx @modelcontextprotocol/inspector --cli https://<host>/mcp --transport http --header "Authorization: Bearer tbk_..." --method tools/list`.
 
@@ -115,7 +127,7 @@ Open http://localhost:8090 and sign in with the development login. A message lik
 The script runs these steps in order, and is safe to run again:
 
 1. Creates `rg-teambots`.
-2. Deploys `infra/main.bicep`: VM, network, ACR, Key Vault, backup, Log Analytics with Application Insights, and roles on `tandi-openai`.
+2. Deploys `infra/main.bicep`: VM, network, ACR, Key Vault, backup and roles on `tandi-openai` (Log Analytics and Application Insights come with `infra/observability`, not yet on `main`).
 3. Creates the Entra app registration `TeamBots`.
 4. Sets the Key Vault secrets.
 5. Builds the images in ACR.
@@ -141,7 +153,7 @@ A branch policy on `main` requires the same tests on every pull request (build v
 
 A change in `infra/` stops the pipeline's deploy: run `./scripts/deploy.sh` locally as an Owner first. That run records the deployed `infra/` in the tag `teambots-infra-tree` on the resource group; the pipeline compares against it.
 
-Logs, traces and metrics go to Application Insights `appi-teambots` (see [docs/observability.md](docs/operations/observability.md)).
+Logs, traces and metrics go to stdout until the observability infra is deployed, then to Application Insights `appi-teambots` (see [docs/operations/observability.md](docs/operations/observability.md)).
 
 Manage the VM with `az vm run-command invoke -g rg-teambots -n vm-teambots --command-id RunShellScript --scripts "..."`. SSH is closed in the NSG. For real SSH, temporarily add a rule for your own IP; the key is in `.deploy/`.
 
@@ -151,20 +163,21 @@ Manage the VM with `az vm run-command invoke -g rg-teambots -n vm-teambots --com
 | --- | --- |
 | `TB_PUBLIC_URL` | Public address; the redirect URI is `{TB_PUBLIC_URL}/auth/callback` |
 | `TB_TENANT_ID`, `TB_CLIENT_ID` | Entra app registration |
-| `TB_KEYVAULT_URL` | Key Vault holding `teambots-admins`, `teambots-secret-key`, `teambots-entra-client-secret`, `teambots-mcp-key-pepper` (MCP server; without it `/mcp` is off) |
-| `TB_MCP_ALLOWED_ORIGINS`, `TB_MCP_RATE_PER_MINUTE`, `TB_MCP_AUTH_FAILURES_PER_MINUTE` | MCP server: browser origins besides the app's own, calls per key per minute (60), calls without a valid key per IP per minute (10) |
+| `TB_KEYVAULT_URL` | Key Vault holding `teambots-admins`, `teambots-secret-key`, `teambots-entra-client-secret`, `teambots-mcp-key-pepper` (MCP server; without it `/mcp` is off), optionally `teambots-voice-key` and `teambots-github-*` |
+| `TB_MCP_ALLOWED_ORIGINS`, `TB_MCP_RATE_PER_MINUTE`, `TB_MCP_AUTH_FAILURES_PER_MINUTE`, `TB_MCP_WRITES_PER_MINUTE`, `TB_OAUTH_REDIRECT_ALLOWLIST` | MCP server: browser origins besides the app's own, calls per key per minute (60), calls without a valid key per IP per minute (10), chat_post calls per key or grant per minute (10), hosts OAuth clients may redirect to (`grok.com,x.ai,localhost`) |
 | `TB_FOUNDRY_ENDPOINT`, `TB_FOUNDRY_RESOURCE_ID` | AI Foundry for chat and for the list of deployments |
 | `TB_ROUTER_MODEL` | Microsoft-Decision deployment in the same Foundry resource for the automatic @mention (deploy default `router-decision`; empty: off). Per project an owner switches it on |
 | `TB_ROUTER_THRESHOLD_HUMAN`, `TB_ROUTER_THRESHOLD_BOT`, `TB_ROUTER_MARGIN`, `TB_ROUTER_TIMEOUT` | When a guess becomes a mention: 0.75 for a person, 0.85 for a bot, at least 0.2 ahead of number two, within 3 s. Calibrate with `python -m app.eval_router` |
 | `TB_SANDBOX` | `docker` (production, via sandboxd) or `local` (development) |
 | `TB_IDLE_MINUTES` | Stop a project computer after this long without use (default 120) |
-| `TB_APPROVALS` | `1`: bots ask for approval before commands, file writes, DevOps writes and pushes (rules in `app/tools.py`). Default off: every action is allowed |
+| `TB_APPROVALS` | `1`: bots ask for approval before commands, file writes, DevOps writes and pushes (rules in `app/tools.py`). Off by default (every action allowed), also on the VM via `deploy.sh` (since 30-11-2026); pass `TB_APPROVALS=1` to turn them on |
 | `TB_DEVOPS_ORG` | Default DevOps organisation (`ictnv`) |
 | `TB_DEV_LOGIN` | `1` enables the development login. Never on a server |
 | `TB_BRIDGE`, `TB_BRIDGE_PORT` | `1` starts the bridge for coding agents (default port 8091) |
 | `TB_BRIDGE_URL` | How a project container reaches the bridge (default `http://172.30.0.1:8091`) |
 | `TB_SANDBOXD_URL`, `TB_SANDBOXD_TOKEN`, `TB_SANDBOXD_CA` | sandboxd on another host (`https://<private ip>:8443`, see `docker-compose.sandbox-host.yml`). Wins over `TB_SANDBOXD_SOCKET`; token required, same value as on the sandbox host |
-| `TB_BRIDGE_BIND` | Compose: address the bridge port is published on (default `172.30.0.1`; with a separate sandbox host the web VM's private IP) |
+| `TB_BRIDGE_PRIVATE_IP` | Compose: the web VM's private IP (VNet or WireGuard) where sandbox hosts elsewhere reach the bridge; unset: loopback only |
+| secret `teambots-compute-targets` | JSON with the extra sandbox hosts (Azure, Hetzner, other) a TeamBots admin can choose per project; see `app/sandbox/targets.py` and `docs/plans/compute-targets.md` |
 | `APPLICATIONINSIGHTS_CONNECTION_STRING` | Sends traces, metrics and logs to Application Insights (set by `deploy.sh`); unset: stdout only |
 | `TB_LOG_LEVEL` | Level of the `app.*` loggers (default `INFO`) |
 | `TB_VERSION` | Shown as `service.version` in telemetry (the image tag, set by `deploy.sh`) |
@@ -172,28 +185,6 @@ Manage the VM with `az vm run-command invoke -g rg-teambots -n vm-teambots --com
 
 ## Roadmap
 
-Platform
-- App on Azure Container Apps; project computers stay on the VM.
-- Migration to AKS: project computers as pods, Pod Sandboxing.
+The roadmap lives in one place: Azure DevOps, Epic [333053 "TeamBots roadmap"](https://dev.azure.com/ictnv/Center%20of%20Innovation/_workitems/edit/333053) with its Features and backlog items (tag `TeamBots`; [all of them with their state](https://dev.azure.com/ictnv/Center%20of%20Innovation/_queries/query/?wiql=SELECT%20%5BSystem.Id%5D%2C%5BSystem.WorkItemType%5D%2C%5BSystem.Title%5D%2C%5BSystem.State%5D%2C%5BSystem.ChangedDate%5D%20FROM%20WorkItems%20WHERE%20%5BSystem.TeamProject%5D%20%3D%20%40project%20AND%20%5BSystem.Tags%5D%20CONTAINS%20%27TeamBots%27%20AND%20%5BSystem.State%5D%20%3C%3E%20%27Removed%27%20ORDER%20BY%20%5BSystem.State%5D%2C%5BSystem.ChangedDate%5D%20DESC)). It is not copied here, so it cannot run behind.
 
-Source control
-- Narrower Azure DevOps scopes (`vso.project`, `vso.code_write`, `vso.work_write`, `vso.build_execute`) instead of `user_impersonation`. Tried once and reverted: the app registration only has admin consent for `user_impersonation`.
-- A Bitbucket provider (Atlassian) next to Azure DevOps and GitHub; more than one DevOps project per TeamBots project.
-
-Bots and chats
-- One kind of bot: drop the chat/coding choice; a bot answers itself and hands real code or repo work to Claude Code in the same chat (proposal, awaiting a decision).
-- Private chats.
-- Bots that decide for themselves whether to respond, without `@handle`.
-- Handoff between bots.
-- An Overview bot (personal bot with its own computer).
-- Routines.
-- MCP servers for chat bots (coding bots already use the app's MCP bridge).
-- A virtual screen with a browser (computer use).
-- Knowledge base in git, bot memory, skills, learning from conversations.
-- Secrets per project.
-
-Insight and access
-- A cost overview and budgets.
-- An activity feed.
-- App roles in Entra and a group filter for sign-in.
-- Voice, an external API, a PWA.
+A chat about a roadmap item is linked to it (chat menu ⋯ → Werkitems…), and the item's state follows the pull requests: Committed while a PR that mentions `AB#<id>` is open, Done after the merge. See [docs/specs/werkitems.md](docs/specs/werkitems.md).

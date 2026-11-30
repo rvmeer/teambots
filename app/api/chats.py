@@ -7,7 +7,7 @@ from pydantic import BaseModel
 from sqlalchemy import func
 from sqlmodel import Session, select
 
-from .. import access, agent, db, events, router as mention_router, tools
+from .. import access, agent, auth, db, events, router as mention_router, tools, workitems
 from ..auth import current_user
 
 log = logging.getLogger(__name__)
@@ -31,9 +31,13 @@ class DecisionIn(BaseModel):
     decision: str
 
 
+class WorkItemIn(BaseModel):
+    ref: str  # AB#123, 123, repo#12 or the item's link
+
+
 def can_delete(session: Session, c: db.Chat, user: db.User) -> bool:
-    """Only whoever added the chat, or an owner of the project, may delete it."""
-    return c.created_by == user.id or access.is_owner(session, user, c.project_id)
+    """Only an archived chat can be deleted, and only by whoever added it or an owner of the project."""
+    return c.archived_at is not None and (c.created_by == user.id or access.is_owner(session, user, c.project_id))
 
 
 def mention_filter(user: db.User, chat_ids: list[int], unread_only: bool = True) -> list:
@@ -68,10 +72,15 @@ def live_turns(session: Session, chat_ids: list[int]) -> dict[int, list[int]]:
 
 
 def chat_out(session: Session, c: db.Chat, user: db.User, unread: int = 0, live: list[int] | None = None,
-             owner: bool | None = None) -> dict:
-    deletable = (c.created_by == user.id or owner) if owner is not None else can_delete(session, c, user)
+             owner: bool | None = None, items: list[dict] | None = None) -> dict:
+    if owner is not None:
+        deletable = c.archived_at is not None and (c.created_by == user.id or owner)
+    else:
+        deletable = can_delete(session, c, user)
+    if items is None:
+        items = workitems.chat_items(session, [c.id]).get(c.id, [])
     return {"id": c.id, "name": c.name, "created_by": c.created_by, "archived": c.archived_at is not None,
-            "can_delete": deletable, "unread": unread, "live_turns": live or []}
+            "can_delete": deletable, "unread": unread, "live_turns": live or [], "work_items": items}
 
 
 def chats_out(session: Session, p: db.Project, user: db.User) -> list[dict]:
@@ -80,7 +89,9 @@ def chats_out(session: Session, p: db.Project, user: db.User) -> list[dict]:
     ids = [c.id for c in rows]
     unread, live = unread_mentions(session, user, ids), live_turns(session, ids)
     owner = access.is_owner(session, user, p.id)
-    return [chat_out(session, c, user, unread.get(c.id, 0), live.get(c.id), owner) for c in rows]
+    items = workitems.chat_items(session, ids)
+    return [chat_out(session, c, user, unread.get(c.id, 0), live.get(c.id), owner, items.get(c.id, []))
+            for c in rows]
 
 
 @router.get("/projects/{project_id}/chats")
@@ -119,8 +130,10 @@ def rename_chat(chat_id: int, body: ChatIn, user: db.User = Depends(current_user
 @router.delete("/chats/{chat_id}")
 async def delete_chat(chat_id: int, user: db.User = Depends(current_user), session: Session = Depends(db.get_session)):
     """Soft delete, like bots: the chat disappears for everyone; its messages stay in the database.
-    Only whoever added the chat, or an owner of the project, may delete it."""
+    Only an archived chat, and only by whoever added it or an owner of the project."""
     c, p = access.member_chat(session, user, chat_id)
+    if c.archived_at is None:
+        raise HTTPException(409, "Archiveer de chat eerst; alleen een gearchiveerde chat kan verwijderd worden")
     if not can_delete(session, c, user):
         raise HTTPException(403, "Alleen wie de chat heeft toegevoegd of een eigenaar van het project mag deze chat verwijderen")
     c.deleted_at = db.now()
@@ -170,6 +183,7 @@ async def archive_chat(chat_id: int, user: db.User = Depends(current_user), sess
         c.archived_at = db.now()
         session.add(c)
         session.commit()
+        workitems.archived_notice(session, c)
     await agent.stop_chat_turns(c.id)
     events.publish(p.id, {"type": "chats"})
     return chat_out(session, c, user)
@@ -182,6 +196,65 @@ def unarchive_chat(chat_id: int, user: db.User = Depends(current_user), session:
     c.archived_at = None
     session.add(c)
     session.commit()
+    events.publish(p.id, {"type": "chats"})
+    return chat_out(session, c, user)
+
+
+async def _link(session: Session, c: db.Chat, user: db.User, ref: str) -> db.ChatWorkItem:
+    try:
+        return await workitems.link(session, c, user, ref)
+    except auth.ReloginRequired:
+        raise HTTPException(401, "relogin")
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
+@router.post("/chats/{chat_id}/work-items")
+async def link_work_item(chat_id: int, body: WorkItemIn, user: db.User = Depends(current_user),
+                         session: Session = Depends(db.get_session)):
+    """Links an Azure DevOps work item or GitHub issue to the chat; its status then follows the PRs (workitems.py).
+    The item is read with this person's token, so only what they can see can be linked."""
+    c, p = access.member_chat(session, user, chat_id)
+    if c.archived_at:
+        raise HTTPException(409, "Deze chat is gearchiveerd")
+    return workitems.item_out(await _link(session, c, user, body.ref))
+
+
+@router.delete("/chats/{chat_id}/work-items/{item_id}")
+def unlink_work_item(chat_id: int, item_id: int, user: db.User = Depends(current_user),
+                     session: Session = Depends(db.get_session)):
+    c, p = access.member_chat(session, user, chat_id)
+    try:
+        workitems.unlink(session, c, item_id, user)
+    except ValueError as e:
+        raise HTTPException(404, str(e))
+    return {"ok": True}
+
+
+@router.post("/projects/{project_id}/work-item-chat")
+async def work_item_chat(project_id: int, body: WorkItemIn, user: db.User = Depends(current_user),
+                         session: Session = Depends(db.get_session)):
+    """The chat for a work item: the one already linked, or a new chat named after the item and linked to it."""
+    p = access.member_project(session, user, project_id)
+    try:
+        ref = workitems.parse_ref(p, body.ref)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    c = workitems.find_chat(session, p.id, ref)
+    if c is not None:
+        return chat_out(session, c, user)
+    try:
+        item = await workitems.fetch_item(p, user.id, ref)
+    except auth.ReloginRequired:
+        raise HTTPException(401, "relogin")
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    c = db.Chat(project_id=p.id, name=f"{workitems.label(p.scm_provider, ref)} {item['title']}"[:80].strip(),
+                created_by=user.id)
+    session.add(c)
+    session.commit()
+    session.refresh(c)
+    await _link(session, c, user, ref)
     events.publish(p.id, {"type": "chats"})
     return chat_out(session, c, user)
 
@@ -201,11 +274,19 @@ def list_messages(chat_id: int, before: int | None = None, limit: int = 50, user
 async def post_message(chat_id: int, body: MessageIn, user: db.User = Depends(current_user),
                        session: Session = Depends(db.get_session)):
     c, p = access.member_chat(session, user, chat_id)
+    m = await post_text(session, user, c, p, body.content)
+    return agent.message_out(session, m)
+
+
+async def post_text(session: Session, user: db.User, c: db.Chat, p: db.Project, content: str,
+                    extra_meta: dict | None = None) -> db.Message:
+    """A person's text message, as from the composer: auto-mention, then the bots it names (or that asked them)
+    start. Also used by the MCP tool chat_post, which adds meta.via. Must run on the event loop."""
     if c.archived_at is not None:
         raise HTTPException(409, "Deze chat is gearchiveerd")
-    if not body.content.strip():
+    if not content.strip():
         raise HTTPException(400, "Leeg bericht")
-    content, meta = body.content, {}
+    meta: dict = {}
     if p.auto_mention and not agent.names_anyone(content) and not agent.has_open_question(session, c.id, user.id):
         hit, options = await mention_router.suggest(session, p, c.id, user, content)
         if hit is not None:
@@ -215,9 +296,9 @@ async def post_message(chat_id: int, body: MessageIn, user: db.User = Depends(cu
             meta = {"mention_options": [{"handle": o.handle, "confidence": o.confidence, "bot": o.is_bot}
                                         for o in options]}
     m = agent.add_message(session, p.id, chat_id=c.id, author_user_id=user.id, kind="text", content=content,
-                          meta=meta)
+                          meta={**meta, **(extra_meta or {})})
     agent.on_human_message(session, p, m)
-    return agent.message_out(session, m)
+    return m
 
 
 @router.post("/messages/{message_id}/mention")

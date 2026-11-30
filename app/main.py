@@ -10,10 +10,12 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
 from . import agent, auth, config, db, github_auth, telemetry
-from .api import admin, bots, chats, discovery, events, files, models, projects, scm, tree, v1
-from .mcp import keys as mcp_keys, server as mcp_server
+from .api import (admin, bots, chats, discovery, docs, events, files, mcp_servers, models, overview, project_secrets,
+                  projects, schedules, scm, screen, ssh_keys, tree, v1, voice)
+from .mcp import keys as mcp_keys, oauth as mcp_oauth, server as mcp_server
 
 STATIC = Path(__file__).parent / "static"
+NOVNC = os.environ.get("TB_NOVNC_DIR", "/opt/novnc")
 log = logging.getLogger(__name__)
 
 
@@ -28,14 +30,20 @@ IDLE_CHECK_SECONDS = 600
 
 
 async def _idle_loop():
-    from .idle import stop_idle_projects
+    from .idle import refresh_outdated_projects, stop_idle_projects
     from .sandbox import get_sandbox
     while True:
         await asyncio.sleep(IDLE_CHECK_SECONDS)
         try:
             await stop_idle_projects(get_sandbox())
+            await refresh_outdated_projects(get_sandbox())
         except Exception:
             log.exception("idle check failed")
+        try:
+            from .trace import purge_expired
+            await asyncio.to_thread(purge_expired)
+        except Exception:
+            log.exception("trace purge failed")
 
 
 async def _send_memory_settings() -> None:
@@ -51,15 +59,34 @@ async def _send_memory_settings() -> None:
             log.exception("could not set memory for project %s", p.id)
 
 
+async def _resync_ssh_keys() -> None:
+    """Rewrite the SSH keys of projects that have any, so a change sandboxd missed (a member left while it was
+    restarting) is corrected."""
+    from sqlmodel import Session, select
+    from . import ssh_keys as sk
+    with Session(db.get_engine()) as session:
+        for pid in set(session.exec(select(db.SshKey.project_id)).all()):
+            p = session.get(db.Project, pid)
+            if p is not None and p.archived_at is None:
+                await sk.sync_quietly(session, p)
+
+
 @asynccontextmanager
 async def _lifespan(app: FastAPI):
     app.state.loop = asyncio.get_running_loop()
     await _send_memory_settings()
+    app.state.ssh_resync = asyncio.create_task(_resync_ssh_keys())  # in the background: sandboxd may be restarting
     agent.accept_turns()
     resumed = agent.resume_unfinished_turns()
     if resumed:
         log.info("resumed %s turns after a restart", resumed)
     task = asyncio.create_task(_idle_loop())
+    from . import workitems
+    sync_task = asyncio.create_task(workitems.sync_loop())
+    from .schedules import loop as planner_loop
+    planner = asyncio.create_task(planner_loop())  # planned tasks; safe in more than one process (claim)
+    from . import prwatch
+    pr_watcher = asyncio.create_task(prwatch.loop())  # wakes bots when their PR is merged or its build fails
     bridge_server = None
     if os.environ.get("TB_BRIDGE") == "1":  # on the VM; the port is published on the tb-sandbox gateway only
         import uvicorn
@@ -71,6 +98,9 @@ async def _lifespan(app: FastAPI):
     # From here on running turns are left as they are: the next app process resumes them.
     agent.begin_shutdown()
     task.cancel()
+    sync_task.cancel()
+    planner.cancel()
+    pr_watcher.cancel()
     if bridge_server is not None:
         bridge_server.should_exit = True
         await bridge_task
@@ -85,11 +115,13 @@ def create_app() -> FastAPI:
     agent.abandon_unfinished_turns()
     app.include_router(auth.router)
     app.include_router(github_auth.router)
-    for module in (projects, admin, events, models, bots, chats, files, scm, tree, v1):
+    for module in (projects, project_secrets, mcp_servers, ssh_keys, admin, events, models, bots, chats, schedules,
+                   files, docs, scm, tree, screen, v1, voice, overview):
         app.include_router(module.router)
     app.include_router(v1.pages)
     app.include_router(mcp_keys.router)
     app.include_router(mcp_server.router)
+    app.include_router(mcp_oauth.router)
     discovery.install(app)
 
     def stop_archived(project_id: int) -> None:
@@ -130,6 +162,9 @@ def create_app() -> FastAPI:
                             headers={"Cache-Control": "no-cache"})
 
     app.mount("/static", RevalidatedStatic(directory=STATIC), name="static")
+    # The VNC viewer for the project screen (app/api/screen.py), downloaded into the image (Dockerfile).
+    if os.path.isdir(NOVNC):
+        app.mount("/novnc", RevalidatedStatic(directory=NOVNC), name="novnc")
 
     return app
 

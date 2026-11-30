@@ -1,8 +1,7 @@
-# sandboxd on its own host: a separate Azure sandbox VM in the same VNet, or e.g. a Hetzner server behind a
-# WireGuard tunnel to the web VM. The app, caddy and the bridge stay on the web VM (docker-compose.yml), which
-# points TB_SANDBOXD_URL=https://<SANDBOXD_LISTEN>, TB_SANDBOXD_TOKEN and TB_SANDBOXD_CA at this host and sets
-# TB_BRIDGE_BIND to its own private IP, plus TB_BRIDGE_URL=http://<that IP>:8091 so coding bots in the containers
-# here find the bridge.
+# sandboxd on its own host (a compute target, app/sandbox/targets.py): a separate Azure sandbox VM in the same VNet,
+# or e.g. a Hetzner server behind a WireGuard tunnel to the web VM. scripts/sandbox-host-setup.sh places this file
+# in /opt/teambots. The app, caddy and the bridge stay on the web VM (docker-compose.yml), which knows this host
+# from the secret teambots-compute-targets and publishes the bridge on TB_BRIDGE_PRIVATE_IP.
 #
 # .env next to this file:
 #   ACR, SANDBOXD_TAG, SANDBOX_TAG       images, as on the web VM

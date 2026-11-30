@@ -44,8 +44,9 @@ class AzureDevOpsProvider(ScmProvider):
         org, path, method = check_org(org), check_path(path), method.upper()
         if method not in ("GET", "POST", "PUT", "PATCH", "DELETE"):
             raise ValueError(f"ongeldige methode: {method}")
+        if "api-version=" not in path:  # in the path itself: httpx would replace a query string in the URL by params
+            path += ("&" if "?" in path else "?") + f"api-version={API_VERSION}"
         url = _base() + org + "/" + quote(path, safe="/?&=$%:,;+@-_.~!*'()")
-        params = {} if "api-version=" in path else {"api-version": API_VERSION}
         headers = {"Authorization": f"Bearer {await self._token(user_id)}"}
         kwargs: dict = {}
         if body is not None:
@@ -53,7 +54,7 @@ class AzureDevOpsProvider(ScmProvider):
             headers["Content-Type"] = "application/json-patch+json" if isinstance(body, list) else "application/json"
             kwargs["content"] = json.dumps(body)
         async with httpx.AsyncClient(transport=_transport, timeout=60, follow_redirects=False) as client:
-            r = await client.request(method, url, params=params, headers=headers, **kwargs)
+            r = await client.request(method, url, headers=headers, **kwargs)
         return r.status_code, r.text
 
     async def list_projects(self, user_id: int, org: str) -> list[str]:

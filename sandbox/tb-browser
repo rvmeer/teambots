@@ -1,0 +1,516 @@
+#!/opt/tb-browser/bin/python
+"""The project computer's browser and screen (see app/browser.py for the bots' tools).
+
+One daemon per project computer holds one Chromium (Playwright) with a persistent profile in
+/workspace/.tb-browser/profile, so a login made by anyone in the project is shared by the whole project.
+Each bot gets its own tab per chat (key `bot<id>-c<chat>`); screenshots of a URL use a short-lived tab.
+
+The browser runs headless until someone turns the screen on: then Xvfb (display :99) and x11vnc (only on
+127.0.0.1:5900, inside the container) start and the browser restarts on that display, so people can watch
+and take over in the app. Turning the screen off stops both and the browser goes headless again.
+
+The daemon starts on the first call and stops itself after IDLE_SECONDS without calls while the screen is off.
+
+    tb-browser call            JSON request on stdin, JSON answer on stdout (used by the app)
+    tb-browser screenshot URL [FILE]    tb-browser drawio FILE.drawio [FILE.png]
+    tb-browser screen on|off|status     tb-browser serve (the daemon itself)
+    tb-browser vnc-pipe        the screen's VNC on stdin/stdout (the app's viewer, through sandboxd)
+"""
+import asyncio
+import fcntl
+import json
+import os
+import signal
+import socket
+import subprocess
+import sys
+import time
+
+RUN_DIR = os.environ.get("TB_BROWSER_RUN", "/tmp/tb-browser")
+SOCK = os.path.join(RUN_DIR, "sock")
+PROFILE = os.environ.get("TB_BROWSER_PROFILE", "/workspace/.tb-browser/profile")
+VIEWER_JS = os.environ.get("TB_DRAWIO_VIEWER", "/opt/tb-browser/viewer-static.min.js")
+DISPLAY = ":99"
+VNC_PORT = 5900
+SIZE = (1280, 800)
+IDLE_SECONDS = 600
+SCREEN_IDLE_SECONDS = 1800  # the screen turns itself off after this long without calls and without viewers
+NAV_TIMEOUT_MS = 30_000
+ACTION_TIMEOUT_MS = 10_000
+SNAPSHOT_LIMIT = 12_000
+
+
+# The first page on the screen: whoever logs in here shares that login with the whole project.
+WELCOME = """<!DOCTYPE html><html lang="nl"><head><meta charset="utf-8"><title>Projectcomputer</title><style>
+body{font:17px/1.55 system-ui,sans-serif;background:#0c0c0d;color:#ededee;display:grid;place-items:center;
+min-height:100vh;margin:0}main{max-width:620px;padding:28px}.warn{border:1px solid #ca8a04;background:#422006;
+border-radius:12px;padding:16px 18px}</style></head><body><main><h1>Browser van de projectcomputer</h1>
+<p class="warn"><b>Let op:</b> deze browser is van het hele project. Waar je hier inlogt, kunnen alle projectleden
+en bots ook mee werken. Log alleen in met accounts die daarvoor bedoeld zijn, en log uit als het niet meer nodig is.</p>
+<p>Typ een adres in de adresbalk (Ctrl+L) om te beginnen.</p></main></body></html>"""
+
+
+class Fail(Exception):
+    """An error the caller should see as is."""
+
+
+def _inside(ws: str, path: str) -> str:
+    """An absolute path inside the workspace `ws`; refuses everything outside it."""
+    ws = os.path.realpath(ws)
+    target = os.path.realpath(os.path.join(ws, path))
+    if target != ws and not target.startswith(ws + os.sep):
+        raise Fail(f"pad mag niet buiten /workspace gaan: {path}")
+    return target
+
+
+# ---------------------------------------------------------------- the screen (Xvfb + x11vnc)
+
+def _pids(pattern: str) -> list[int]:
+    r = subprocess.run(["pgrep", "-u", str(os.getuid()), "-f", pattern], capture_output=True, text=True)
+    return [int(p) for p in r.stdout.split()]
+
+
+def screen_running() -> bool:
+    return bool(_pids(f"^Xvfb {DISPLAY}")) and bool(_pids("^x11vnc "))
+
+
+def _wait_for(check, seconds: float) -> bool:
+    end = time.monotonic() + seconds
+    while time.monotonic() < end:
+        if check():
+            return True
+        time.sleep(0.1)
+    return check()
+
+
+def _port_open(port: int) -> bool:
+    with socket.socket() as s:
+        s.settimeout(0.5)
+        return s.connect_ex(("127.0.0.1", port)) == 0
+
+
+def start_screen() -> None:
+    log = open(os.path.join(RUN_DIR, "screen.log"), "ab")
+    if not _pids(f"^Xvfb {DISPLAY}"):
+        subprocess.Popen(["Xvfb", DISPLAY, "-screen", "0", f"{SIZE[0]}x{SIZE[1]}x24", "-nolisten", "tcp",
+                          "-ac"], stdout=log, stderr=log, start_new_session=True)
+        if not _wait_for(lambda: os.path.exists(f"/tmp/.X11-unix/X{DISPLAY[1:]}"), 10):
+            raise Fail("het scherm (Xvfb) startte niet")
+    if not _pids("^x11vnc "):
+        # Only reachable inside this computer; the app reaches it through sandboxd (docker exec).
+        subprocess.Popen(["x11vnc", "-display", DISPLAY, "-rfbport", str(VNC_PORT), "-localhost", "-nopw",
+                          "-forever", "-shared", "-quiet", "-noxdamage", "-noipv6"],
+                         stdout=log, stderr=log, start_new_session=True)
+        if not _wait_for(lambda: _port_open(VNC_PORT), 10):
+            raise Fail("het scherm (x11vnc) startte niet")
+
+
+def screen_watched() -> bool:
+    """Whether a viewer is connected to the screen's VNC server (an established connection on its port)."""
+    port = f":{VNC_PORT:04X}"
+    try:
+        with open("/proc/net/tcp") as f:
+            return any(cols[1].endswith(port) and cols[3] == "01" for cols in (l.split() for l in f.readlines()[1:]))
+    except OSError:
+        return False
+
+
+def stop_screen() -> None:
+    for pattern in ("^x11vnc ", f"^Xvfb {DISPLAY}"):
+        for pid in _pids(pattern):
+            try:
+                os.kill(pid, signal.SIGTERM)
+            except ProcessLookupError:
+                pass
+
+
+# ---------------------------------------------------------------- the daemon
+
+class Browser:
+    def __init__(self):
+        self.pw = None
+        self.context = None
+        self.headful = False
+        self.tabs = {}  # key -> page
+        # The tab people chose to see on the screen (op show); None: the screen follows the tab that acted last.
+        self.shown = None
+        self.last_call = time.monotonic()
+        self.lock = asyncio.Lock()
+
+    async def _context(self):
+        want_headful = screen_running()
+        if self.context is not None and want_headful != self.headful:
+            await self._close_context(keep_urls=True)
+        if self.context is None:
+            from playwright.async_api import async_playwright
+            if self.pw is None:
+                self.pw = await async_playwright().start()
+            os.makedirs(PROFILE, exist_ok=True)
+            env = dict(os.environ)
+            # Docker gives containers 64 MB of /dev/shm, too little for Chromium.
+            opts = {"user_data_dir": PROFILE, "headless": not want_headful, "env": env,
+                    "accept_downloads": False, "locale": "nl-NL", "args": ["--disable-dev-shm-usage"]}
+            if want_headful:
+                env["DISPLAY"] = DISPLAY
+                opts["args"] += ["--window-position=0,0", f"--window-size={SIZE[0]},{SIZE[1]}",
+                                "--disable-infobars", "--no-first-run"]
+                opts["no_viewport"] = True
+            else:
+                opts["viewport"] = {"width": SIZE[0], "height": SIZE[1]}
+            self.context = await self.pw.chromium.launch_persistent_context(**opts)
+            self.context.set_default_timeout(ACTION_TIMEOUT_MS)
+            self.context.set_default_navigation_timeout(NAV_TIMEOUT_MS)
+            self.headful = want_headful
+            # A persistent context opens with one blank tab; on the screen that is what people see first.
+            reopen, self._reopen = getattr(self, "_reopen", {}), {}
+            blank = self.context.pages[0] if self.context.pages else None
+            for key, url in reopen.items():
+                page = blank if blank is not None else await self.context.new_page()
+                blank = None
+                self.tabs[key] = page
+                try:
+                    await page.goto(url, wait_until="domcontentloaded")
+                except Exception:
+                    pass
+            await self._front()
+        return self.context
+
+    async def _front(self, acted: str | None = None):
+        """On the screen, show the chosen tab; without a choice, the one that just acted."""
+        if not self.headful:
+            return
+        key = self.shown or acted
+        page = self.tabs.get(key) if key else None
+        if page is not None and not page.is_closed():
+            try:
+                await page.bring_to_front()
+            except Exception:
+                pass
+
+    async def _close_context(self, keep_urls: bool = False):
+        if keep_urls:
+            self._reopen = {k: p.url for k, p in self.tabs.items() if not p.is_closed() and p.url != "about:blank"}
+        self.tabs = {}
+        if self.context is not None:
+            try:
+                await self.context.close()
+            except Exception:
+                pass
+        self.context = None
+
+    async def shutdown(self):
+        await self._close_context()
+        if self.pw is not None:
+            await self.pw.stop()
+            self.pw = None
+
+    async def _tab(self, key: str, create: bool):
+        page = self.tabs.get(key)
+        if page is not None and page.is_closed():
+            page = None
+        if page is None:
+            if not create:
+                raise Fail("je hebt nog geen pagina open; gebruik eerst browser_open")
+            ctx = await self._context()
+            blank = [p for p in ctx.pages if p.url == "about:blank" and p not in self.tabs.values()]
+            page = blank[0] if blank else await ctx.new_page()
+            self.tabs[key] = page
+        await self._front(key)
+        return page
+
+    async def _settle(self, page):
+        try:
+            await page.wait_for_load_state("domcontentloaded", timeout=5000)
+        except Exception:
+            pass
+
+    async def _state(self, page, snapshot: bool = True) -> dict:
+        out = {"url": page.url, "title": await page.title()}
+        if snapshot:
+            try:
+                text = await page.locator("body").aria_snapshot(timeout=5000)
+            except Exception as e:
+                text = f"(geen snapshot: {e})"
+            if len(text) > SNAPSHOT_LIMIT:
+                text = text[:SNAPSHOT_LIMIT] + f"\n... ({len(text)} tekens, ingekort)"
+            out["snapshot"] = text
+        return out
+
+    def _locator(self, page, req: dict):
+        if req.get("selector"):
+            return page.locator(req["selector"]).first
+        if req.get("label"):
+            return page.get_by_label(req["label"]).first
+        if req.get("text"):
+            return page.get_by_text(req["text"]).first
+        raise Fail("geef selector, label of text")
+
+    async def handle(self, req: dict) -> dict:
+        self.last_call = time.monotonic()
+        op, ws, key = req.get("op"), req.get("ws") or os.getcwd(), req.get("key") or "default"
+        if op == "status":
+            return {"screen": screen_running(), "browser": self.context is not None, "headful": self.headful,
+                    "shown": self.shown, "tabs": {k: p.url for k, p in self.tabs.items() if not p.is_closed()}}
+        if op == "show":
+            self.shown = req.get("show") or None
+            await self._front()
+            return {"shown": self.shown}
+        if op == "screen":
+            if req.get("on"):
+                start_screen()
+            else:
+                stop_screen()
+            if self.context is not None:
+                await self._context()  # restart on (or off) the display, tabs keep their URL
+            elif req.get("on"):
+                page = await self._tab(key, True)  # show a browser right away, with the warning
+                await page.set_content(WELCOME)
+            return {"screen": screen_running()}
+        if op == "screenshot":
+            out = _inside(ws, req["path"])
+            os.makedirs(os.path.dirname(out), exist_ok=True)
+            if req.get("url"):
+                ctx = await self._context()
+                page = await ctx.new_page()
+                try:
+                    await page.goto(req["url"], wait_until="load")
+                    if req.get("wait_ms"):
+                        await page.wait_for_timeout(min(int(req["wait_ms"]), 10_000))
+                    await page.screenshot(path=out, full_page=bool(req.get("full_page")))
+                    return {"path": out, **await self._state(page, snapshot=False)}
+                finally:
+                    await page.close()
+                    await self._front()
+            page = await self._tab(key, False)
+            await page.screenshot(path=out, full_page=bool(req.get("full_page")))
+            return {"path": out, **await self._state(page, snapshot=False)}
+        if op == "drawio":
+            return await self._drawio(_inside(ws, req["path"]), _inside(ws, req["out"]), int(req.get("page") or 0))
+        if op == "open":
+            page = await self._tab(key, True)
+            await page.goto(req["url"], wait_until="domcontentloaded")
+            return await self._state(page)
+        if op == "click":
+            page = await self._tab(key, False)
+            await self._locator(page, req).click()
+            await self._settle(page)
+            return await self._state(page)
+        if op == "type":
+            page = await self._tab(key, False)
+            target = self._locator(page, req)
+            await target.fill(req.get("value", ""))
+            if req.get("submit"):
+                await target.press("Enter")
+                await self._settle(page)
+            return await self._state(page)
+        if op == "press":
+            page = await self._tab(key, False)
+            await page.keyboard.press(req["key_name"])
+            await self._settle(page)
+            return await self._state(page)
+        if op == "snapshot":
+            return await self._state(await self._tab(key, False))
+        if op == "close":
+            page = self.tabs.pop(key, None)
+            if page is not None and not page.is_closed():
+                await page.close()
+            return {"closed": True}
+        raise Fail(f"onbekende actie: {op}")
+
+    async def _drawio(self, src: str, out: str, page_no: int) -> dict:
+        if not os.path.isfile(src):
+            raise Fail(f"bestand niet gevonden: {src}")
+        if not os.path.isfile(VIEWER_JS):
+            raise Fail("de draw.io-viewer ontbreekt op deze computer")
+        xml = open(src, encoding="utf-8").read()
+        ctx = await self._context()
+        page = await ctx.new_page()
+        try:
+            # Offline: the viewer is part of the image, nothing about the diagram leaves the computer.
+            await page.route("**/*", lambda route: route.abort() if not route.request.url.startswith(("data:", "blob:", "about:"))
+                             else route.continue_())
+            config = {"xml": xml, "page": page_no, "toolbar": "", "nav": False, "lightbox": False, "border": 16,
+                      "resize": True}
+            await page.set_content('<!DOCTYPE html><html><head><meta charset="utf-8"><style>body{margin:0;'
+                                   'background:#fff}</style></head><body><div id="d" class="mxgraph"></div></body></html>')
+            await page.evaluate("c => document.getElementById('d').setAttribute('data-mxgraph', JSON.stringify(c))",
+                                config)
+            await page.add_script_tag(path=VIEWER_JS)
+            await page.evaluate("() => { window.GraphViewer.processElements(); }")
+            svg = page.locator("#d svg").first
+            await svg.wait_for(timeout=20_000)
+            await page.wait_for_timeout(300)  # fonts and images inside the diagram
+            os.makedirs(os.path.dirname(out), exist_ok=True)
+            await page.locator("#d").screenshot(path=out)
+            return {"path": out}
+        finally:
+            await page.close()
+            await self._front()
+
+
+async def serve() -> None:
+    os.makedirs(RUN_DIR, mode=0o700, exist_ok=True)
+    browser = Browser()
+    stop = asyncio.Event()
+
+    async def client(reader, writer):
+        try:
+            line = await reader.readline()
+            try:
+                req = json.loads(line)
+                async with browser.lock:  # one action at a time: tabs share one browser
+                    answer = {"ok": True, **await browser.handle(req)}
+            except Fail as e:
+                answer = {"ok": False, "error": str(e)}
+            except Exception as e:  # Playwright errors: timeouts, bad selectors, unreachable sites
+                answer = {"ok": False, "error": f"{type(e).__name__}: {str(e).splitlines()[0] if str(e) else ''}"}
+            writer.write((json.dumps(answer) + "\n").encode())
+            await writer.drain()
+        finally:
+            writer.close()
+
+    if os.path.exists(SOCK):
+        os.unlink(SOCK)
+    server = await asyncio.start_unix_server(client, SOCK)
+    os.chmod(SOCK, 0o600)
+    loop = asyncio.get_running_loop()
+    for sig in (signal.SIGTERM, signal.SIGINT):
+        loop.add_signal_handler(sig, stop.set)
+
+    async def idle():
+        while not stop.is_set():
+            await asyncio.sleep(15)
+            if browser.lock.locked():
+                continue
+            quiet = time.monotonic() - browser.last_call
+            if screen_running():
+                # Nobody uses it and nobody watches: a forgotten screen should not keep costing memory.
+                if quiet > SCREEN_IDLE_SECONDS and not screen_watched():
+                    async with browser.lock:
+                        stop_screen()
+                        if browser.context is not None:
+                            await browser._context()
+            elif quiet > IDLE_SECONDS:
+                stop.set()
+
+    asyncio.create_task(idle())
+    await stop.wait()
+    server.close()
+    await browser.shutdown()
+    if os.path.exists(SOCK):
+        os.unlink(SOCK)
+
+
+# ---------------------------------------------------------------- the viewer
+
+def vnc_pipe() -> int:
+    """Relay stdin/stdout to the screen's VNC server; sandboxd runs this with `docker exec -i` for a viewer."""
+    import threading
+    if not screen_running():
+        print("het scherm staat uit", file=sys.stderr)
+        return 1
+    s = socket.create_connection(("127.0.0.1", VNC_PORT), timeout=10)
+    s.settimeout(None)
+    out = sys.stdout.buffer
+
+    def down():
+        try:
+            while chunk := s.recv(65536):
+                out.write(chunk)
+                out.flush()
+        except OSError:
+            pass
+        finally:
+            os._exit(0)
+
+    threading.Thread(target=down, daemon=True).start()
+    stdin = sys.stdin.buffer.raw
+    while chunk := stdin.read(65536):
+        s.sendall(chunk)
+    s.close()
+    return 0
+
+
+# ---------------------------------------------------------------- the client
+
+def _send(req: dict, timeout: float) -> dict:
+    s = socket.socket(socket.AF_UNIX)
+    s.settimeout(timeout)
+    try:
+        s.connect(SOCK)
+        s.sendall((json.dumps(req) + "\n").encode())
+        data = b""
+        while not data.endswith(b"\n"):
+            chunk = s.recv(65536)
+            if not chunk:
+                break
+            data += chunk
+    finally:
+        s.close()
+    return json.loads(data or b'{"ok": false, "error": "geen antwoord van de browser"}')
+
+
+def _ensure_daemon() -> None:
+    os.makedirs(RUN_DIR, mode=0o700, exist_ok=True)
+    with open(os.path.join(RUN_DIR, "lock"), "w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        try:
+            with socket.socket(socket.AF_UNIX) as s:
+                s.connect(SOCK)
+            return
+        except OSError:
+            pass
+        log = open(os.path.join(RUN_DIR, "daemon.log"), "ab")
+        subprocess.Popen([sys.executable, os.path.abspath(__file__), "serve"], stdin=subprocess.DEVNULL,
+                         stdout=log, stderr=log, start_new_session=True, cwd=os.getcwd())
+
+        def up():
+            try:
+                with socket.socket(socket.AF_UNIX) as s:
+                    s.connect(SOCK)
+                return True
+            except OSError:
+                return False
+        if not _wait_for(up, 30):
+            raise SystemExit(json.dumps({"ok": False, "error": "de browser startte niet (zie /tmp/tb-browser/daemon.log)"}))
+
+
+def call(req: dict, timeout: float = 120) -> dict:
+    req.setdefault("ws", os.getcwd())
+    _ensure_daemon()
+    return _send(req, timeout)
+
+
+def main(argv: list[str]) -> int:
+    if not argv or argv[0] in ("-h", "--help"):
+        print(__doc__)
+        return 0
+    cmd, rest = argv[0], argv[1:]
+    if cmd == "serve":
+        asyncio.run(serve())
+        return 0
+    if cmd == "vnc-pipe":
+        return vnc_pipe()
+    if cmd == "call":
+        req = json.loads(sys.stdin.read())
+        timeout = float(req.pop("timeout", 120))
+        print(json.dumps(call(req, timeout)))
+        return 0
+    if cmd == "screenshot" and rest:
+        req = {"op": "screenshot", "url": rest[0], "path": rest[1] if len(rest) > 1 else "screenshot.png"}
+    elif cmd == "drawio" and rest:
+        req = {"op": "drawio", "path": rest[0], "out": rest[1] if len(rest) > 1 else rest[0].rsplit(".", 1)[0] + ".png"}
+    elif cmd == "screen" and rest and rest[0] in ("on", "off"):
+        req = {"op": "screen", "on": rest[0] == "on"}
+    elif cmd in ("screen", "status"):
+        req = {"op": "status"}
+    else:
+        print(__doc__, file=sys.stderr)
+        return 2
+    answer = call(req)
+    print(json.dumps(answer, indent=2))
+    return 0 if answer.get("ok") else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

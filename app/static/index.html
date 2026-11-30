@@ -17,13 +17,14 @@
 <meta name="apple-mobile-web-app-title" content="TeamBots">
 <meta name="apple-mobile-web-app-status-bar-style" content="black">
 <script>try { const t = localStorage.getItem('tb_theme'); if (t === 'light' || t === 'dark') document.documentElement.dataset.theme = t; } catch (e) {}</script>
-<link rel="stylesheet" href="/static/app.css?v=2">
+<link rel="stylesheet" href="/static/app.css?v=3">
 </head>
 <body>
 <noscript>TeamBots heeft JavaScript nodig.</noscript>
 <div id="root"></div>
 <div id="toasts"></div>
-<script src="/static/app.js?v=2"></script>
+<script src="/static/app.js?v=3"></script>
+<script src="/static/docs.js?v=3"></script>
 <script>if ('serviceWorker' in navigator) addEventListener('load', () => navigator.serviceWorker.register('/sw.js').catch(() => {}));</script>
 </body>
 </html>

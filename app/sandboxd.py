@@ -10,17 +10,18 @@ and every call except /health needs `Authorization: Bearer $TB_SANDBOXD_TOKEN`:
     TB_SANDBOXD_LISTEN=10.60.1.5:8443 TB_SANDBOXD_TOKEN=... TB_SANDBOXD_TLS_CERT=... TB_SANDBOXD_TLS_KEY=... \
         python -m app.sandboxd
 """
+import asyncio
 import base64
 import hmac
 import os
 from dataclasses import asdict
 from typing import Literal
 
-from fastapi import FastAPI, HTTPException, Request
-from fastapi.responses import JSONResponse
+from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
-from .sandbox.docker import DockerDirectSandbox
+from .sandbox.base import SSH_KEY_LINE
+from .sandbox.docker import DockerDirectSandbox, _name
 
 
 class _Req(BaseModel):
@@ -43,6 +44,17 @@ class MemoryReq(_Req):
 class InterruptReq(_Req):
     bot_id: int = Field(gt=0)
     chat_id: int | None = Field(None, gt=0)
+
+
+class SshKeysReq(_Req):
+    keys: list[str] = Field(max_length=200)
+
+    @field_validator("keys")
+    @classmethod
+    def _lines(cls, keys: list[str]) -> list[str]:
+        if any(not SSH_KEY_LINE.match(k) for k in keys):
+            raise ValueError("ongeldige SSH-sleutel")
+        return keys
 
 
 class RunReq(_Req):
@@ -84,8 +96,33 @@ class PathReq(_Req):
     path: str
 
 
+class ReadReq(PathReq):
+    shared: bool = False  # for a person in the app: refuses /workspace/.secrets (sandbox/base.py)
+
+
 class WriteReq(PathReq):
     data_b64: str
+
+
+class RequireToken:
+    """ASGI middleware: every HTTP call and websocket except /health needs `Authorization: Bearer <token>`.
+    Plain ASGI (not @app.middleware("http")) so the /vnc websocket is covered too."""
+
+    def __init__(self, app, token: str):
+        self.app, self.expected = app, f"Bearer {token}".encode()
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] in ("http", "websocket") and scope["path"] != "/health":
+            auth = dict(scope.get("headers") or []).get(b"authorization", b"")
+            if not hmac.compare_digest(auth, self.expected):
+                if scope["type"] == "websocket":
+                    await send({"type": "websocket.close", "code": 1008})
+                    return
+                await send({"type": "http.response.start", "status": 401,
+                            "headers": [(b"content-type", b"application/json")]})
+                await send({"type": "http.response.body", "body": b'{"detail":"niet toegestaan"}'})
+                return
+        await self.app(scope, receive, send)
 
 
 def create_app() -> FastAPI:
@@ -94,14 +131,7 @@ def create_app() -> FastAPI:
     token = os.environ.get("TB_SANDBOXD_TOKEN", "")
 
     if token:
-        expected = f"Bearer {token}".encode()
-
-        @app.middleware("http")
-        async def require_token(request: Request, call_next):
-            if request.url.path != "/health" and not hmac.compare_digest(
-                    request.headers.get("authorization", "").encode(), expected):
-                return JSONResponse({"detail": "niet toegestaan"}, status_code=401)
-            return await call_next(request)
+        app.add_middleware(RequireToken, token=token)
 
     async def files(coro):
         try:
@@ -125,10 +155,22 @@ def create_app() -> FastAPI:
         await sb.set_memory(req.project_id, req.gb)
         return {"ok": True}
 
+    @app.post("/ssh_keys")
+    async def ssh_keys(req: SshKeysReq):
+        return await sb.set_ssh_keys(req.project_id, req.keys)
+
+    @app.post("/ssh_sessions")
+    async def ssh_sessions(req: _Req):
+        return {"sessions": await sb.ssh_sessions(req.project_id)}
+
     @app.post("/stop")
     async def stop(req: _Req):
         await sb.stop(req.project_id)
         return {"ok": True}
+
+    @app.post("/outdated")
+    async def outdated(req: _Req):
+        return {"outdated": await sb.outdated(req.project_id)}
 
     @app.post("/interrupt")
     async def interrupt(req: InterruptReq):
@@ -153,8 +195,9 @@ def create_app() -> FastAPI:
                                    base64.b64decode(req.auth_header_b64).decode()))
 
     @app.post("/read")
-    async def read(req: PathReq):
-        return {"data_b64": base64.b64encode(await files(sb.read_file(req.project_id, req.path))).decode()}
+    async def read(req: ReadReq):
+        data = await files(sb.read_file(req.project_id, req.path, shared=req.shared))
+        return {"data_b64": base64.b64encode(data).decode()}
 
     @app.post("/write")
     async def write(req: WriteReq):
@@ -170,7 +213,52 @@ def create_app() -> FastAPI:
         await files(sb.delete_file(req.project_id, req.path))
         return {"ok": True}
 
+    @app.websocket("/vnc/{project_id}")
+    async def vnc(ws: WebSocket, project_id: int):
+        """The project screen's VNC stream (sandbox/tb-browser vnc-pipe), for the app's viewer. Binary
+        messages both ways; the app checks who may watch."""
+        try:
+            name = _name(project_id)
+        except ValueError:
+            await ws.close(1008)
+            return
+        await ws.accept()
+        await relay_vnc(ws, name)
+
     return app
+
+
+async def relay_vnc(ws: WebSocket, container: str) -> None:
+    proc = await asyncio.create_subprocess_exec(
+        "docker", "exec", "-i", container, "tb-browser", "vnc-pipe", stdin=asyncio.subprocess.PIPE,
+        stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL)
+
+    async def down():
+        while chunk := await proc.stdout.read(65536):
+            await ws.send_bytes(chunk)
+
+    async def up():
+        try:
+            while True:
+                data = await ws.receive_bytes()
+                proc.stdin.write(data)
+                await proc.stdin.drain()
+        except (WebSocketDisconnect, KeyError, RuntimeError):
+            pass
+
+    tasks = [asyncio.create_task(down()), asyncio.create_task(up())]
+    try:
+        await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+    finally:
+        for t in tasks:
+            t.cancel()
+        if proc.returncode is None:
+            proc.kill()
+        await proc.wait()
+        try:
+            await ws.close()
+        except RuntimeError:
+            pass
 
 
 app = create_app()

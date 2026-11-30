@@ -24,7 +24,7 @@ from zoneinfo import ZoneInfo
 
 from sqlmodel import Session, select
 
-from . import bridge, config, db, people, telemetry, tools
+from . import bridge, config, db, people, project_secrets, telemetry, tools, trace, usage
 from .sandbox.base import cpus_for_memory
 
 BRIDGE_URL = os.environ.get("TB_BRIDGE_URL", f"http://172.30.0.1:{bridge.PORT}")
@@ -103,11 +103,43 @@ so scm_push works as usual.
 - When you lack information or need a decision, ask the person whose role fits with their @handle in your final \
 answer and stop there; their next message in the chat comes back to you.
 - Azure DevOps works through the teambots MCP tools (scm_*), never with git credentials of your own.
+- Secrets the team set under Instellingen > Geheimen (API keys, passwords) are in {workspace}/.secrets/<name>.env. \
+Load them in your script (`set -a; . <file>; set +a`, or dotenv) and never print, copy or commit them. Missing a \
+key? Ask for it with request_secret (a card where a member types it), never in the chat.
 - Other chats of this project: list them with the teambots MCP tool list_chats, read one with read_chat and place a \
 message in one with post_chat. Naming another bot with @handle in your final answer or a posted message starts \
 that bot for the same person; only do that when you want it to act.
+- Check your own work with the teambots MCP tools browser_screenshot (a URL, also localhost) and drawio_render \
+(.drawio to PNG); operate a site with browser_open / browser_click / browser_type. The browser's logins are \
+shared with the whole project. The tool screen turns on a screen project members can watch and use in the app; \
+turn it on only when someone has to log in or watch, and off afterwards.
 - The team follows your work live: for multi-step work, keep a task list with TaskCreate/TaskUpdate (or TodoWrite) \
-and write a short line of text when you move to the next part."""
+and write a short line of text when you move to the next part.
+- Never wait for builds, pipelines, deployments or PR autocomplete (no sleep or polling loops longer than \
+{max_wait} seconds, also not in the background): the people see a bot that hangs. Once a PR has autocomplete on, \
+say so in your answer and end your turn. TeamBots follows every pull request you create or change with scm_api: \
+when it is merged or its build fails, a message with your @handle wakes you in this chat."""
+
+# Longest wait (seconds) a coding bot may put in one shell command; see NO_WAIT_HOOK.
+MAX_WAIT_SECONDS = 30
+
+# A PreToolUse hook (passed with --settings) that refuses shell commands that wait for something for long:
+# `sleep N` above MAX_WAIT_SECONDS (also in the background) and `tail -f /dev/null`. The bot sees the reason.
+NO_WAIT_HOOK = r"""import json, re, sys
+LIMIT = int(sys.argv[1])
+UNIT = {"": 1, "s": 1, "m": 60, "h": 3600, "d": 86400}
+try:
+    data = json.load(sys.stdin)
+except ValueError:
+    sys.exit(0)
+cmd = str((data.get("tool_input") or {}).get("command") or "")
+waits = [float(n) * UNIT[u] for n, u in re.findall(r"\bsleep\s+(\d+(?:\.\d+)?)([smhd]?)\b", cmd)]
+if max(waits, default=0) > LIMIT or re.search(r"\btail\s+-[fF]\s+/dev/null", cmd):
+    print(json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
+        "permissionDecisionReason": f"Do not wait longer than {LIMIT} seconds for builds, pipelines, deployments or "
+        "PR autocomplete. Report the state in your answer and end your turn; TeamBots wakes you in this chat when "
+        "your PR is merged or its build fails."}}))
+"""
 
 
 def _system(session: Session, ctx: tools.TurnContext, workspace: str) -> str:
@@ -116,7 +148,7 @@ def _system(session: Session, ctx: tools.TurnContext, workspace: str) -> str:
     handle = next((m.handle for u, m in members if u.id == owner.id), "")
     who = (owner.name or owner.email) + (f" (@{handle})" if handle else "")
     parts = [CODING_RULES.format(name=ctx.bot.name, project=ctx.project.name, workspace=workspace, requester=who,
-                                 handle=ctx.bot.handle),
+                                 handle=ctx.bot.handle, max_wait=MAX_WAIT_SECONDS),
              "## Team (people in this project)\n" + "\n".join(
                  f"- {u.name or u.email} (@{m.handle})" + (f": {m.description}" if m.description else "")
                  for u, m in members)]
@@ -126,9 +158,18 @@ def _system(session: Session, ctx: tools.TurnContext, workspace: str) -> str:
         parts.append("## Your instructions\n" + ctx.bot.instructions.strip())
     if ctx.project.agents_md.strip():
         parts.append("## Project instructions (AGENTS.md)\n" + ctx.project.agents_md.strip())
+    from . import workitems
+    items = workitems.prompt(session, ctx.bot, ctx.project, ctx.chat.id)
+    if items:
+        parts.append(items)
     now = datetime.now(ZoneInfo(config.TIMEZONE))
     parts.append(f"Current date and time: {now:%A %d %B %Y %H:%M} ({config.TIMEZONE}).")
     return "\n\n".join(parts)
+
+
+def _via(m) -> str:
+    from .agent import via_label
+    return via_label(m)
 
 
 def _prompt(session: Session, ctx: tools.TurnContext, fresh: bool = False) -> str:
@@ -152,7 +193,7 @@ def _prompt(session: Session, ctx: tools.TurnContext, fresh: bool = False) -> st
             lines.append(f"{other.name if other else 'bot'} (bot): {m.content}")
         else:
             user = session.get(db.User, m.author_user_id)
-            lines.append(f"{(user.name or user.email) if user else '?'}: {m.content}")
+            lines.append(f"{(user.name or user.email) if user else '?'}{_via(m)}: {m.content}")
     return "Chat:\n" + "\n\n".join(lines)
 
 
@@ -256,7 +297,8 @@ class Progress:
 def _record_result(model: str, event: dict) -> None:
     """Claude Code's totals for the run (its model calls go through the bridge as a stream, unread there)."""
     span = telemetry.trace.get_current_span()
-    telemetry.record_usage(model, event.get("usage"), span)
+    cost = event.get("total_cost_usd")
+    usage.record(model, event.get("usage"), span, cost if isinstance(cost, (int, float)) else None)
     attrs = {"teambots.coding.num_turns": event.get("num_turns"), "teambots.coding.cost_usd": event.get("total_cost_usd"),
              "teambots.coding.duration_api_ms": event.get("duration_api_ms"),
              "teambots.coding.is_error": event.get("is_error")}
@@ -286,6 +328,8 @@ async def run(session: Session, ctx: tools.TurnContext, cancel: asyncio.Event) -
         session.add(ctx.turn)
         session.commit()
     workspace = ctx.sandbox.workspace(pid) if hasattr(ctx.sandbox, "workspace") else "/workspace"
+    from .sandbox.targets import bridge_url as target_bridge_url
+    bridge_url = target_bridge_url(ctx.project.compute_target, BRIDGE_URL)  # a host elsewhere reaches it otherwise
     stored = session.exec(select(db.CodingSession).where(db.CodingSession.bot_id == bot.id,
                                                          db.CodingSession.chat_id == ctx.chat.id)).first()
     conf = f"{workspace}/.teambots/claude"  # on the volume, so sessions survive a recreated container
@@ -294,12 +338,13 @@ async def run(session: Session, ctx: tools.TurnContext, cancel: asyncio.Event) -
                                   "2>/dev/null | grep -q .")).exit_code:
         resume = None  # Claude Code no longer has that session: start a new one with the chat as context
     flags = ["--output-format", "stream-json", "--verbose", "--model", bot.model, "--mcp-config", f"{d}/mcp.json"]
-    flags += ["--dangerously-skip-permissions"] if bot.auto_approve or not config.APPROVALS else [
+    flags += ["--settings", f"{d}/settings.json"]
+    flags += ["--dangerously-skip-permissions"] if bot.auto_approve or not config.APPROVALS or ctx.turn.voice else [
         "--permission-prompt-tool", "mcp__teambots__approve"]
     if resume:
         flags += ["--resume", resume]
     telemetry.trace.get_current_span().set_attribute("teambots.coding.resumed", bool(resume))
-    env = {"CLAUDE_CONFIG_DIR": conf, "CLAUDE_CODE_USE_FOUNDRY": "1", "ANTHROPIC_FOUNDRY_BASE_URL": f"{BRIDGE_URL}/anthropic",
+    env = {"CLAUDE_CONFIG_DIR": conf, "CLAUDE_CODE_USE_FOUNDRY": "1", "ANTHROPIC_FOUNDRY_BASE_URL": f"{bridge_url}/anthropic",
            "ANTHROPIC_FOUNDRY_API_KEY": token, "ANTHROPIC_MODEL": bot.model,
            "ANTHROPIC_DEFAULT_OPUS_MODEL": bot.model, "ANTHROPIC_DEFAULT_SONNET_MODEL": bot.model,
            "ANTHROPIC_DEFAULT_HAIKU_MODEL": bot.model, "DISABLE_AUTOUPDATER": "1",
@@ -311,15 +356,22 @@ async def run(session: Session, ctx: tools.TurnContext, cancel: asyncio.Event) -
     script = (f"cd {shlex.quote(workspace)}\n" + "".join(f"export {k}={shlex.quote(v)}\n" for k, v in env.items())
               + f'exec claude -p "$(cat {d}/prompt.txt)" --append-system-prompt "$(cat {d}/system.txt)" '
               + " ".join(shlex.quote(f) for f in flags) + f" > {d}/out.jsonl 2> {d}/err.log\n")
-    mcp = {"mcpServers": {"teambots": {"type": "http", "url": f"{BRIDGE_URL}/mcp",
+    settings = {"hooks": {"PreToolUse": [{"matcher": "Bash", "hooks": [
+        {"type": "command", "command": f"python3 {d}/no_wait.py {MAX_WAIT_SECONDS}", "timeout": 10}]}]}}
+    mcp = {"mcpServers": {"teambots": {"type": "http", "url": f"{bridge_url}/mcp",
                                        "headers": {"Authorization": f"Bearer {token}"}}}}
     steps: dict[str, db.Message] = {}
+    calls: dict[str, db.ToolCall] = {}  # tool_use id -> its row in the trace (trace.py)
     final, session_id, offset, buffer = None, None, 0, ""
     if reattach:
         offset = ctx.turn.cc_offset
         for m in session.exec(select(db.Message).where(db.Message.turn_id == ctx.turn.id, db.Message.kind == "step")):
             if (m.meta or {}).get("tool_use_id"):
                 steps[m.meta["tool_use_id"]] = m
+        for c in session.exec(select(db.ToolCall).where(db.ToolCall.turn_id == ctx.turn.id,
+                                                        db.ToolCall.status == "running")):
+            if c.tool_use_id:
+                calls[c.tool_use_id] = c
     progress = Progress((ctx.turn.progress or {}).get("started"))
     note = None  # the latest in-between text; it becomes a step once more work follows (else it is the answer)
     try:
@@ -329,7 +381,8 @@ async def run(session: Session, ctx: tools.TurnContext, cancel: asyncio.Event) -
             if ctx.turn.resumes:  # resumed, but its claude was gone: a new run that knows what was done
                 system += "\n\n" + agent.resume_note(session, ctx.turn)
             for name, data in (("prompt.txt", _prompt(session, ctx, fresh=resume is None)), ("system.txt", system),
-                               ("mcp.json", json.dumps(mcp)), ("run.sh", script)):
+                               ("mcp.json", json.dumps(mcp)), ("settings.json", json.dumps(settings)),
+                               ("no_wait.py", NO_WAIT_HOOK), ("run.sh", script)):
                 await _sh(ctx, f"cat > {d}/{name}", data.encode())
             # A new session (process group), so a stop ends claude and everything it started. python3 is in the
             # sandbox image and works the same on a development machine without setsid.
@@ -385,14 +438,19 @@ async def run(session: Session, ctx: tools.TurnContext, cancel: asyncio.Event) -
                             content=f"{block.get('name')}: {tools.summary(args, 200)}",
                             meta={"tool": block.get("name"), "args": args, "output": "",
                                   "tool_use_id": block.get("id", "")})
+                        calls[block.get("id", "")] = trace.start_tool_call(
+                            session, ctx.turn.id, pid, str(block.get("name")), args, block.get("id", ""),
+                            steps[block.get("id", "")].id)
                     elif kind == "user" and block.get("type") == "tool_result":
                         out = block.get("content")
                         if isinstance(out, list):
                             out = "\n".join(p.get("text", "") for p in out if isinstance(p, dict))
                         progress.tool_result(block.get("tool_use_id", ""), str(out))
+                        trace.finish_tool_call(session, calls.pop(block.get("tool_use_id", ""), None), pid,
+                                               "error" if block.get("is_error") else "ok", str(out))
                         step = steps.get(block.get("tool_use_id", ""))
                         if step is not None:
-                            step.meta = {**step.meta, "output": str(out)[:OUTPUT_LIMIT]}
+                            step.meta = {**step.meta, "output": project_secrets.mask(session, pid, str(out)[:OUTPUT_LIMIT])}
                             session.add(step)
                             session.commit()
                             _publish_message(session, pid, step, "message_update")
@@ -402,6 +460,7 @@ async def run(session: Session, ctx: tools.TurnContext, cancel: asyncio.Event) -
                     if not final and event.get("is_error"):
                         err = (await _sh(ctx, f"tail -c 1500 {d}/err.log 2>/dev/null")).output.strip()
                         final = "Claude Code stopte met een fout." + (f"\n\n```\n{err}\n```" if err else "")
+                        ctx.turn.error = final[:2000]
             read = offset - len(buffer.encode("utf-8", "surrogateescape"))  # up to the last whole line
             if read != ctx.turn.cc_offset:
                 ctx.turn.cc_offset = read
@@ -415,6 +474,7 @@ async def run(session: Session, ctx: tools.TurnContext, cancel: asyncio.Event) -
                 err = (await _sh(ctx, f"tail -c 1500 {d}/err.log 2>/dev/null")).output.strip()
                 final = (_oom_text(ctx.project) if exit_code == str(OOM_EXIT) else "Claude Code stopte zonder antwoord."
                          ) + (f"\n\n```\n{err}\n```" if err else "")
+                ctx.turn.error = final[:2000]
             if final is not None and (done or not chunk):
                 break
             await asyncio.sleep(POLL_SECONDS)
@@ -432,6 +492,9 @@ async def run(session: Session, ctx: tools.TurnContext, cancel: asyncio.Event) -
         on_bot_message(session, ctx, reply)
         return "done"
     finally:
+        if not agent.shutting_down():  # tools still running when claude ended or was stopped
+            for c in calls.values():
+                trace.finish_tool_call(session, c, pid, "stopped")
         # When the app stops (a deploy), claude is left running: the next app process takes it over.
         if not agent.shutting_down():
             bridge.drop(key)

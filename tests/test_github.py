@@ -219,13 +219,13 @@ def test_a_revoked_token_asks_to_link_again(login, gh, agent_env):
     _link_github(a)
     _github_project(pid)
     uid = a.get("/api/me").json()["id"]
-    github_auth._cache[uid] = ("gh-access-revoked", 9e12)
+    github_auth._cache[(uid, "github.com")] = ("gh-access-revoked", 9e12)
     make_bot(a, pid)
     a.post(f"/api/chats/{chat}/messages", json={"content": "@dev " + tool(
         "scm_api", method="GET", path="repos/koen/TestRepo/pulls")})
     wait_for(lambda: bot_texts(a, chat))
     assert any(m["kind"] == "relogin" for m in messages(a, chat))
-    assert uid not in github_auth._cache
+    assert (uid, "github.com") not in github_auth._cache
 
 
 def test_settings_list_the_accounts_where_the_app_is_installed(login, gh):

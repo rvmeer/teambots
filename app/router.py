@@ -59,6 +59,8 @@ def _participants(session: Session, project_id: int, author_id: int) -> tuple[li
     bots = session.exec(select(db.Bot).where(db.Bot.project_id == project_id,
                                              db.Bot.deleted_at == None).order_by(db.Bot.id)).all()  # noqa: E711
     for b in bots:
+        if b.owner_user_id is not None and b.owner_user_id != author_id:
+            continue  # someone else's personal bot: the author cannot address it
         about = _short(b.instructions, DESCRIPTION_LIMIT)
         entries.append({"id": b.handle, "naam": b.name, "soort": "bot", "rol": about})
         criteria[b.handle] = (f"Het bericht vraagt de bot {b.name} (@{b.handle}) iets te doen, of beantwoordt een "
@@ -105,14 +107,23 @@ def decide(answer: decision.Choice, kinds: dict[str, bool]) -> Suggestion | None
     return Suggestion(answer.choice, round(top, 3), is_bot)
 
 
-def options(answer: decision.Choice, kinds: dict[str, bool]) -> list[Suggestion]:
+def options(answer: decision.Choice | None, kinds: dict[str, bool], first: bool = False) -> list[Suggestion]:
     """In doubt: the likely recipients to offer the author, most likely first. None when the model mostly thinks
-    the message is for everyone."""
-    probs = answer.probabilities or {answer.choice: answer.confidence}
-    if probs.get(GENERAL, 0.0) >= 0.5:
-        return []
-    found = sorted(((p, h) for h, p in probs.items() if h in kinds and p >= SUGGEST_MIN), reverse=True)[:3]
-    return [Suggestion(h, round(p, 3), kinds[h]) for p, h in found]
+    the message is for everyone. The first message of a chat has no conversation to go on, so the model nearly
+    always says "everyone" and nobody would react: there the author always gets the most likely ones, bots first
+    when the model gave no answer at all."""
+    if answer is None:
+        probs = {}
+    else:
+        probs = answer.probabilities or {answer.choice: answer.confidence}
+        if probs.get(GENERAL, 0.0) >= 0.5 and not first:
+            return []
+    floor = 0.0 if first else SUGGEST_MIN
+    found = sorted(((p, h) for h, p in probs.items() if h in kinds and p >= floor), key=lambda x: -x[0])
+    if first:
+        rest = [h for h in sorted(kinds, key=lambda h: not kinds[h]) if h not in probs]
+        found += [(0.0, h) for h in rest]
+    return [Suggestion(h, round(p, 3), kinds[h]) for p, h in found[:3]]
 
 
 async def ask(state: dict, criteria: dict[str, str]) -> decision.Choice:
@@ -131,9 +142,14 @@ async def suggest(session: Session, project: db.Project, chat_id: int, author: d
         if request is None:
             return None, []
         state, criteria, kinds = request
-        answer = await ask(state, criteria)
-        hit = decide(answer, kinds)
-        return hit, ([] if hit else options(answer, kinds))
     except Exception as e:  # noqa: BLE001 — routing is a nicety; the message always goes
         log.warning("auto-mention overgeslagen in chat %s: %s", chat_id, e or type(e).__name__)
         return None, []
+    first = not state["gespreksgeschiedenis"]
+    try:
+        answer = await ask(state, criteria)
+    except Exception as e:  # noqa: BLE001
+        log.warning("auto-mention overgeslagen in chat %s: %s", chat_id, e or type(e).__name__)
+        return None, (options(None, kinds, first) if first else [])
+    hit = decide(answer, kinds)
+    return hit, ([] if hit else options(answer, kinds, first))

@@ -75,26 +75,35 @@ BASE_TOOLS = [
 # needs none when the requester turned on PushAllow for the bot; a push to main or master always asks.
 APPROVAL = {"run_command": "default", "write_file": "default", "read_file": "never", "list_files": "never",
             "view_image": "never", "list_chats": "never", "read_chat": "never",
-            "post_chat": "never"}
+            "post_chat": "never", "request_secret": "never",
+            "schedule_create": "always", "schedule_list": "never", "schedule_delete": "default"}
 
 
-def definitions(bot: db.Bot, project: db.Project) -> list[dict]:
+def definitions(bot: db.Bot, project: db.Project, requester_id: Optional[int] = None) -> list[dict]:
+    """requester_id: who acts in the turn; the project's MCP servers (mcp_client.py) that they may use come last."""
+    from . import mcp_client
+    from .browser import BROWSER_DEFINITIONS
     from .chat_tools import CHAT_DEFINITIONS
     from .scm.tools import scm_definitions
-    return BASE_TOOLS + CHAT_DEFINITIONS + scm_definitions(bot, project)
+    return (BASE_TOOLS + BROWSER_DEFINITIONS + CHAT_DEFINITIONS + scm_definitions(bot, project)
+            + mcp_client.definitions(project.id, requester_id))
 
 
-def approval_policy(name: str, args: dict) -> str:
+def approval_policy(name: str, args: dict, project_id: Optional[int] = None) -> str:
+    from .browser import approval_policy as browser_policy
+    from .mcp_client import approval_policy as mcp_policy
     from .scm.tools import scm_approval_policy
-    return APPROVAL.get(name) or scm_approval_policy(name, args)
+    return (APPROVAL.get(name) or browser_policy(name, args) or mcp_policy(name, project_id)
+            or scm_approval_policy(name, args))
 
 
-def needs_approval(session, bot: db.Bot, chat_id: int, name: str, args: dict, requester_id: int) -> bool:
+def needs_approval(session, bot: db.Bot, chat_id: int, name: str, args: dict, requester_id: int,
+                   voice: bool = False) -> bool:
     from sqlmodel import select
     from .scm.tools import protected_push
-    if not config.APPROVALS:
-        return False  # approvals are off: every action is allowed
-    policy = approval_policy(name, args)
+    if not config.APPROVALS or voice:
+        return False  # approvals are off, or the turn was started by speech (voice.py): every action is allowed
+    policy = approval_policy(name, args, bot.project_id)
     if policy == "never":
         return False
     if protected_push(name, args):
@@ -163,6 +172,13 @@ async def _execute(ctx: TurnContext, name: str, args: dict) -> str | ToolImage:
         if name == "list_files":
             entries = await ctx.sandbox.list_files(pid, args.get("path") or ".")
             return json.dumps([{"path": e.path, "size": e.size, "dir": e.is_dir} for e in entries]) or "[]"
+        if name.startswith("mcp__"):
+            from . import mcp_client
+            return await mcp_client.execute(ctx, name, args)
+        from .browser import execute_browser
+        result = await execute_browser(ctx, name, args)
+        if result is not None:
+            return result
         from .chat_tools import execute_chat
         result = execute_chat(ctx, name, args)
         if result is not None:

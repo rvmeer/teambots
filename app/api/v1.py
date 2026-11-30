@@ -390,6 +390,8 @@ class ChatMessage(BaseModel):
     time: Optional[str]
     author: str
     author_type: Who
+    via: Optional[str] = Field(None, description="The assistant it was posted through (MCP), e.g. Grok; null from "
+                                                 "the app")
     content: str
 
 
@@ -512,6 +514,7 @@ def chat_messages_data(session: Session, user: db.User, project_id: int, chat_id
         a = author(m)
         out.append({"id": m.id, "time": db.iso_z(m.created_at), "author": a["name"]
                     + (f" (@{a['handle']})" if a["handle"] else ""), "author_type": a["type"],
+                    "via": ((m.meta or {}).get("via") or {}).get("client"),
                     "content": _clip(m.content or "", MESSAGE_LIMIT)})
     return {"generated_at": db.iso_z(db.now()), "project_id": p.id, "chat_id": chat.id, "chat": chat.name,
             "archived": chat.archived_at is not None, "messages": out,
