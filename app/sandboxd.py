@@ -33,6 +33,11 @@ class MemoryReq(_Req):
     gb: int = Field(ge=1, le=8)
 
 
+class ImageReq(_Req):
+    image: str = Field("", max_length=300)  # checked in DockerDirectSandbox.set_image: only the project's own
+    token: str = Field("", max_length=8000)
+
+
 class InterruptReq(_Req):
     bot_id: int = Field(gt=0)
     chat_id: int | None = Field(None, gt=0)
@@ -125,6 +130,13 @@ def create_app() -> FastAPI:
     async def memory(req: MemoryReq):
         await sb.set_memory(req.project_id, req.gb)
         return {"ok": True}
+
+    @app.post("/image")
+    async def image(req: ImageReq):
+        try:
+            return await sb.set_image(req.project_id, req.image, req.token)
+        except ValueError as e:
+            raise HTTPException(400, str(e))
 
     @app.post("/ssh_keys")
     async def ssh_keys(req: SshKeysReq):

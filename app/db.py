@@ -72,6 +72,12 @@ class Project(SQLModel, table=True):
     voice_beta: bool = False  # talk to bots through GPT-Live (voice.py); set by TeamBots admins
     github_models_org: Optional[str] = None  # GitHub Models calls billed to this organisation (llm.py); owner sets it
     ssh_host_key: str = ""  # public host key of the project computer's sshd (ssh_keys.py), for known_hosts
+    # Project computer from this repo's devcontainer.json (devcontainer.py); empty: the standard image. Admins set it.
+    devcontainer_repo: str = ""
+    devcontainer_image: str = ""  # last image built successfully; sandboxd runs it
+    devcontainer_key: str = ""  # hash of the .devcontainer of the last build (attempt); a change builds again
+    devcontainer_status: str = ""  # "" | building | ok | failed
+    devcontainer_error: str = ""  # why the last build failed, with the end of its log
 
 
 class ProjectSecret(SQLModel, table=True):
@@ -603,7 +609,12 @@ _ADDED_COLUMNS = {"membership": {"handle": "VARCHAR NOT NULL DEFAULT ''",
                   "project": {"memory_gb": "INTEGER NOT NULL DEFAULT 2", "max_parallel_coding": "INTEGER",
                               "auto_mention": "BOOLEAN NOT NULL DEFAULT 0",
                               "voice_beta": "BOOLEAN NOT NULL DEFAULT 0", "github_models_org": "VARCHAR",
-                              "ssh_host_key": "VARCHAR NOT NULL DEFAULT ''"},
+                              "ssh_host_key": "VARCHAR NOT NULL DEFAULT ''",
+                              "devcontainer_repo": "VARCHAR NOT NULL DEFAULT ''",
+                              "devcontainer_image": "VARCHAR NOT NULL DEFAULT ''",
+                              "devcontainer_key": "VARCHAR NOT NULL DEFAULT ''",
+                              "devcontainer_status": "VARCHAR NOT NULL DEFAULT ''",
+                              "devcontainer_error": "VARCHAR NOT NULL DEFAULT ''"},
                   "chat": {"deleted_at": "DATETIME", "created_by": "INTEGER", "archived_at": "DATETIME",
                            "intent": "VARCHAR NOT NULL DEFAULT ''", "notes": "VARCHAR NOT NULL DEFAULT ''",
                            "notes_updated_at": "DATETIME", "notes_updated_by": "INTEGER",

@@ -40,6 +40,11 @@ async def _idle_loop():
         except Exception:
             log.exception("idle check failed")
         try:
+            from . import devcontainer
+            await devcontainer.check_all()
+        except Exception:
+            log.exception("devcontainer check failed")
+        try:
             from .trace import purge_expired
             await asyncio.to_thread(purge_expired)
         except Exception:
@@ -76,6 +81,9 @@ async def _lifespan(app: FastAPI):
     app.state.loop = asyncio.get_running_loop()
     await _send_memory_settings()
     app.state.ssh_resync = asyncio.create_task(_resync_ssh_keys())  # in the background: sandboxd may be restarting
+    from . import devcontainer
+    devcontainer.reset_interrupted()
+    app.state.devcontainers = asyncio.create_task(devcontainer.check_all())  # sandboxd learns the images again
     agent.accept_turns()
     resumed = agent.resume_unfinished_turns()
     if resumed:

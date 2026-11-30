@@ -27,6 +27,8 @@
 | `TB_DATA_DIR`, `TB_DB_URL` | Where the app keeps its data and database |
 | `TB_SANDBOXD_SOCKET` | Socket of sandboxd |
 | `TB_SANDBOX_IMAGE`, `TB_SANDBOX_NETWORK`, `TB_SANDBOX_RUNTIME` | Image, Docker network and runtime of the project computers (in sandboxd) |
+| `TB_DEVCONTAINER_PREFIX` | `<acr>/tb-devcontainer/`: the only repository sandboxd runs devcontainer images from, and only `p<project>:` of the project itself; empty = off. In sandboxd. See decision 034 |
+| `TB_ACR_ID`, `TB_ACR_SERVER`, `TB_DEVCONTAINER_FEATURE_REGISTRIES` | The app: ACR (resource id, login server) for building project computers from devcontainer.json with ACR Tasks, and the registries features may come from. See decision 034 |
 | `TB_SSH_LISTEN` | Address sshd in each project computer listens on (port 2222), for VS Code Remote-SSH; empty (default) = no sshd. In sandboxd. See decision 028 |
 | `TB_SCM_URL_PREFIXES` | Git URLs the git-worker may reach (in sandboxd) |
 | `TB_GITHUB_MODELS` | `1`: chat-bots can use GitHub Models (`github:<publisher>/<model>`) on the GitHub token of the person who addresses them ([030](../decisions/030-github-models-op-eigen-account.md)); default off in the app, but `deploy.sh` sets `1` (Ralf, 30-11). The paying organisation is a project setting |

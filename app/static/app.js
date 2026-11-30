@@ -2395,7 +2395,7 @@ function renderAutoMention(owner) {
 }
 
 // GitHub models (besluit 030) are paid by the person who addresses the bot, or by the organisation set here; owner only.
-// Copilot CLI login for personal bots (besluit 033), per GitHub host, for yourself only: TeamBots starts the CLI's
+// Copilot CLI login for personal bots (besluit 034), per GitHub host, for yourself only: TeamBots starts the CLI's
 // device login in your own computer and shows the code; you enter it on the host. While waiting, it looks again.
 let copilotPoll = null;
 function renderCopilotLogin() {
@@ -2941,10 +2941,13 @@ async function showAdmin() {
       <div class="li-act"><select class="mem" title="Geheugen van de projectcomputer">${[2, 4, 8].map((g) => `<option value="${g}" ${r.memory_gb === g ? 'selected' : ''}>${g} GB</option>`).join('')}</select>
       <label class="check" style="margin:0;align-items:center;font-size:13px" title="Beta: praten met de bots via GPT-Live"><input type="checkbox" data-v ${r.voice_beta ? 'checked' : ''}><span>Spraak (beta)</span></label>
       <button class="btn sm" data-o>Overzicht</button>
+      ${r.devcontainer && r.devcontainer.enabled ? `<button class="btn sm" data-d title="Projectcomputer uit de devcontainer.json van een repo">Devcontainer${r.devcontainer.repo ? ` <span class="tag ${r.devcontainer.status === 'failed' ? 'warn' : ''}">${esc(r.devcontainer.repo)}</span>` : ''}</button>` : ''}
       <button class="btn sm" data-m>Leden</button>
       <button class="btn sm ${r.archived ? '' : 'danger'}" data-a>${r.archived ? 'Terugzetten' : 'Archiveren'}</button></div></div>`);
     row.querySelector('[data-m]').onclick = guard(() => adminMembers(r));
     row.querySelector('[data-o]').onclick = guard(() => showOverview(r.id));
+    const dc = row.querySelector('[data-d]');
+    if (dc) dc.onclick = guard(() => adminDevcontainer(r));
     row.querySelector('[data-v]').onchange = guard(async (ev) => {
       await api(`/api/admin/projects/${r.id}`, { method: 'PATCH', body: { voice_beta: ev.target.checked } });
       r.voice_beta = ev.target.checked;
@@ -2963,6 +2966,29 @@ async function showAdmin() {
     });
     box.append(row);
   }
+}
+
+// Project computer from a repo's devcontainer.json (app/devcontainer.py, decision 034); admins only.
+const DC_STATUS = { building: 'wordt gebouwd', ok: 'gebouwd', failed: 'mislukt', '': 'nog niet gebouwd' };
+function adminDevcontainer(r) {
+  const dc = r.devcontainer;
+  const d = dialog(`Devcontainer van ${r.name}`, `<p class="muted">De projectcomputer wordt gebouwd uit <code>.devcontainer/devcontainer.json</code> op de standaardbranch van deze repo, zoals die in <code>/workspace/repos/&lt;repo&gt;</code> staat. Alleen <code>image</code> of <code>build</code> en <code>features</code> worden overgenomen; daarboven komt de vaste TeamBots-laag (alleen Debian of Ubuntu). Leeg: het standaardimage.</p>
+    <label class="field"><span>Repo</span><input name="repo" placeholder="naam van de repo" value="${esc(dc.repo || '')}"></label>
+    ${dc.repo ? `<p>Status: <b>${esc(DC_STATUS[dc.status] || dc.status)}</b>${dc.image ? `<br><small class="muted">${esc(dc.image)}</small>` : ''}</p>` : ''}
+    ${dc.error ? `<pre class="log" style="max-height:240px;overflow:auto;white-space:pre-wrap">${esc(dc.error)}</pre>` : ''}
+    ${dc.repo ? '<p><button type="button" class="btn sm" data-b>Opnieuw bouwen</button></p>' : ''}`, {
+    onOk: async (dlg) => {
+      const repo = dlg.querySelector('[name=repo]').value.trim();
+      r.devcontainer = await api(`/api/admin/projects/${r.id}/devcontainer`, { method: 'PUT', body: { repo } });
+      toast(repo ? `${r.name}: projectcomputer wordt gebouwd uit ${repo}` : `${r.name}: standaard projectcomputer`);
+      await showAdmin();
+    },
+  });
+  const b = d.querySelector('[data-b]');
+  if (b) b.onclick = guard(async () => {
+    r.devcontainer = await api(`/api/admin/projects/${r.id}/devcontainer/build`, { method: 'POST' });
+    toast(`${r.name}: bouwen gestart`); d.close();
+  });
 }
 
 // Members and owners of any project, also for an admin who is not a member; the same rules as in the project.
