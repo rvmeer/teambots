@@ -147,6 +147,12 @@ def create_app() -> FastAPI:
     def public_config():
         return {"dev_login": config.DEV_LOGIN}
 
+    # The results page of a chat (plan docs/plans/chat-instellingen.md): a stable link that opens the app there.
+    @app.get("/p/{project_id}/c/{chat_id}/resultaten", include_in_schema=False)
+    def results_page(project_id: int, chat_id: int):
+        from fastapi.responses import RedirectResponse
+        return RedirectResponse(f"/?project={project_id}&chat={chat_id}&view=results", status_code=307)
+
     @app.get("/", include_in_schema=False)
     def index():
         return FileResponse(STATIC / "index.html", headers={"Cache-Control": "no-cache"})

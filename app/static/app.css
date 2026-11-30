@@ -417,3 +417,18 @@ dialog.dlg .setrow { display:flex; gap:12px; align-items:flex-start; justify-con
 dialog.dlg .setrow > span { flex:1; min-width:0; line-height:1.5; overflow-wrap:anywhere; }
 dialog.dlg .kv { margin:0 0 14px; line-height:1.6; font-size:13px; }
 dialog.dlg .setrow > span { font-size:13px; }
+/* results page (renderResults) */
+.results { max-width:1000px; margin:0 auto; padding:22px 20px 60px; width:100%; box-sizing:border-box; overflow-y:auto; }
+.results .reshead h1 { font-size:22px; margin:0 0 6px; }
+.results .intent { margin:10px 0 0; }
+.results .intent summary, .results .brief summary { cursor:pointer; }
+.rescard { border:1px solid var(--line); border-radius:16px; padding:16px; margin:18px 0 0; background:var(--bg); }
+.rescard .reshd { display:flex; flex-wrap:wrap; gap:8px 12px; align-items:center; }
+.rescard .reshd h2 { font-size:17px; margin:0; flex:1 1 auto; }
+.rescard .reshd .muted { flex:1 1 100%; order:3; overflow-wrap:anywhere; }
+.rescard .resbody { margin-top:12px; overflow-x:auto; }
+.rescard .reshtml { width:100%; height:70vh; border:1px solid var(--line); border-radius:10px; background:#fff; }
+.rescard .resimg { max-width:100%; height:auto; border-radius:8px; background:#fff; }
+.rescard .restext { white-space:pre-wrap; font-size:13px; }
+.restable table { border-collapse:collapse; font-size:13px; }
+.restable th, .restable td { border:1px solid var(--line); padding:4px 8px; text-align:left; vertical-align:top; }

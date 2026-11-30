@@ -11,6 +11,7 @@ Zie [besluit 012](../decisions/012-read-only-api-v1.md). Op `main` sinds 27-11. 
 | `GET /api/v1/projects/{id}/{actions\|approvals\|notifications}/{itemId}` | één item, ook als het gesloten is |
 | `GET /api/v1/projects/{id}/chats` | chats met laatste bericht en bezige bots |
 | `GET /api/v1/projects/{id}/chats/{cid}/messages` | berichten, pagineren met `before_id` |
+| `GET /api/v1/projects/{id}/chats/{cid}/info` | intentie, notities en resultaten van een chat (MCP: `chat_info`) |
 | `GET /api/v1/projects/{id}/search` | zoeken in chats |
 | `GET /api/v1/me/open-items` | alles wat op jou wacht, één of alle projecten |
 | `GET /api/v1/projects/{id}/tasks` | bot-taken |

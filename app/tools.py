@@ -187,9 +187,9 @@ async def _execute(ctx: TurnContext, name: str, args: dict) -> str | ToolImage:
                 from . import deliverables
                 from sqlmodel import Session
                 with Session(db.get_engine()) as session:
-                    d = deliverables.get(session, ctx.chat.id)
-                    if d is not None and not d.sha256:  # what is there now is nobody's change
-                        await deliverables.observe(session, d, None, baseline=True)
+                    for d in deliverables.list_(session, ctx.chat.id):
+                        if d.kind == "file" and not d.sha256:  # what is there now is nobody's change
+                            await deliverables.observe(session, d, None, baseline=True)
             return result
         from .scm.tools import execute_scm
         result = await execute_scm(ctx, name, args)

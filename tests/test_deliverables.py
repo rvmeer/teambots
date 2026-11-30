@@ -22,7 +22,7 @@ def test_person_sets_changes_and_clears_the_result(login):
     r = a.put(f"/api/chats/{chat}/deliverable", json={"title": "Spec", "path": "repos/teambots/docs/specs/x.md"})
     assert r.json()["repo"] == "teambots"
     notices = [m["content"] for m in messages(a, chat) if m["kind"] == "notice"]
-    assert "stelde het resultaat" in notices[0] and "wijzigde het resultaat" in notices[1]
+    assert "voegde een resultaat toe" in notices[0] and "wijzigde een resultaat" in notices[1]
     assert a.delete(f"/api/chats/{chat}/deliverable").status_code == 200
     assert _chat(a, pid, chat)["deliverable"] is None
     assert a.delete(f"/api/chats/{chat}/deliverable").status_code == 404
@@ -57,7 +57,7 @@ def test_bot_proposes_the_result_and_the_prompt_carries_it(login, agent_env):
     from app import tools
     assert tools.approval_policy("deliverable_set", {}) == "default"  # a card, unless the bot auto-approves
     with Session(db.get_engine()) as s:
-        assert "has no result yet" in deliverables.prompt(s, chat)
+        assert "has no results yet" in deliverables.prompt(s, chat)
     a.post(f"/api/chats/{chat}/messages", json={"content": "@dev " + tool(
         "deliverable_set", title="Architectuur", path="diagrams/azure.drawio", brief="productie in rg-teambots")})
     reply = wait_for(lambda: bot_texts(a, chat))[0]
