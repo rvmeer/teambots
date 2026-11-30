@@ -377,7 +377,9 @@ class PushAllow(SQLModel, table=True):
 class DocComment(SQLModel, table=True):
     """A remark on lines of a .md file in the editor. The first row of a thread has thread_id None and holds the
     anchor (lines and the quoted text, so it can follow the text when the file changes) and the status; replies
-    point to it. A row that asked a bot carries the bot, its turn and the snapshot taken just before."""
+    point to it. A row that asked a bot carries the bot, its turn and the snapshot taken just before; a row with a
+    bot but no snapshot yet waits for an earlier bot in the same thread (several bots work one after another). Such
+    a row has no body when it belongs to the remark above it that named more than one bot."""
     id: Optional[int] = Field(default=None, primary_key=True)
     project_id: int = Field(foreign_key="project.id", index=True)
     path: str = Field(index=True)
@@ -385,6 +387,7 @@ class DocComment(SQLModel, table=True):
     line_start: int = 0
     line_end: int = 0
     quote: str = ""
+    excerpt: str = ""  # the text selected in the preview, within the quoted lines (first row of a thread only)
     body: str = ""
     author_user_id: int = Field(foreign_key="user.id")
     bot_id: Optional[int] = Field(default=None, foreign_key="bot.id")
@@ -600,6 +603,7 @@ _ADDED_COLUMNS = {"membership": {"handle": "VARCHAR NOT NULL DEFAULT ''",
                            "otel_trace_id": "VARCHAR NOT NULL DEFAULT ''", "error": "VARCHAR NOT NULL DEFAULT ''"},
                   "usertoken": {"account": "VARCHAR NOT NULL DEFAULT ''", "host": "VARCHAR NOT NULL DEFAULT ''"},
                   "mcpaudit": {"oauth_grant_id": "INTEGER"},
+                  "doccomment": {"excerpt": "VARCHAR NOT NULL DEFAULT ''"},
                   "chatdeliverable": {"sha256": "VARCHAR NOT NULL DEFAULT ''", "changed_at": "DATETIME",
                                       "changed_by": "INTEGER", "changed_by_bot": "INTEGER"}}
 

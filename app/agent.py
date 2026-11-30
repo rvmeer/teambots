@@ -239,7 +239,8 @@ def _start_turn(session: Session, project: db.Project, bot: db.Bot, message: db.
     return turn
 
 
-start_turn = _start_turn  # for voice.py
+start_turn = _start_turn  # for voice.py and the remarks in documents (api/docs.py)
+may_start = _may_start
 
 
 def question_cutoff():
