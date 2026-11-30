@@ -1225,25 +1225,37 @@ function pickVoiceBot(anchor, text) {
 }
 
 async function startVoice(bot) {
+  // The AudioContext is made right away, inside the click: made after the microphone prompt it can start
+  // "suspended" (autoplay rules), and then the microphone is never read and nothing is played.
+  const ctx = new AudioContext();
   try {
     V.stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
-  } catch (e) { toast('Geen toegang tot de microfoon', true); return; }
-  V.ctx = new AudioContext();
-  await V.ctx.audioWorklet.addModule(URL.createObjectURL(new Blob([MIC_WORKLET], { type: 'text/javascript' })));
-  const src = V.ctx.createMediaStreamSource(V.stream);
-  const node = new AudioWorkletNode(V.ctx, 'tb-mic');
-  src.connect(node);
-  Object.assign(V, { bot, chatId: S.chatId, next: 0, status: 'verbinden…', heard: '', said: '' });
+  } catch (e) { ctx.close(); toast('Geen toegang tot de microfoon', true); return; }
+  V.ctx = ctx;
+  await ctx.resume();
+  await ctx.audioWorklet.addModule(URL.createObjectURL(new Blob([MIC_WORKLET], { type: 'text/javascript' })));
+  const src = ctx.createMediaStreamSource(V.stream);
+  const node = new AudioWorkletNode(ctx, 'tb-mic');
+  // A node that leads nowhere may not be processed; a muted path to the speakers keeps the worklet running.
+  const mute = ctx.createGain(); mute.gain.value = 0;
+  src.connect(node); node.connect(mute); mute.connect(ctx.destination);
+  Object.assign(V, { bot, chatId: S.chatId, next: 0, status: 'verbinden…', heard: '', said: '', started: Date.now(), loudAt: 0, heardAt: 0, chunks: 0 });
   const ws = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/api/chats/${S.chatId}/voice/ws?bot=${bot.id}`);
   ws.binaryType = 'arraybuffer';
   V.ws = ws;
-  node.port.onmessage = (ev) => { if (ws.readyState === 1) ws.send(ev.data); };
+  node.port.onmessage = (ev) => {
+    const pcm = new Int16Array(ev.data); let peak = 0;
+    for (let i = 0; i < pcm.length; i += 8) peak = Math.max(peak, Math.abs(pcm[i]));
+    V.chunks += 1; if (peak > 1500) V.loudAt = Date.now();
+    if (ws.readyState === 1) ws.send(ev.data);
+  };
+  V.timer = setInterval(renderVoiceBar, 1000);
   ws.onmessage = (ev) => {
     if (typeof ev.data !== 'string') { playVoice(ev.data); return; }
     const e = JSON.parse(ev.data);
     if (e.type === 'ready') V.status = 'luistert';
-    else if (e.type === 'heard') { V.heard = (V.heard + e.delta).slice(-160); V.said = ''; }
-    else if (e.type === 'said') V.said = (V.said + e.delta).slice(-160);
+    else if (e.type === 'heard') { V.heard = (V.heard + e.delta).slice(-160); V.said = ''; V.heardAt = Date.now(); }
+    else if (e.type === 'said') { V.said = (V.said + e.delta).slice(-160); V.heardAt = 0; }
     else if (e.type === 'working') V.status = `${bot.name} is bezig…`;
     else if (e.type === 'answered') V.status = 'luistert';
     else if (e.type === 'error') toast(e.message || 'Fout bij spraak', true);
@@ -1269,6 +1281,7 @@ function stopVoice() {
   const ws = V.ws; V.ws = null;
   if (ws) { try { ws.send(JSON.stringify({ type: 'stop' })); } catch (e) { /* closed */ } ws.close(); }
   if (V.stream) V.stream.getTracks().forEach((t) => t.stop());
+  clearInterval(V.timer);
   if (V.ctx) V.ctx.close();
   Object.assign(V, { ctx: null, stream: null, bot: null, chatId: null });
   renderVoiceUi();
@@ -1287,10 +1300,17 @@ function renderVoiceBar() {
   let bar = $('#voicebar');
   if (!V.ws) { if (bar) bar.remove(); return; }
   if (!bar) { bar = h(`<div id="voicebar"></div>`); dock.prepend(bar); }
-  bar.innerHTML = `<span class="dot"></span><b>🎙 ${esc(V.bot.name)}</b> <span class="muted">${esc(V.status)} · beta</span>
+  // What goes wrong is said in the bar: no sound from the microphone, or GPT-Live heard something but stays quiet.
+  const now = Date.now(); let hint = '';
+  if (V.ctx && V.ctx.state !== 'running') hint = 'geluid staat uit in de browser, klik op deze balk';
+  else if (V.status === 'luistert' && !V.chunks && now - V.started > 3000) hint = 'microfoon levert niets';
+  else if (V.status === 'luistert' && now - V.started > 6000 && now - V.loudAt > 6000 && !V.heard) hint = 'geen geluid van je microfoon; kies de goede microfoon via het slotje in de adresbalk';
+  else if (V.heardAt && now - V.heardAt > 10000) hint = 'geen antwoord ontvangen';
+  bar.innerHTML = `<span class="dot"></span><b>🎙 ${esc(V.bot.name)}</b> <span class="muted">${esc(V.status)} · beta</span>${hint ? ` <span class="tag warn">${esc(hint)}</span>` : ''}
     <span class="grow cap">${V.said ? `<span class="muted">${esc(V.bot.name)}:</span> ${esc(V.said)}` : V.heard ? `<span class="muted">Jij:</span> ${esc(V.heard)}` : ''}</span>
     <button class="btn sm danger">Ophangen</button>`;
   bar.querySelector('button').onclick = stopVoice;
+  bar.onclick = () => { if (V.ctx && V.ctx.state !== 'running') V.ctx.resume(); };
 }
 
 function renderComposer() {
