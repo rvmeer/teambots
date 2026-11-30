@@ -56,6 +56,10 @@ class RunReq(_Req):
     timeout: float = Field(60, gt=0, le=600)
 
 
+class PersonalRunReq(RunReq):
+    user_id: int = Field(gt=0, strict=True)
+
+
 def _url_prefixes() -> list[str]:
     """Git hosts a token may be sent to; https only."""
     raw = os.environ.get("TB_SCM_URL_PREFIXES", "https://dev.azure.com/,https://github.com/")
@@ -153,6 +157,11 @@ def create_app() -> FastAPI:
     async def run(req: RunReq):
         return asdict(await sb.run(req.project_id, req.argv, base64.b64decode(req.stdin_b64) or None, req.env,
                                    req.timeout))
+
+    @app.post("/run_personal")
+    async def run_personal(req: PersonalRunReq):
+        return asdict(await sb.run_personal(req.project_id, req.user_id, req.argv,
+                                            base64.b64decode(req.stdin_b64) or None, req.env, req.timeout))
 
     @app.post("/git")
     async def git(req: GitReq):

@@ -1823,10 +1823,13 @@ const ownerTag = (a) => (a && a.owner ? ` <span class="muted" title="Persoonlijk
 async function botDialog(bot) {
   if (!S.models) { try { S.models = await api('/api/models'); } catch (e) { S.models = []; toast(e.message, true); } }
   const kind = bot ? bot.kind : 'chat';
-  // A personal bot (besluit 031) runs on a GitHub model of your own account; a project bot on the project's Foundry.
-  const canPersonal = S.models.some((m) => m.format === 'GitHub');
+  // A personal bot (besluiten 031, 033) runs on your own account: a GitHub model, or the Copilot CLI (also for coding).
+  // A project bot runs on the project's Foundry; its coding bots on Claude Code.
+  const own = (m) => m.format === 'GitHub' || m.format === 'Copilot';
+  const canPersonal = S.models.some(own);
   const modelsFor = (k, personal) => {
-    const list = S.models.filter((m) => (m.format === 'GitHub') === personal && (k !== 'coding' || m.format === 'Anthropic')).map((m) => m.name);
+    const list = S.models.filter((m) => own(m) === personal
+      && (k !== 'coding' || m.format === (personal ? 'Copilot' : 'Anthropic'))).map((m) => m.name);
     if (bot && bot.model && !list.includes(bot.model)) list.unshift(bot.model);
     return list;
   };
@@ -1840,13 +1843,13 @@ async function botDialog(bot) {
     <label class="field"><span>Naam</span><input name="name" required value="${esc(bot ? bot.name : '')}"><small>Aanspreken met @${esc(bot ? bot.handle : 'naam')}</small></label>
     <label class="field"><span>Soort</span><select name="kind" ${bot ? 'disabled' : ''}>
       <option value="chat" ${kind === 'chat' ? 'selected' : ''}>Chatbot</option>
-      <option value="coding" ${kind === 'coding' ? 'selected' : ''}>Coding-bot (Claude Code)</option></select>
-      <small>Een coding-bot draait Claude Code op de projectcomputer en werkt zelfstandig in /workspace. De soort ligt vast na het aanmaken.</small></label>
+      <option value="coding" ${kind === 'coding' ? 'selected' : ''}>Coding-bot</option></select>
+      <small>Een coding-bot werkt zelfstandig in /workspace: als projectbot met Claude Code op de projectcomputer, als persoonlijke bot met jouw GitHub Copilot in je eigen computer. De soort ligt vast na het aanmaken.</small></label>
     ${bot ? (personal0 ? '<p class="muted">Persoonlijke bot: alleen jij ziet, stelt in en spreekt hem aan; hij draait op je eigen GitHub-account. Anderen zien zijn antwoorden in de chat.</p>' : '')
       : `<label class="check ${canPersonal ? '' : 'off'}"><input type="checkbox" name="personal" ${canPersonal ? '' : 'disabled'}><span>Persoonlijke bot
-      <small>${canPersonal ? 'Alleen voor jou, op je eigen GitHub-account en kosten. Anderen zien zijn antwoorden in de chat, maar kunnen hem niet aanspreken of instellen.' : 'Koppel eerst GitHub (Instellingen) om een persoonlijke bot met je eigen GitHub-modellen te maken.'}</small></span></label>`}
+      <small>${canPersonal ? 'Alleen voor jou, op je eigen GitHub-account en kosten (GitHub-modellen of Copilot). Anderen zien zijn antwoorden in de chat, maar kunnen hem niet aanspreken of instellen.' : 'Koppel eerst GitHub of log in bij Copilot (Instellingen) om een persoonlijke bot op je eigen account te maken.'}</small></span></label>`}
     <label class="field"><span>Model</span><select name="model">${options(kind, personal0)}</select>
-      <small data-modelhint>${personal0 ? 'GitHub-modellen van je eigen account.' : 'Deployments in AI Foundry tandi-openai, betaald door het project.'}</small></label>
+      <small data-modelhint>${personal0 ? 'Van je eigen account: github:… via GitHub Models, copilot:… via de Copilot CLI (log in bij Instellingen → Copilot).' : 'Deployments in AI Foundry tandi-openai, betaald door het project.'}</small></label>
     <label class="field"><span>Instructies</span><textarea name="instructions" rows="5">${esc(bot ? bot.instructions : '')}</textarea></label>
     <label class="check"><input type="checkbox" name="auto_approve" ${bot && bot.auto_approve ? 'checked' : ''}><span>Commando's automatisch goedkeuren
       <small>Terminal-commando's en het schrijven van bestanden vragen dan geen goedkeuring. Dit geldt niet voor pushes en andere wijzigingen in de repo's: die vragen om goedkeuring van wie de bot aanspreekt.</small></span></label>
@@ -1878,11 +1881,10 @@ async function botDialog(bot) {
   const refill = () => {
     const personal = personalCb ? personalCb.checked : personal0;
     modelSel.innerHTML = options(kindSel.value, personal);
-    d.querySelector('[data-modelhint]').textContent = personal ? 'GitHub-modellen van je eigen account.' : 'Deployments in AI Foundry tandi-openai, betaald door het project.';
-    if (personalCb) { kindSel.querySelector('[value=coding]').disabled = personal; }  // a personal coding bot comes later
+    d.querySelector('[data-modelhint]').textContent = personal ? 'Van je eigen account: github:… via GitHub Models, copilot:… via de Copilot CLI (log in bij Instellingen → Copilot).' : 'Deployments in AI Foundry tandi-openai, betaald door het project.';
   };
   kindSel.onchange = refill;
-  if (personalCb) personalCb.onchange = () => { if (personalCb.checked) kindSel.value = 'chat'; refill(); };
+  if (personalCb) personalCb.onchange = refill;
   const del = d.querySelector('[data-del]');
   if (del) del.onclick = guard(async () => {
     if (!confirm(`Bot ${bot.name} verwijderen? Zijn berichten blijven staan.`)) return;
@@ -2278,6 +2280,7 @@ function renderSettings() {
       <button class="btn primary">Opslaan</button></form>
     <h2>Automatische @mention <span class="beta">beta</span></h2><div id="automention"></div>
     <div id="githubmodels"></div>
+    <div id="copilotlogin"></div>
     <h2>Spraak <span class="beta">beta</span></h2><p class="muted">${p.voice && p.voice.enabled
       ? 'Staat aan: met 🎙 naast 📎 in een chat praat je met een bot (GPT-Live).'
       : 'Staat uit. Een TeamBots-admin zet het per project aan via Beheer → Spraak (beta).'}${S.me.is_admin ? ' <a href="?view=admin">Naar Beheer</a>' : ''}</p>
@@ -2298,6 +2301,7 @@ function renderSettings() {
   });
   renderAutoMention(owner);
   renderGithubModels(owner);
+  renderCopilotLogin();
   renderCoding(owner);
   guard(renderComputer)();
   guard(renderSecrets)();
@@ -2325,6 +2329,52 @@ function renderAutoMention(owner) {
 }
 
 // GitHub models (besluit 030) are paid by the person who addresses the bot, or by the organisation set here; owner only.
+// Copilot CLI login for personal bots (besluit 033), per GitHub host, for yourself only: TeamBots starts the CLI's
+// device login in your own computer and shows the code; you enter it on the host. While waiting, it looks again.
+let copilotPoll = null;
+function renderCopilotLogin() {
+  const pid = S.project.id; const box = $('#copilotlogin');
+  if (!box) return;
+  clearTimeout(copilotPoll);
+  guard(async () => {
+    const hosts = await api(`/api/projects/${pid}/copilot`);
+    if (!hosts.length || !$('#copilotlogin') || S.project.id !== pid) { box.innerHTML = ''; return; }
+    box.innerHTML = '<h2>Copilot (persoonlijke bots)</h2>';
+    let waiting = false;
+    for (const x of hosts) {
+      let text; let btns;
+      if (x.state === 'linked') {
+        text = 'Ingelogd: je persoonlijke bots met een copilot:-model draaien op je eigen Copilot-licentie, in je eigen computer.';
+        btns = '<button class="btn sm" data-out>Uitloggen</button>';
+      } else if (x.state === 'waiting') {
+        waiting = true;
+        text = `Ga naar <a href="${esc(x.url)}" target="_blank" rel="noopener">${esc(x.url)}</a> en voer deze code in: <b class="mono">${esc(x.code)}</b>. Daarna staat hier "Ingelogd".`;
+        btns = '';
+      } else if (x.state === 'starting') {
+        waiting = true; text = 'Inloggen wordt gestart…'; btns = '';
+      } else {
+        text = (x.state === 'failed' ? 'Inloggen is niet gelukt; probeer het opnieuw. ' : 'Niet ingelogd. ')
+          + 'Je logt in met een code op de site van GitHub; TeamBots krijgt je wachtwoord niet te zien.';
+        btns = '<button class="btn sm primary" data-in>Inloggen met code</button>';
+      }
+      const row = h(`<div class="li"><div class="tx">${esc(x.host)}<small>${text}</small></div><div class="li-act">${btns}</div></div>`);
+      const inBtn = row.querySelector('[data-in]');
+      if (inBtn) inBtn.onclick = guard(async () => {
+        inBtn.disabled = true;
+        await api(`/api/projects/${pid}/copilot/${encodeURIComponent(x.host)}/login`, { method: 'POST' });
+        renderCopilotLogin();
+      });
+      const outBtn = row.querySelector('[data-out]');
+      if (outBtn) outBtn.onclick = guard(async () => {
+        await api(`/api/projects/${pid}/copilot/${encodeURIComponent(x.host)}/login`, { method: 'DELETE' });
+        renderCopilotLogin();
+      });
+      box.append(row);
+    }
+    if (waiting) copilotPoll = setTimeout(() => { if ($('#copilotlogin')) renderCopilotLogin(); }, 3000);
+  })();
+}
+
 function renderGithubModels(owner) {
   const p = S.project; const box = $('#githubmodels'); const g = p.github_models;
   if (!box) return;

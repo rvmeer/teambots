@@ -591,7 +591,7 @@ async def _run_locked(session: Session, turn: db.Turn, bot: db.Bot, chat: db.Cha
     if project.archived_at is not None:
         _finish(session, turn, "stopped")
         return
-    slot = bot.kind == "coding"
+    slot = bot.kind == "coding" and bot.engine != "copilot"  # Copilot runs in its owner's own computer
     try:
         if slot:
             waiting = time.monotonic()
@@ -625,7 +625,7 @@ async def _run_started(session: Session, turn: db.Turn, bot: db.Bot, chat: db.Ch
     _publish_turn(project.id, turn)
     try:
         from . import coding
-        runner = coding.run if bot.kind == "coding" else _loop
+        runner = coding.run if bot.kind == "coding" or bot.engine == "copilot" else _loop
         status = await runner(session, tools.TurnContext(turn, bot, chat, project, requester, get_sandbox(),
                                                         task_owner(session, turn)),
                               cancel)

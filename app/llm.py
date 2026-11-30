@@ -399,8 +399,12 @@ async def github_models(user_id: int) -> list[ModelInfo]:
 
 
 async def models_for(user_id: int | None) -> list[ModelInfo]:
-    """The Foundry deployments, plus the GitHub models of this person."""
-    return await list_deployments() + (await github_models(user_id) if user_id is not None else [])
+    """The Foundry deployments, plus the GitHub models of this person and the Copilot CLI models (personal bots)."""
+    from . import copilot
+    if user_id is None:
+        return await list_deployments()
+    return (await list_deployments() + await github_models(user_id)
+            + [ModelInfo(m, m[len(copilot.PREFIX):], "Copilot") for m in copilot.models()])
 
 
 _models_cache: dict[str, tuple[float, list[ModelInfo]]] = {}
