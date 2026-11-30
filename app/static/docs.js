@@ -107,6 +107,7 @@ function renderDocs() {
     ${f.readonly && /^repos\//.test(D.cur) ? '<button class="btn sm" id="dwt" title="Een eigen worktree en branch voor jou in deze repo, met een eigen chat; meerdere bestanden komen in één branch en PR">Bewerken in worktree</button>'
     : f.readonly ? '<span class="tag">Alleen lezen</span>' : ''}
     ${docWorktreeTag(D.cur)}
+    ${resultChatTags(D.cur) || '<button class="btn sm" id="dres" title="Maak dit document het resultaat van een chat">🎯 Aan chat hangen</button>'}
     <div class="seg">
       <button data-m="source" class="${mode === 'source' ? 'on' : ''}" title="Bron met regelnummers">Bron</button>
       <button data-m="preview" class="${mode === 'preview' ? 'on' : ''}" title="Opgemaakt">Voorbeeld</button>
@@ -123,6 +124,7 @@ function renderDocs() {
     });
     body.append(bar);
   }
+  const dres = body.querySelector('#dres'); if (dres) dres.onclick = () => attachResultDialog(D.cur, f.text);
   const wtb = body.querySelector('#dwt'); if (wtb) wtb.onclick = guard(() => docEditInWorktree(D.cur));
   const wtc = body.querySelector('.dwtchat'); if (wtc) wtc.onclick = guard(() => openChat(+wtc.dataset.chat));
   const ct = body.querySelector('.dctag'); if (ct) ct.onclick = () => { f.mode = 'source'; renderDocs(); };
@@ -130,6 +132,7 @@ function renderDocs() {
   $('#dmore').onclick = (ev) => {
     ev.stopPropagation();
     popMenu($('#dmore'), [
+      ['🎯 Aan chat hangen…', () => attachResultDialog(D.cur, f.text)],
       ['Pad kopiëren', () => navigator.clipboard && navigator.clipboard.writeText(`/workspace/${D.cur}`).then(() => toast('Pad gekopieerd'))],
       ['Herladen', guard(async () => {
         if (isDirty(f) && !confirm('Je niet-opgeslagen wijzigingen gaan verloren. Herladen?')) return;
