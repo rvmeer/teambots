@@ -89,6 +89,16 @@ body.resizing { cursor:col-resize; user-select:none; }
 #side .scroll { flex:1; overflow-y:auto; min-height:0; margin:0 -4px; padding:0 4px; }
 .sec { display:flex; align-items:center; justify-content:space-between; font-size:12px; color:var(--muted); padding:14px 9px 4px; }
 .sec .ib { width:24px; height:24px; border-radius:7px; }
+.sec .secbtns { display:flex; gap:2px; }
+dialog.dlg.search { width:min(640px, calc(100vw - 28px)); }
+dialog.dlg.search .sq { width:100%; }
+.shits { display:flex; flex-direction:column; gap:4px; margin-top:12px; max-height:min(60vh, 520px); overflow-y:auto; }
+.shint { padding:8px 2px; font-size:13.5px; }
+.shit { display:flex; flex-direction:column; gap:3px; text-align:left; background:none; border:1px solid transparent; border-radius:10px; padding:8px 10px; color:var(--ink); font:inherit; cursor:pointer; }
+.shit:hover, .shit:focus { background:var(--s1); border-color:var(--line); outline:none; }
+.shead { display:flex; gap:8px; align-items:baseline; font-size:13px; flex-wrap:wrap; }
+.ssnip { font-size:13.5px; color:var(--ink2); line-height:1.4; overflow-wrap:anywhere; }
+.ssnip mark { background:var(--tok-bg); color:var(--tok); border-radius:3px; padding:0 1px; }
 .item { cursor:pointer; padding:5px 9px; }
 .item .lead { width:22px; display:grid; place-items:center; color:var(--muted); flex:none; }
 .item .more { width:22px; height:22px; font-size:14px; opacity:0; }
