@@ -1458,13 +1458,13 @@ function personDialog(m) {
   });
 }
 
-// A personal bot (besluit 030) shows whose it is, so everyone sees that only that person can address it.
+// A personal bot (besluit 031) shows whose it is, so everyone sees that only that person can address it.
 const ownerTag = (a) => (a && a.owner ? ` <span class="muted" title="Persoonlijke bot: alleen ${esc(a.owner.name)} kan hem aanspreken">van ${esc(a.owner.name)}</span>` : '');
 
 async function botDialog(bot) {
   if (!S.models) { try { S.models = await api('/api/models'); } catch (e) { S.models = []; toast(e.message, true); } }
   const kind = bot ? bot.kind : 'chat';
-  // A personal bot (besluit 030) runs on a GitHub model of your own account; a project bot on the project's Foundry.
+  // A personal bot (besluit 031) runs on a GitHub model of your own account; a project bot on the project's Foundry.
   const canPersonal = S.models.some((m) => m.format === 'GitHub');
   const modelsFor = (k, personal) => {
     const list = S.models.filter((m) => (m.format === 'GitHub') === personal && (k !== 'coding' || m.format === 'Anthropic')).map((m) => m.name);
@@ -1917,6 +1917,9 @@ function renderSettings() {
       <button class="btn primary">Opslaan</button></form>
     <h2>Automatische @mention <span class="beta">beta</span></h2><div id="automention"></div>
     <div id="githubmodels"></div>
+    <h2>Spraak <span class="beta">beta</span></h2><p class="muted">${p.voice && p.voice.enabled
+      ? 'Staat aan: met 🎙 naast 📎 in een chat praat je met een bot (GPT-Live).'
+      : 'Staat uit. Een TeamBots-admin zet het per project aan via Beheer → Spraak (beta).'}${S.me.is_admin ? ' <a href="?view=admin">Naar Beheer</a>' : ''}</p>
     <h2>Coding-runs</h2><div id="coding"></div>
     <h2>Projectcomputer</h2><div id="computer"></div>
     <h2>Geheimen</h2><div id="secrets"></div>
@@ -1960,7 +1963,7 @@ function renderAutoMention(owner) {
   });
 }
 
-// GitHub models (besluit 029) are paid by the person who addresses the bot, or by the organisation set here; owner only.
+// GitHub models (besluit 030) are paid by the person who addresses the bot, or by the organisation set here; owner only.
 function renderGithubModels(owner) {
   const p = S.project; const box = $('#githubmodels'); const g = p.github_models;
   if (!box) return;

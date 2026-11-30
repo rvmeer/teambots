@@ -17,7 +17,8 @@ SUBSCRIPTION="${TB_SUBSCRIPTION:-T&I Experimentation}"
 RG="${TB_RG:-rg-teambots}"
 LOCATION="${TB_LOCATION:-westeurope}"
 APP_NAME="${TB_APP_NAME:-TeamBots}"
-FIRST_ADMINS="${TB_FIRST_ADMINS:-ralf.van.meer@ict.nl}"
+# Only needed on a first deploy (no teambots-admins in Key Vault yet): a comma-separated list of e-mail addresses.
+FIRST_ADMINS="${TB_FIRST_ADMINS:-}"
 DEVOPS_API="499b84ac-1321-427f-aa17-267ca6975798"
 GRAPH_API="00000003-0000-0000-c000-000000000000"
 
@@ -148,7 +149,10 @@ elif ! kv_has teambots-entra-client-secret; then
 fi
 kv_has teambots-secret-key || retry kv_set teambots-secret-key "$(openssl rand -hex 32)"
 kv_has teambots-mcp-key-pepper || retry kv_set teambots-mcp-key-pepper "$(openssl rand -hex 32)"
-kv_has teambots-admins || retry kv_set teambots-admins "$FIRST_ADMINS"
+if ! kv_has teambots-admins; then
+  [ -n "$FIRST_ADMINS" ] || { echo "Nog geen admins in Key Vault: draai opnieuw met TB_FIRST_ADMINS=<e-mail>[,<e-mail>]"; exit 1; }
+  retry kv_set teambots-admins "$FIRST_ADMINS"
+fi
 fi
 
 log "Images bouwen in $ACR"
@@ -221,6 +225,10 @@ chmod 600 /etc/teambots/app.env
 cd /opt/teambots
 az login --identity -o none
 az acr login -n $ACR -o none
+# Every release leaves an app image (~380 MB) behind; without this the disk fills up in about a week and pull or
+# up hangs until the run command times out. Removes only images no container uses (running or stopped) that are
+# older than 3 days, so the last releases stay for a quick rollback; ACR keeps every tag.
+docker image prune -af --filter until=72h >/dev/null || true
 docker compose pull -q
 docker pull -q $ACR_SERVER/teambots-sandbox:$SANDBOX_TAG
 sh /opt/teambots/sandbox-net.sh

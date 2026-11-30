@@ -32,5 +32,6 @@ Elk besluit is een los bestand: context, besluit, gevolgen, en waar het in de co
 | [026](026-chats-en-werkitems.md) | Chats gekoppeld aan werkitems, status volgt de PR's | 28-11 | #62 |
 | [027](027-mcp-client.md) | Bots gebruiken externe MCP-servers (MCP-client) | 29-11 | MCP-servers voor bots |
 | [028](028-vscode-via-ssh.md) | VS Code op de projectcomputer via SSH (route B, deel 1 gebouwd) | 29-11 | VS Code / remote |
-| [029](029-github-models-op-eigen-account.md) | *Achter vlag:* GitHub-modellen op het eigen GitHub-account van de aanspreker | 28-11 | Copilot-modellen |
-| [030](030-persoonlijke-bots.md) | *Achter vlag:* persoonlijke bots, alleen voor de eigenaar en op diens GitHub-account | 30-11 | Copilot-modellen |
+| [029](029-herleidbaarheid.md) | Herleidbaarheid: prompts en toolcalls per beurt, 7 dagen bewaard | 28/30-11 | herleidbaarheid |
+| [030](030-github-models-op-eigen-account.md) | *Achter vlag:* GitHub-modellen op het eigen GitHub-account van de aanspreker | 28-11 | Copilot-modellen |
+| [031](031-persoonlijke-bots.md) | *Achter vlag:* persoonlijke bots, alleen voor de eigenaar en op diens GitHub-account | 30-11 | Copilot-modellen |

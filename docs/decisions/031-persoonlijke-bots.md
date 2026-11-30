@@ -1,4 +1,4 @@
-# Besluit 030: persoonlijke bots
+# Besluit 031: persoonlijke bots
 
 - **Status:** chat-bots gebouwd achter `TB_GITHUB_MODELS=1` (ontwerp Ralf, 30-11); persoonlijke coding-bots (Copilot CLI, eigen container) volgen. Plan: [persoonlijke-bots.md](../plans/persoonlijke-bots.md).
 - **Code:** `app/db.py` (`Bot.owner_user_id`), `app/access.py` (`may_use_bot`), `app/agent.py` (`_may_start`, `message_out`), `app/router.py`, `app/api/bots.py`, `app/api/voice.py`, `app/static/app.js`
@@ -8,7 +8,7 @@ Projectbots zijn van iedereen: het project betaalt (AI Foundry) en iedereen stel
 
 ## Besluit
 - Naast projectbots zijn er **persoonlijke bots** (`Bot.owner_user_id`). Alleen de eigenaar ziet ze in de lijst, stelt ze in en verwijdert ze; voor anderen bestaan ze niet in de API (404).
-- Ze draaien op het **eigen GitHub-account** van de eigenaar: chat-bots op GitHub-modellen ([029](029-github-models-op-eigen-account.md)), later coding-bots op de Copilot CLI. Geen Foundry-modellen: het project betaalt niet voor iets dat één persoon gebruikt. Projectbots kunnen geen GitHub-model kiezen.
+- Ze draaien op het **eigen GitHub-account** van de eigenaar: chat-bots op GitHub-modellen ([030](030-github-models-op-eigen-account.md)), later coding-bots op de Copilot CLI. Geen Foundry-modellen: het project betaalt niet voor iets dat één persoon gebruikt. Projectbots kunnen geen GitHub-model kiezen.
 - **Alleen de eigenaar zet hem aan het werk:** een `@handle` van een ander start niets, ook niet via een andere bot of een openstaande vraag, tenzij de eigenaar die keten begon. Ook automatische mentions en spraak bieden hem alleen de eigenaar aan.
 - Iedereen ziet zijn antwoorden in de chat, met **van wie hij is** ("van Koen"). Hij leest en post in alle chats van het project, net als de eigenaar.
 - Niet delen met anderen, voorlopig.

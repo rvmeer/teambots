@@ -1,4 +1,4 @@
-"""Bots of a project. Every member may create, change and delete the project bots; a personal bot (besluit 030) only
+"""Bots of a project. Every member may create, change and delete the project bots; a personal bot (besluit 031) only
 its owner, and only they see it in the list."""
 from fastapi import APIRouter, Depends, HTTPException
 from typing import Literal

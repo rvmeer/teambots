@@ -10,7 +10,7 @@ back unchanged after a tool call.
 TB_LLM_BASE_URL with TB_LLM_API_KEY points at another server (tests, local demos) using an api-key.
 TB_MODELS (comma-separated) replaces the deployment list.
 
-GitHub Models (TB_GITHUB_MODELS=1, besluit 029): models named `github:<publisher>/<model>` (github.com) or
+GitHub Models (TB_GITHUB_MODELS=1, besluit 030): models named `github:<publisher>/<model>` (github.com) or
 `github:<host>/<publisher>/<model>` (a GHE host from TB_GITHUB_HOSTS) run on the GitHub token of the person who
 addressed the bot, so their own Copilot/GitHub Models plan decides access and pays; with the project's
 `github_models_org` that organisation pays. They only show up for people who linked that host, and only with the
@@ -26,7 +26,7 @@ from functools import lru_cache
 
 import httpx
 
-from . import config, telemetry, usage
+from . import config, telemetry, trace, usage
 
 API_VERSION = "2024-10-21"
 ANTHROPIC_VERSION = "2023-06-01"
@@ -134,21 +134,40 @@ async def chat(model: str, messages: list[dict], tools: list[dict], user_id: int
                github_org: str | None = None) -> dict:
     """One model call, in a `chat <model>` span with its token usage (never the messages themselves).
     user_id: the person who addressed the bot; GitHub models run on their token (billed to github_org if set)."""
-    with telemetry.llm_span(model) as span:
-        if model.startswith(GITHUB_PREFIX):
-            host, model_id = parse_github_model(model)
-            span.set_attributes({"gen_ai.system": "github", "gen_ai.response.model": model_id,
-                                 "teambots.github.host": host})
-            return await _chat_github(model, messages, tools, user_id, github_org)
-        base = (os.environ.get("TB_LLM_BASE_URL") or config.FOUNDRY_ENDPOINT).rstrip("/")
-        info = await _info(model)
-        span.set_attributes({"gen_ai.system": "anthropic" if info.format == "Anthropic" else "openai",
-                             "gen_ai.response.model": info.model})
-        if info.format == "Anthropic":
-            return await _chat_anthropic(base, model, messages, tools)
-        if _uses_responses(info):
-            return await _chat_responses(base, model, messages, tools)
-        return await _chat_completions(base, model, messages, tools)
+    started, api, reply, error = time.monotonic(), "openai", None, ""
+    usage.last_counted.set(None)
+    try:
+        with telemetry.llm_span(model) as span:
+            if model.startswith(GITHUB_PREFIX):
+                host, model_id = parse_github_model(model)
+                span.set_attributes({"gen_ai.system": "github", "gen_ai.response.model": model_id,
+                                     "teambots.github.host": host})
+                api, reply = "github", await _chat_github(model, messages, tools, user_id, github_org)
+                return reply
+            base = (os.environ.get("TB_LLM_BASE_URL") or config.FOUNDRY_ENDPOINT).rstrip("/")
+            info = await _info(model)
+            span.set_attributes({"gen_ai.system": "anthropic" if info.format == "Anthropic" else "openai",
+                                 "gen_ai.response.model": info.model})
+            if info.format == "Anthropic":
+                api, reply = "anthropic", await _chat_anthropic(base, model, messages, tools)
+            elif _uses_responses(info):
+                api, reply = "responses", await _chat_responses(base, model, messages, tools)
+            else:
+                reply = await _chat_completions(base, model, messages, tools)
+            return reply
+    except asyncio.CancelledError:
+        error = "gestopt"
+        raise
+    except Exception as e:
+        error = str(e)
+        raise
+    finally:  # the trace of the turn (trace.py): the whole call, also when it failed or was stopped
+        system = "\n\n".join(m["content"] for m in messages
+                              if m.get("role") == "system" and isinstance(m.get("content"), str))
+        await asyncio.to_thread(
+            trace.record_llm_call, model=model, api=api, system=system, response=reply, started=started,
+            messages=[m for m in messages if m.get("role") != "system"], tools=tools, error=error,
+            tokens=usage.last_counted.get(), **dict(zip(("turn_id", "project_id"), trace.current_turn())))
 
 
 async def _chat_completions(base: str, model: str, messages: list[dict], tools: list[dict]) -> dict:
