@@ -139,6 +139,47 @@ function popMenu(anchor, items) {
   setTimeout(() => document.addEventListener('click', () => el.remove(), { once: true }), 0);
 }
 
+// @-autocomplete in a textarea: typing @ lists the bots and the other people of the project; arrows, Enter or Tab
+// pick one. The menu opens above the textarea inside host (position:relative). key(ev) returns true when it took
+// the key, so the caller's own Enter/Escape handling is skipped while the menu is open.
+function mentionAuto(ta, host, after = () => {}) {
+  let menu = null; let sel = 0; let matches = [];
+  const close = () => { if (menu) menu.remove(); menu = null; };
+  const at = () => { const m = /(^|\s)@([a-z0-9-]*)$/i.exec(ta.value.slice(0, ta.selectionStart)); return m ? m[2].toLowerCase() : null; };
+  const pick = (b) => {
+    const pos = ta.selectionStart; const before = ta.value.slice(0, pos).replace(/@([a-z0-9-]*)$/i, `@${b.handle} `);
+    ta.value = before + ta.value.slice(pos); ta.selectionStart = ta.selectionEnd = before.length; close();
+    after(); ta.focus();
+  };
+  const show = () => {
+    const q = at(); close();
+    if (q === null) return;
+    const people = (S.members || []).filter((m) => m.handle && (!S.me || m.user_id !== S.me.id)).map((m) => ({ handle: m.handle, name: m.name || m.email, person: true }));
+    const bots = (S.bots || []).filter((b) => !b.deleted_at);
+    matches = [...bots, ...people].filter((b) => b.handle.startsWith(q) || b.name.toLowerCase().includes(q));
+    if (!matches.length) return;
+    sel = Math.min(sel, matches.length - 1);
+    menu = h(`<div class="mmenu"></div>`);
+    matches.forEach((b, i) => {
+      const r = h(`<button type="button" class="mrow ${i === sel ? 'sel' : ''}"><span class="av ${b.person ? '' : 'bot'}" style="width:22px;height:22px;font-size:10px">${initials(b.name)}</span><b>@${esc(b.handle)}</b><span class="md">${esc(b.name)} · ${b.person ? 'persoon' : esc(b.model || 'bot')}</span></button>`);
+      r.onmousedown = (ev) => { ev.preventDefault(); pick(b); };
+      menu.append(r);
+    });
+    host.append(menu);
+  };
+  ta.addEventListener('blur', () => setTimeout(close, 100));
+  return {
+    input: () => { sel = 0; show(); },
+    key: (ev) => {
+      if (!menu) return false;
+      if (['ArrowDown', 'ArrowUp'].includes(ev.key)) { ev.preventDefault(); sel = (sel + (ev.key === 'ArrowDown' ? 1 : -1) + matches.length) % matches.length; show(); return true; }
+      if (ev.key === 'Enter' || ev.key === 'Tab') { ev.preventDefault(); pick(matches[sel]); return true; }
+      if (ev.key === 'Escape') { ev.preventDefault(); close(); return true; }
+      return false;
+    },
+  };
+}
+
 function setTheme(t) {
   if (t) document.documentElement.dataset.theme = t; else delete document.documentElement.dataset.theme;
   try { t ? localStorage.setItem('tb_theme', t) : localStorage.removeItem('tb_theme'); } catch (e) {}
@@ -146,16 +187,22 @@ function setTheme(t) {
 
 // Markdown for chat messages: fenced code, headings, lists, tables, quotes, rules, paragraphs;
 // inline code, bold, italics, strikethrough, links, images and draw.io diagrams from /workspace and @mentions.
-function md(text) {
-  const parts = String(text || '').replace(/\r\n?/g, '\n').split(/```([^\n`]*)\n?([\s\S]*?)(?:```|$)/g);
-  let out = '';
-  for (let i = 0; i < parts.length; i++) {
-    if (i % 3 === 1) continue;
-    if (i % 3 === 2) { out += `<pre><code>${esc(parts[i].replace(/\n$/, ''))}</code></pre>`; continue; }
-    out += mdBlocks(parts[i]);
+// With { lines: true } every block carries the source lines it came from (data-ls/data-le), so a selection in the
+// preview of a document can be turned back into lines.
+function md(text, opts = {}) {
+  const src = String(text || '').replace(/\r\n?/g, '\n');
+  const FENCE = /```([^\n`]*)\n?([\s\S]*?)(?:```|$)/g;
+  const lineAt = (pos) => (opts.lines ? src.slice(0, pos).split('\n').length : null);
+  let out = '', last = 0, m;
+  while ((m = FENCE.exec(src)) !== null) {
+    if (m[0] === '') { FENCE.lastIndex++; continue; }
+    out += mdBlocks(src.slice(last, m.index), lineAt(last));
+    out += `<pre${mdLn(lineAt(m.index), lineAt(m.index + m[0].length - 1))}><code>${esc(m[2].replace(/\n$/, ''))}</code></pre>`;
+    last = m.index + m[0].length;
   }
-  return out;
+  return out + mdBlocks(src.slice(last), lineAt(last));
 }
+const mdLn = (a, b) => (a === null || a === undefined ? '' : ` data-ls="${a}" data-le="${b}"`);
 const MD_LIST = /^(\s*)([-*+]|\d{1,9}[.)])\s+(.*)$/;
 const MD_TSEP = /^\s*\|?\s*:?-+:?\s*(\|\s*:?-+:?\s*)*\|?\s*$/;
 function mdRow(line) {
@@ -171,8 +218,9 @@ function mdRow(line) {
   }
   return cells.map((c) => c.trim());
 }
-function mdBlocks(src) {
+function mdBlocks(src, base = null) {
   const L = src.split('\n');
+  const ln = (a, b) => (base === null ? '' : mdLn(base + a, base + b));
   let out = '', i = 0;
   const isStart = (k) => {
     const l = L[k];
@@ -185,55 +233,56 @@ function mdBlocks(src) {
     if (/^\s*$/.test(l)) { i++; continue; }
     if ((m = l.match(/^(#{1,6})\s+(.*?)\s*#*\s*$/))) {
       const n = Math.min(m[1].length + 2, 6);  // # -> h3: headings stay modest inside a chat
-      out += `<h${n}>${inline(m[2])}</h${n}>`; i++; continue;
+      out += `<h${n}${ln(i, i)}>${inline(m[2])}</h${n}>`; i++; continue;
     }
-    if (/^\s*([-*_])(\s*\1){2,}\s*$/.test(l)) { out += '<hr>'; i++; continue; }
+    if (/^\s*([-*_])(\s*\1){2,}\s*$/.test(l)) { out += `<hr${ln(i, i)}>`; i++; continue; }
     if (l.includes('|') && i + 1 < L.length && MD_TSEP.test(L[i + 1]) && L[i + 1].includes('-')) {
       const head = mdRow(l);
       const align = mdRow(L[i + 1]).map((c) => (/^:-+:$/.test(c) ? 'center' : /-:$/.test(c) ? 'right' : ''));
       const td = (tag, c, k) => `<${tag}${align[k] ? ` style="text-align:${align[k]}"` : ''}>${inline(c)}</${tag}>`;
-      let t = `<thead><tr>${head.map((c, k) => td('th', c, k)).join('')}</tr></thead><tbody>`;
+      const t0 = i;
+      let t = `<thead><tr${ln(i, i + 1)}>${head.map((c, k) => td('th', c, k)).join('')}</tr></thead><tbody>`;
       i += 2;
       while (i < L.length && L[i].includes('|') && !/^\s*$/.test(L[i])) {
         const r = mdRow(L[i]);
-        t += `<tr>${head.map((_, k) => td('td', r[k] || '', k)).join('')}</tr>`;
+        t += `<tr${ln(i, i)}>${head.map((_, k) => td('td', r[k] || '', k)).join('')}</tr>`;
         i++;
       }
-      out += `<div class="tablewrap"><table>${t}</tbody></table></div>`; continue;
+      out += `<div class="tablewrap"${ln(t0, i - 1)}><table>${t}</tbody></table></div>`; continue;
     }
     if (/^\s*>/.test(l)) {
-      const q = [];
+      const q = []; const q0 = i;
       while (i < L.length && /^\s*>/.test(L[i])) q.push(L[i++].replace(/^\s*>\s?/, ''));
-      out += `<blockquote>${mdBlocks(q.join('\n'))}</blockquote>`; continue;
+      out += `<blockquote${ln(q0, i - 1)}>${mdBlocks(q.join('\n'), base === null ? null : base + q0)}</blockquote>`; continue;
     }
     if (MD_LIST.test(l)) {
       const items = [];
       while (i < L.length) {
         const lm = L[i].match(MD_LIST);
-        if (lm) { items.push({ ind: lm[1].replace(/\t/g, '    ').length, ord: /\d/.test(lm[2]), start: parseInt(lm[2], 10), text: lm[3] }); i++; continue; }
+        if (lm) { items.push({ ind: lm[1].replace(/\t/g, '    ').length, ord: /\d/.test(lm[2]), start: parseInt(lm[2], 10), text: lm[3], ls: i, le: i }); i++; continue; }
         if (/^\s*$/.test(L[i])) {  // a blank line ends the list unless the next line continues it
           if (i + 1 < L.length && (MD_LIST.test(L[i + 1]) || /^\s{2,}\S/.test(L[i + 1]))) { i++; continue; }
           break;
         }
-        if (/^\s+\S/.test(L[i]) || !isStart(i)) { items[items.length - 1].text += '\n' + L[i].trim(); i++; continue; }
+        if (/^\s+\S/.test(L[i]) || !isStart(i)) { const it = items[items.length - 1]; it.text += '\n' + L[i].trim(); it.le = i; i++; continue; }
         break;
       }
-      for (let k = 0; k < items.length;) { const r = mdList(items, k); out += r.html; k = r.k; }
+      for (let k = 0; k < items.length;) { const r = mdList(items, k, ln); out += r.html; k = r.k; }
       continue;
     }
-    const p = [];
+    const p = []; const p0 = i;
     while (i < L.length && (p.length === 0 || !isStart(i))) p.push(L[i++]);
-    out += `<p>${inline(p.join('\n'))}</p>`;
+    out += `<p${ln(p0, i - 1)}>${inline(p.join('\n'))}</p>`;
   }
   return out;
 }
-function mdList(items, k) {
+function mdList(items, k, ln = () => '') {
   const first = items[k], base = first.ind, ord = first.ord;
   let html = '';
   while (k < items.length && items[k].ind >= base) {
-    if (items[k].ind > base) { const sub = mdList(items, k); html = html.replace(/<\/li>$/, sub.html + '</li>'); k = sub.k; continue; }
+    if (items[k].ind > base) { const sub = mdList(items, k, ln); html = html.replace(/<\/li>$/, sub.html + '</li>'); k = sub.k; continue; }
     if (items[k].ord !== ord) break;
-    html += `<li>${inline(items[k].text)}</li>`; k++;
+    html += `<li${ln(items[k].ls, items[k].le)}>${inline(items[k].text)}</li>`; k++;
   }
   const start = ord ? first.start : 1;
   const tag = ord ? `ol${start !== 1 ? ` start="${start}"` : ''}` : 'ul';
@@ -897,7 +946,7 @@ function deliverableDialog(chat, d = null) {
     <p class="muted">Wat deze chat oplevert en bijhoudt: een kostenoverzicht, documentatie, een diagram, een HTML-pagina met grafieken of een link naar een app. Alle resultaten staan op de resultatenpagina van de chat en elke bot hier krijgt de opdracht mee.</p>
     <label class="field"><span>Titel</span><input name="title" maxlength="120" value="${esc(cur.title)}" placeholder="Kostenoverzicht Azure" ${dis}></label>
     <label class="field"><span>Soort</span><select name="kind" ${dis}><option value="file" ${cur.kind !== 'url' ? 'selected' : ''}>Bestand in /workspace</option><option value="url" ${cur.kind === 'url' ? 'selected' : ''}>Link naar een app of pagina</option></select></label>
-    <label class="field" data-k="file"><span>Bestand in /workspace</span><input name="path" value="${esc(cur.path)}" placeholder="reports/kosten.md, reports/kosten.html of repos/teambots/docs/x.md" ${dis}>
+    <label class="field" data-k="file"><span>Bestand in /workspace</span><input name="path" list="dlvfiles" autocomplete="off" value="${esc(cur.path)}" placeholder="typ om te zoeken, bv. kosten of reports/kosten.html" ${dis}><datalist id="dlvfiles"></datalist>
       <small>Een bestand onder <code>repos/&lt;repo&gt;/</code> werken de bots bij via een pull request.</small></label>
     <label class="field" data-k="url"><span>Link</span><input name="url" value="${esc(cur.url)}" placeholder="https://..." ${dis}></label>
     <label class="field"><span>Opdracht</span><textarea name="brief" rows="4" maxlength="2000" placeholder="Wat moet erin en waar komen de gegevens vandaan" ${dis}>${esc(cur.brief)}</textarea></label>
@@ -914,12 +963,78 @@ function deliverableDialog(chat, d = null) {
   const kind = dl.querySelector('[name=kind]');
   const show = () => { for (const f of dl.querySelectorAll('[data-k]')) f.hidden = f.dataset.k !== kind.value; };
   kind.onchange = show; show();
+  const pathIn = dl.querySelector('[name=path]'); const titleIn = dl.querySelector('[name=title]');
+  // Suggestions: every .md in /workspace (Documenten's list) and the results of other chats (also .drawio).
+  guard(async () => {
+    const docs = D.list && D.pid === S.project.id ? D.list : await api(`/api/projects/${S.project.id}/docs`);
+    const paths = new Set([...allResults().map((r) => r.path).filter(Boolean), ...docs.map((x) => x.path)]);
+    dl.querySelector('#dlvfiles').innerHTML = [...paths].map((x) => `<option value="${esc(x)}">`).join('');
+  })();
+  let auto = !titleIn.value;
+  titleIn.oninput = () => { auto = !titleIn.value; };
+  pathIn.oninput = () => {  // the title another chat gave this file, else one from its name
+    if (!auto) return;
+    const v = pathIn.value.trim().replace(/^\/workspace\//, '');
+    const other = allResults().find((r) => r.path === v);
+    titleIn.value = other ? other.title : titleFromPath(v);
+  };
   const clear = dl.querySelector('[data-clear]');
   if (clear) clear.onclick = guard(async () => {
     if (!confirm(`Resultaat ${d.title} weghalen? Het bestand zelf blijft bestaan.`)) return;
     await api(`/api/chats/${chat.id}/deliverables/${d.id}`, { method: 'DELETE' });
     dl.close(); await refreshProject();
   });
+}
+
+// "kosten-overzicht.md" -> "Kosten overzicht"; with the file's text, its first heading wins.
+function titleFromPath(path, text = '') {
+  const head = /^#\s+(.+)$/m.exec(text || '');
+  if (head) return head[1].trim().slice(0, 120);
+  const base = (path.split('/').pop() || '').replace(/\.[^.]+$/, '').replace(/[-_]+/g, ' ').trim();
+  return base ? base[0].toUpperCase() + base.slice(1) : '';
+}
+
+// The other way round: the chats that have this file as their result, as tags that open the chat.
+const allResults = () => (S.project ? S.project.chats.flatMap((c) => c.deliverables || []) : []);
+const resultChats = (path) => (S.project ? S.project.chats.filter((c) => (c.deliverables || []).some((r) => r.path === path)) : []);
+function resultChatTags(path) {
+  return resultChats(path).map((c) => `<button type="button" class="tag res" data-reschat="${c.id}" title="Resultaat van deze chat; openen">🎯 # ${esc(c.name)}</button>`).join('');
+}
+document.addEventListener('click', (ev) => {
+  const b = ev.target.closest && ev.target.closest('[data-reschat]');
+  if (b) { ev.preventDefault(); guard(openChat)(+b.dataset.reschat); }
+});
+
+// Attach a file (Documenten, Bestanden) to a chat as its result: pick the chat, the title comes from the file.
+function attachResultDialog(path, text = '') {
+  path = String(path).replace(/^\/workspace\//, '');
+  const chats = S.project.chats.filter((c) => !c.archived);
+  if (!chats.length) { toast('Dit project heeft geen open chats', true); return; }
+  const cur = chats.find((c) => c.id === S.chatId) || chats[0];
+  const opts = chats.map((c) => `<option value="${c.id}" ${c.id === cur.id ? 'selected' : ''}>#\u00a0${esc(c.name)}${(c.deliverables || []).length ? ` (${c.deliverables.length} ${c.deliverables.length === 1 ? 'resultaat' : 'resultaten'})` : ''}</option>`).join('');
+  const d = dialog('Aan een chat hangen', `
+    <p class="muted"><code>${esc(path)}</code> wordt een resultaat (🎯) van de chat: het staat op de resultatenpagina en de bots daar houden het bij.</p>
+    <label class="field"><span>Chat</span><select name="chat">${opts}</select></label>
+    <p class="muted" data-replace hidden></p>
+    <label class="field"><span>Titel</span><input name="title" maxlength="120" value="${esc(titleFromPath(path, text))}"></label>
+    <label class="field"><span>Opdracht (optioneel)</span><textarea name="brief" rows="3" maxlength="2000" placeholder="Wat moet erin en waar komen de gegevens vandaan"></textarea></label>`, {
+    ok: 'Aan chat hangen',
+    onOk: async (el) => {
+      const v = (n) => el.querySelector(`[name=${n}]`).value.trim();
+      await api(`/api/chats/${v('chat')}/deliverables`, { method: 'POST', body: { title: v('title'), path, brief: v('brief') } });
+      await refreshProject();
+      if (S.view === 'docs') renderDocs(); else if (S.view === 'files') guard(showFiles)();
+      toast('Aan de chat gehangen');
+    },
+  });
+  const sel = d && d.querySelector('[name=chat]'); const note = d && d.querySelector('[data-replace]');
+  const warn = () => {  // already a result there: saving changes its title and brief
+    const c = chats.find((x) => x.id === +sel.value);
+    const same = c && (c.deliverables || []).find((r) => r.path === path);
+    note.hidden = !same;
+    if (same) note.textContent = `Dit bestand is al een resultaat van die chat (${same.title}); opslaan wijzigt de titel en opdracht.`;
+  };
+  if (sel) { sel.onchange = warn; warn(); }
 }
 
 function workItemsDialog(chat) {
@@ -1529,7 +1644,6 @@ function renderComposer() {
   renderRunning();
   const ta = el.querySelector('textarea'); const send = el.querySelector('.send'); const file = el.querySelector('input[type=file]');
   const chatId = S.chatId;
-  let menu = null; let sel = 0; let matches = [];
   // Attached images show as thumbnails above the text; their ![..](/workspace/..) refs go after the text on send.
   const IMG_REF = /!\[([^\]]*)\]\((\/workspace\/[^)\s]+)\)/g;
   const catt = el.querySelector('.catt');
@@ -1544,27 +1658,7 @@ function renderComposer() {
     catt.innerHTML = atts.map((r, i) => `<span class="th">${r.replace(IMG_REF, (_, alt, path) => wsImage(_, esc(alt), path))}<button type="button" class="x" data-i="${i}" title="Weghalen">×</button></span>`).join('');
     catt.querySelectorAll('.x').forEach((b) => { b.onclick = () => { atts.splice(+b.dataset.i, 1); renderAtts(); grow(); ta.focus(); }; });
   };
-  const closeMenu = () => { if (menu) menu.remove(); menu = null; };
-  const mentionAt = () => { const m = /(^|\s)@([a-z0-9-]*)$/i.exec(ta.value.slice(0, ta.selectionStart)); return m ? m[2].toLowerCase() : null; };
-  const showMenu = () => {
-    const q = mentionAt(); closeMenu();
-    if (q === null) return;
-    const people = (S.members || []).filter((m) => m.user_id !== S.me.id).map((m) => ({ handle: m.handle, name: m.name || m.email, person: true, description: m.description }));
-    matches = [...S.bots, ...people].filter((b) => b.handle.startsWith(q) || b.name.toLowerCase().includes(q));
-    if (!matches.length) return;
-    sel = Math.min(sel, matches.length - 1);
-    menu = h(`<div class="mmenu"></div>`);
-    matches.forEach((b, i) => {
-      const r = h(`<button type="button" class="mrow ${i === sel ? 'sel' : ''}"><span class="av ${b.person ? '' : 'bot'}" style="width:22px;height:22px;font-size:10px">${initials(b.name)}</span><b>@${esc(b.handle)}</b><span class="md">${esc(b.name)} · ${b.person ? 'persoon' : esc(b.model)}</span></button>`);
-      r.onmousedown = (ev) => { ev.preventDefault(); pick(b); };
-      menu.append(r);
-    });
-    el.append(menu);
-  };
-  const pick = (b) => {
-    const pos = ta.selectionStart; const before = ta.value.slice(0, pos).replace(/@([a-z0-9-]*)$/i, `@${b.handle} `);
-    ta.value = before + ta.value.slice(pos); ta.selectionStart = ta.selectionEnd = before.length; closeMenu(); grow(); ta.focus();
-  };
+  const ac = mentionAuto(ta, el, grow);
   // Typing a space or punctuation right after an emoticon like ;-) turns it into its emoji, as in chat apps.
   // Not inside `code`; Ctrl+Z undoes it where the browser supports execCommand.
   const emojify = (ev) => {
@@ -1577,14 +1671,11 @@ function renderComposer() {
     if (!document.execCommand || !document.execCommand('insertText', false, emoji)) ta.setRangeText(emoji, end - m[2].length, end, 'end');
     ta.selectionStart = ta.selectionEnd = end - m[2].length + emoji.length + 1;
   };
-  ta.oninput = (ev) => { emojify(ev); grow(); sel = 0; showMenu(); };
+  ta.oninput = (ev) => { emojify(ev); grow(); ac.input(); };
   ta.onkeydown = (ev) => {
-    if (menu && ['ArrowDown', 'ArrowUp'].includes(ev.key)) { ev.preventDefault(); sel = (sel + (ev.key === 'ArrowDown' ? 1 : -1) + matches.length) % matches.length; showMenu(); return; }
-    if (menu && (ev.key === 'Enter' || ev.key === 'Tab')) { ev.preventDefault(); pick(matches[sel]); return; }
-    if (menu && ev.key === 'Escape') { closeMenu(); return; }
+    if (ac.key(ev)) return;
     if (ev.key === 'Enter' && !ev.shiftKey && !ev.isComposing) { ev.preventDefault(); el.requestSubmit(); }
   };
-  ta.onblur = () => setTimeout(closeMenu, 100);
   el.onsubmit = guard(async (ev) => {
     ev.preventDefault();
     const text = full(); if (!text) return;
@@ -2107,10 +2198,12 @@ async function showFileIn(el, path) {
   const base = `/api/projects/${S.project.id}/tree/file?path=${encodeURIComponent(path)}`;
   const box = h(`<div class="fview"><div class="rowbtns"><button class="btn sm" id="fclose">Terug naar de map</button>
     ${/\.md$/i.test(path) ? '<button class="btn sm primary" id="fdoc">Bewerken en opmerkingen</button>' : ''}
-    <a class="btn sm" href="${base}&download=1">Downloaden</a></div><div class="fbody"><div class="spin"></div></div></div>`);
+    <a class="btn sm" href="${base}&download=1">Downloaden</a>
+    <button class="btn sm" id="fres" title="Maak dit het resultaat van een chat">🎯 Aan chat hangen</button>${resultChatTags(path)}</div><div class="fbody"><div class="spin"></div></div></div>`);
   el.append(box);
   box.querySelector('#fclose').onclick = () => { FILES.open = null; guard(showFiles)(); };
   const fdoc = box.querySelector('#fdoc'); if (fdoc) fdoc.onclick = () => guard(openDoc)(path);
+  box.querySelector('#fres').onclick = () => attachResultDialog(path);
   const body = box.querySelector('.fbody');
   const r = await fetch(base, { credentials: 'same-origin' });
   const ctype = r.headers.get('Content-Type') || '';

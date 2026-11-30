@@ -331,7 +331,7 @@ dialog.dlg.drawio iframe { display:block; width:100%; height:100%; border:0; }
 .dt.h { color:var(--tok); font-weight:700; } .dt.q { color:var(--ink2); font-style:italic; } .dt.fence { color:var(--muted); }
 .dt.li { padding-left:1.2em; text-indent:-1.2em; }
 .dt code { color:var(--ok); }
-.dpreview { border:1px solid var(--line); border-radius:12px; padding:16px 22px; }
+.dpreview { position:relative; border:1px solid var(--line); border-radius:12px; padding:16px 22px; }
 .dedit { display:flex; border:1px solid var(--s3); border-radius:12px; background:var(--bg); padding:8px 0; font:13px/1.6 var(--mono); }
 .dgut { width:3.6em; flex:none; text-align:right; padding-right:14px; color:var(--muted); white-space:pre; user-select:none; }
 .dedit textarea { flex:1; border:0; background:transparent; box-shadow:none !important; border-radius:0; padding:0 14px 0 0; font:inherit; line-height:inherit; resize:none; overflow-x:auto; overflow-y:hidden; white-space:pre; min-height:300px; }
@@ -364,7 +364,17 @@ a.doclink { text-decoration:underline dotted; }
 .dappr { display:flex; align-items:center; gap:8px; flex-wrap:wrap; margin:6px 0; padding:6px 8px; border:1px solid var(--warn); border-radius:10px; font-size:13px; }
 .dcbox textarea { font:14px/1.5 var(--sans); min-height:56px; resize:vertical; }
 .dcrow { display:flex; align-items:center; gap:6px; margin-top:6px; flex-wrap:wrap; }
-.dcrow select { width:auto; height:30px; padding:2px 8px; font-size:13px; }
+.dcbox { position:relative; }
+.dchint { font-size:12px; }
+.dexc { font-style:italic; }
+/* remarks in the preview: on the blocks, the selected words highlighted where the browser can */
+.dpreview .cm { box-shadow:inset 3px 0 0 var(--warn); padding-left:8px; }
+.dpreview li.cm { margin-left:-8px; }
+.dpreview .sel { background:var(--tok-bg); border-radius:4px; }
+.dpreview .dthr { margin:6px 0 12px; font-style:normal; }
+::highlight(dcm) { background-color:rgba(245,184,75,.35); }
+::highlight(dsel) { background-color:var(--tok-bg); }
+.dselbtn { position:absolute; z-index:20; padding:5px 10px; border-radius:16px; background:var(--tok); color:#fff; font:600 13px var(--sans); box-shadow:var(--shadow); }
 .dcfoot { margin:10px 0 4px; padding:0 14px; }
 .dcfoot .dthr { margin-left:0; }
 .dquote { margin:0 0 8px; padding:2px 0 2px 10px; border-left:3px solid var(--s3); color:var(--muted); white-space:pre-wrap; font:12.5px var(--mono); }

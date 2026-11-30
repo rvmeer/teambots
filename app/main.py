@@ -80,6 +80,7 @@ async def _lifespan(app: FastAPI):
     resumed = agent.resume_unfinished_turns()
     if resumed:
         log.info("resumed %s turns after a restart", resumed)
+    docs.resume_waiting_asks()  # remarks whose next bot still waits for the one before it
     task = asyncio.create_task(_idle_loop())
     from . import workitems
     sync_task = asyncio.create_task(workitems.sync_loop())
