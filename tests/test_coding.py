@@ -465,6 +465,7 @@ def test_delete_chat_api_cleans_up_its_worktree(login, tmp_path):
     _git("clone", "-q", str(origin), str(ws / "repos" / "app"))
     path = _tb_worktree(ws, chat2, "app").stdout.strip()
     assert os.path.isdir(path)
+    assert a.post(f"/api/chats/{chat2}/archive").status_code == 200
     assert a.delete(f"/api/chats/{chat2}").status_code == 200
     wait_for(lambda: not os.path.exists(path))
 
