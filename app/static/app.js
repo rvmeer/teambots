@@ -587,6 +587,7 @@ function urlOf() {
       if (FILES.open) q.set('open', FILES.open);
     } else if (S.view === 'docs') { q.set('view', 'docs'); if (D.cur) q.set('doc', D.cur); }
     else if (S.view === 'settings') q.set('view', 'settings');
+    else if (S.view === 'results' && S.resultsChat) { q.set('chat', S.resultsChat); q.set('view', 'results'); }
   }
   const s = q.toString();
   return '/' + (s ? `?${s}` : '');
@@ -594,7 +595,8 @@ function urlOf() {
 
 function pageTitle() {
   const chat = S.view === 'chat' && S.project && chatById(S.chatId);
-  const what = chat ? `# ${chat.name}` : { files: 'Bestanden', docs: D.cur ? D.cur.split('/').pop() : 'Documenten', settings: 'Instellingen', admin: 'Beheer', overview: 'Overzicht' }[S.view];
+  const rchat = S.view === 'results' && S.project && chatById(S.resultsChat);
+  const what = rchat ? `Resultaten · # ${rchat.name}` : chat ? `# ${chat.name}` : { files: 'Bestanden', docs: D.cur ? D.cur.split('/').pop() : 'Documenten', settings: 'Instellingen', admin: 'Beheer', overview: 'Overzicht' }[S.view];
   return [what, S.view === 'overview' ? S.overviewName : S.view !== 'admin' && S.project && S.project.name, 'TeamBots'].filter(Boolean).join(' · ');
 }
 
@@ -652,7 +654,7 @@ async function applyUrl(qs) {
     if (!pid) { try { pid = Number(localStorage.getItem('tb_project')) || null; } catch (e) {} }
     if (!known(pid)) { if (S.project) { S.project = null; S.view = 'empty'; if (S.es) { S.es.close(); S.es = null; } } render(); return; }
     const chat = Number(qs.get('chat')) || null;
-    const toChat = !['files', 'docs', 'settings'].includes(view);
+    const toChat = !['files', 'docs', 'settings', 'results'].includes(view);
     if (!S.project || S.project.id !== pid) await openProject(pid, toChat ? chat : null, { chat: toChat });
     if (view === 'files') {
       const open = qs.get('open');
@@ -663,6 +665,7 @@ async function applyUrl(qs) {
       const doc = qs.get('doc');
       try { if (doc) await openDoc(doc); else await showDocs(); } catch (e) { toast(`${doc}: ${e.message}`, true); await showDocs(); }
     } else if (view === 'settings') { S.view = 'settings'; render(); }
+    else if (view === 'results' && chat && chatById(chat)) { S.view = 'results'; S.resultsChat = chat; render(); }
     else {
       const target = chat && chatById(chat) ? chat : (S.view === 'chat' && S.chatId) || firstChatId();
       if (S.view !== 'chat' || S.chatId !== target) await openChat(target);
@@ -971,6 +974,9 @@ function workItemChips(chat) {
 function deliverableChip(chat) {
   const d = chat.deliverable;
   if (!d) return '';
+  const more = (chat.deliverables || []).length - 1;
+  const moreTag = more > 0 ? ` <a href="${esc(resultsUrl(chat))}" target="_blank" rel="noopener" class="tag res" title="Alle resultaten van deze chat">+${more}</a>` : '';
+  if (d.kind === 'url') return `<a href="${esc(d.url)}" target="_blank" rel="noopener" class="tag res" title="${esc(`${d.title}\n${d.url}${d.brief ? `\n\n${d.brief}` : ''}`)}">🎯 ${esc(d.title)} ↗</a>${moreTag}`;
   const p = `/workspace/${d.path}`;
   const open = /\.drawio$/i.test(d.path) ? `data-drawio="${esc(p)}"` : `data-wsfile="${esc(p)}"`;
   const c = d.changed;
@@ -979,7 +985,7 @@ function deliverableChip(chat) {
   const state = c ? `Bijgewerkt door ${who} op ${when}` : d.missing ? 'Het bestand bestaat nog niet' : d.repo ? '' : 'Nog niet bijgewerkt sinds het instellen';
   const tip = `${d.title}\n${p}${d.repo ? ` (repo ${d.repo}, bijwerken via PR)` : ''}${state ? `\n${state}` : ''}${d.brief ? `\n\n${d.brief}` : ''}`;
   const short = c ? ` · ${esc(c.bot || c.user || '')} · ${esc(agoText(c.at))}` : d.missing ? ' · nog leeg' : '';
-  return `<a href="#" class="tag res ${d.missing ? 'missing' : ''}" ${open} title="${esc(tip)}">🎯 ${esc(d.title)}<span class="muted">${short}</span></a>`;
+  return `<a href="#" class="tag res ${d.missing ? 'missing' : ''}" ${open} title="${esc(tip)}">🎯 ${esc(d.title)}<span class="muted">${short}</span></a>${moreTag}`;
 }
 
 // "zojuist", "5 min geleden", "3 uur geleden", "gisteren", "4 dagen geleden", else the date.
@@ -995,43 +1001,50 @@ function agoText(iso) {
   return new Date(t).toLocaleDateString('nl-NL', { day: 'numeric', month: 'short' });
 }
 
-function deliverableDialog(chat) {
-  const d = chat.deliverable || { title: '', path: '', brief: '' };
+// Add a result to the chat (d null) or change one: a file in /workspace or a link to an app.
+function deliverableDialog(chat, d = null) {
+  const cur = d || { title: '', kind: 'file', path: '', url: '', brief: '' };
   const dis = chat.archived ? 'disabled' : '';
-  const dl = dialog(`Resultaat van # ${chat.name}`, `
-    <p class="muted">Wat deze chat oplevert en bijhoudt, zoals een kostenoverzicht, documentatie of een diagram. Het staat bovenaan de chat en elke bot hier krijgt de opdracht mee. Niet elke chat heeft er een nodig.</p>
-    <label class="field"><span>Titel</span><input name="title" maxlength="120" value="${esc(d.title)}" placeholder="Kostenoverzicht Azure" ${dis}></label>
-    <label class="field"><span>Bestand in /workspace</span><input name="path" list="dlvfiles" autocomplete="off" value="${esc(d.path)}" placeholder="typ om te zoeken, bv. kosten" ${dis}><datalist id="dlvfiles"></datalist></label>
-    <label class="field"><span>Opdracht</span><textarea name="brief" rows="4" maxlength="2000" placeholder="Wat moet erin en waar komen de gegevens vandaan" ${dis}>${esc(d.brief)}</textarea></label>
-    <p class="muted">Een bestand onder <code>repos/&lt;repo&gt;/</code> werken de bots bij via een pull request.</p>
-    ${chat.deliverable && !chat.archived ? '<button type="button" class="btn sm" data-clear>Resultaat weghalen</button>' : ''}`, {
-    ok: chat.deliverable ? 'Opslaan' : 'Instellen',
+  const dl = dialog(d ? `Resultaat ${d.title}` : `Resultaat toevoegen aan # ${chat.name}`, `
+    <p class="muted">Wat deze chat oplevert en bijhoudt: een kostenoverzicht, documentatie, een diagram, een HTML-pagina met grafieken of een link naar een app. Alle resultaten staan op de resultatenpagina van de chat en elke bot hier krijgt de opdracht mee.</p>
+    <label class="field"><span>Titel</span><input name="title" maxlength="120" value="${esc(cur.title)}" placeholder="Kostenoverzicht Azure" ${dis}></label>
+    <label class="field"><span>Soort</span><select name="kind" ${dis}><option value="file" ${cur.kind !== 'url' ? 'selected' : ''}>Bestand in /workspace</option><option value="url" ${cur.kind === 'url' ? 'selected' : ''}>Link naar een app of pagina</option></select></label>
+    <label class="field" data-k="file"><span>Bestand in /workspace</span><input name="path" list="dlvfiles" autocomplete="off" value="${esc(cur.path)}" placeholder="typ om te zoeken, bv. kosten of reports/kosten.html" ${dis}><datalist id="dlvfiles"></datalist>
+      <small>Een bestand onder <code>repos/&lt;repo&gt;/</code> werken de bots bij via een pull request.</small></label>
+    <label class="field" data-k="url"><span>Link</span><input name="url" value="${esc(cur.url)}" placeholder="https://..." ${dis}></label>
+    <label class="field"><span>Opdracht</span><textarea name="brief" rows="4" maxlength="2000" placeholder="Wat moet erin en waar komen de gegevens vandaan" ${dis}>${esc(cur.brief)}</textarea></label>
+    ${d && !chat.archived ? '<button type="button" class="btn sm danger" data-clear>Resultaat weghalen</button>' : ''}`, {
+    ok: d ? 'Opslaan' : 'Toevoegen',
     onOk: chat.archived ? null : async (el) => {
       const v = (n) => el.querySelector(`[name=${n}]`).value.trim();
-      await api(`/api/chats/${chat.id}/deliverable`, { method: 'PUT', body: { title: v('title'), path: v('path'), brief: v('brief') } });
+      const body = { title: v('title'), kind: v('kind'), path: v('path'), url: v('url'), brief: v('brief') };
+      await api(d ? `/api/chats/${chat.id}/deliverables/${d.id}` : `/api/chats/${chat.id}/deliverables`, { method: d ? 'PUT' : 'POST', body });
       await refreshProject();
     },
   });
-  if (dl) {
-    const pathIn = dl.querySelector('[name=path]'); const titleIn = dl.querySelector('[name=title]');
-    // Suggestions: every .md in /workspace (Documenten's list) and the results of other chats (also .drawio).
-    guard(async () => {
-      const docs = D.list && D.pid === S.project.id ? D.list : await api(`/api/projects/${S.project.id}/docs`);
-      const paths = new Set([...S.project.chats.map((c) => c.deliverable && c.deliverable.path).filter(Boolean), ...docs.map((x) => x.path)]);
-      dl.querySelector('#dlvfiles').innerHTML = [...paths].map((x) => `<option value="${esc(x)}">`).join('');
-    })();
-    let auto = !titleIn.value;
-    titleIn.oninput = () => { auto = !titleIn.value; };
-    pathIn.oninput = () => {  // the title another chat gave this file, else one from its name
-      if (!auto) return;
-      const v = pathIn.value.trim().replace(/^\/workspace\//, '');
-      const other = S.project.chats.find((c) => c.deliverable && c.deliverable.path === v);
-      titleIn.value = other ? other.deliverable.title : titleFromPath(v);
-    };
-  }
-  const clear = dl && dl.querySelector('[data-clear]');
+  if (!dl) return;
+  const kind = dl.querySelector('[name=kind]');
+  const show = () => { for (const f of dl.querySelectorAll('[data-k]')) f.hidden = f.dataset.k !== kind.value; };
+  kind.onchange = show; show();
+  const pathIn = dl.querySelector('[name=path]'); const titleIn = dl.querySelector('[name=title]');
+  // Suggestions: every .md in /workspace (Documenten's list) and the results of other chats (also .drawio).
+  guard(async () => {
+    const docs = D.list && D.pid === S.project.id ? D.list : await api(`/api/projects/${S.project.id}/docs`);
+    const paths = new Set([...allResults().map((r) => r.path).filter(Boolean), ...docs.map((x) => x.path)]);
+    dl.querySelector('#dlvfiles').innerHTML = [...paths].map((x) => `<option value="${esc(x)}">`).join('');
+  })();
+  let auto = !titleIn.value;
+  titleIn.oninput = () => { auto = !titleIn.value; };
+  pathIn.oninput = () => {  // the title another chat gave this file, else one from its name
+    if (!auto) return;
+    const v = pathIn.value.trim().replace(/^\/workspace\//, '');
+    const other = allResults().find((r) => r.path === v);
+    titleIn.value = other ? other.title : titleFromPath(v);
+  };
+  const clear = dl.querySelector('[data-clear]');
   if (clear) clear.onclick = guard(async () => {
-    await api(`/api/chats/${chat.id}/deliverable`, { method: 'DELETE' });
+    if (!confirm(`Resultaat ${d.title} weghalen? Het bestand zelf blijft bestaan.`)) return;
+    await api(`/api/chats/${chat.id}/deliverables/${d.id}`, { method: 'DELETE' });
     dl.close(); await refreshProject();
   });
 }
@@ -1045,7 +1058,8 @@ function titleFromPath(path, text = '') {
 }
 
 // The other way round: the chats that have this file as their result, as tags that open the chat.
-const resultChats = (path) => (S.project ? S.project.chats.filter((c) => c.deliverable && c.deliverable.path === path) : []);
+const allResults = () => (S.project ? S.project.chats.flatMap((c) => c.deliverables || []) : []);
+const resultChats = (path) => (S.project ? S.project.chats.filter((c) => (c.deliverables || []).some((r) => r.path === path)) : []);
 function resultChatTags(path) {
   return resultChats(path).map((c) => `<button type="button" class="tag res" data-reschat="${c.id}" title="Resultaat van deze chat; openen">🎯 # ${esc(c.name)}</button>`).join('');
 }
@@ -1060,9 +1074,9 @@ function attachResultDialog(path, text = '') {
   const chats = S.project.chats.filter((c) => !c.archived);
   if (!chats.length) { toast('Dit project heeft geen open chats', true); return; }
   const cur = chats.find((c) => c.id === S.chatId) || chats[0];
-  const opts = chats.map((c) => `<option value="${c.id}" ${c.id === cur.id ? 'selected' : ''}>#\u00a0${esc(c.name)}${c.deliverable ? ` (nu: ${esc(c.deliverable.title)})` : ''}</option>`).join('');
+  const opts = chats.map((c) => `<option value="${c.id}" ${c.id === cur.id ? 'selected' : ''}>#\u00a0${esc(c.name)}${(c.deliverables || []).length ? ` (${c.deliverables.length} ${c.deliverables.length === 1 ? 'resultaat' : 'resultaten'})` : ''}</option>`).join('');
   const d = dialog('Aan een chat hangen', `
-    <p class="muted"><code>${esc(path)}</code> wordt het resultaat (🎯) van de chat: bovenaan vastgezet, en de bots daar houden het bij.</p>
+    <p class="muted"><code>${esc(path)}</code> wordt een resultaat (🎯) van de chat: het staat op de resultatenpagina en de bots daar houden het bij.</p>
     <label class="field"><span>Chat</span><select name="chat">${opts}</select></label>
     <p class="muted" data-replace hidden></p>
     <label class="field"><span>Titel</span><input name="title" maxlength="120" value="${esc(titleFromPath(path, text))}"></label>
@@ -1070,17 +1084,18 @@ function attachResultDialog(path, text = '') {
     ok: 'Aan chat hangen',
     onOk: async (el) => {
       const v = (n) => el.querySelector(`[name=${n}]`).value.trim();
-      await api(`/api/chats/${v('chat')}/deliverable`, { method: 'PUT', body: { title: v('title'), path, brief: v('brief') } });
+      await api(`/api/chats/${v('chat')}/deliverables`, { method: 'POST', body: { title: v('title'), path, brief: v('brief') } });
       await refreshProject();
       if (S.view === 'docs') renderDocs(); else if (S.view === 'files') guard(showFiles)();
       toast('Aan de chat gehangen');
     },
   });
   const sel = d && d.querySelector('[name=chat]'); const note = d && d.querySelector('[data-replace]');
-  const warn = () => {
+  const warn = () => {  // already a result there: saving changes its title and brief
     const c = chats.find((x) => x.id === +sel.value);
-    note.hidden = !(c && c.deliverable && c.deliverable.path !== path);
-    if (!note.hidden) note.textContent = `Dit vervangt het huidige resultaat van die chat: ${c.deliverable.title} (${c.deliverable.path}). Dat bestand blijft bestaan.`;
+    const same = c && (c.deliverables || []).find((r) => r.path === path);
+    note.hidden = !same;
+    if (same) note.textContent = `Dit bestand is al een resultaat van die chat (${same.title}); opslaan wijzigt de titel en opdracht.`;
   };
   if (sel) { sel.onchange = warn; warn(); }
 }
@@ -1108,22 +1123,14 @@ function workItemsDialog(chat) {
 
 function chatMenu(anchor, chat) {
   popMenu(anchor, [
-    ...(chat.deliverable ? [['Resultaten ↗', () => openResults(chat)]] : []),
+    ['Resultaten ↗', () => window.open(resultsUrl(chat), '_blank', 'noopener')],
     ['Instellingen…', () => guard(chatSettingsDialog)(chat)],
     chat.archived ? ['Terughalen', () => unarchiveChat(chat)] : ['Archiveren', () => archiveChatDialog(chat)],
   ]);
 }
 
-// The chat's result in a new tab: markdown in the document editor, any other file in Bestanden. (Step 3 of
-// docs/plans/chat-instellingen.md replaces this with a results page for all results of the chat.)
-function openResults(chat) {
-  const p = chat.deliverable.path;
-  const q = new URLSearchParams({ project: S.project.id });
-  if (/\.md$/i.test(p)) { q.set('view', 'docs'); q.set('doc', p); } else {
-    q.set('view', 'files'); q.set('path', p.includes('/') ? p.slice(0, p.lastIndexOf('/')) : '.'); q.set('open', p);
-  }
-  window.open(`/?${q}`, '_blank', 'noopener');
-}
+// The results page of a chat (view "results", renderResults); /p/<project>/c/<chat>/resultaten redirects there.
+const resultsUrl = (chat) => `/p/${chat.project_id || S.project.id}/c/${chat.id}/resultaten`;
 
 const dateTimeOf = (iso) => { if (!iso) return '–'; try { return new Date(iso.endsWith('Z') || iso.includes('+') ? iso : iso + 'Z').toLocaleString('nl-NL', { day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' }); } catch (e) { return iso; } };
 
@@ -1133,7 +1140,7 @@ async function chatSettingsDialog(chat) {
   const st = await api(`/api/chats/${chat.id}/settings`);
   const dis = chat.archived ? 'disabled' : '';
   const scm = S.project.scm;
-  const res = chat.deliverable;
+  const res = chat.deliverables || [];
   const items = chat.work_items || [];
   const sched = await api(`/api/projects/${S.project.id}/schedules?chat_id=${chat.id}`).catch(() => []);
   const d = dialog(`Instellingen van # ${chat.name}`, `
@@ -1149,12 +1156,14 @@ async function chatSettingsDialog(chat) {
       <div>Aangemaakt door <b>${esc(st.created_by || 'onbekend')}</b> op ${esc(dateTimeOf(st.created_at))}</div>
       <div>Laatste bericht: ${st.last_message_at ? `${esc(dateTimeOf(st.last_message_at))} door <b>${esc(st.last_message_by || '?')}</b>` : 'nog geen'} · ${st.messages} berichten</div>
     </div>
-    <h3>Resultaat</h3>
-    <div class="setrow"><span class="muted small">${res ? `🎯 ${esc(res.title)} · <code>${esc(res.path)}</code>` : 'Nog geen resultaat.'}</span><button type="button" class="btn sm" data-open="result">${res ? 'Wijzigen…' : 'Instellen…'}</button></div>
+    <h3>Resultaten</h3>
+    <div class="reslist">${res.map((r) => `<div class="setrow"><span class="small">🎯 <b>${esc(r.title)}</b> · <code>${esc(r.kind === 'url' ? r.url : r.path)}</code>${r.missing ? ' · <i class="muted">bestaat nog niet</i>' : ''}</span><button type="button" class="btn sm" data-res="${r.id}">Wijzigen…</button></div>`).join('') || '<p class="muted small">Nog geen resultaten.</p>'}</div>
+    <div class="setrow"><a class="small" href="${esc(resultsUrl(chat))}" target="_blank" rel="noopener">Resultatenpagina ↗</a>${chat.archived ? '' : '<button type="button" class="btn sm" data-open="result">Resultaat toevoegen…</button>'}</div>
     ${scm ? `<h3>${scm.provider === 'github' ? 'Issues' : 'Werkitems'}</h3>
     <div class="setrow"><span class="muted small">${items.length ? items.map((w) => `<a href="${esc(w.url)}" target="_blank" rel="noopener">${esc(w.label)}</a> ${esc(w.title)}`).join('<br>') : 'Niets gekoppeld.'}</span><button type="button" class="btn sm" data-open="items">Beheren…</button></div>` : ''}
     <h3>Gepland</h3>
     <div class="setrow"><span class="muted small">${sched.length ? sched.map((x) => `@${esc(x.bot ? x.bot.handle : '?')} · ${esc(x.cron ? x.description : `eenmalig ${x.run_at}`)}${x.enabled ? '' : ' (uit)'}`).join('<br>') : 'Niets gepland.'}</span><button type="button" class="btn sm" data-open="sched">Beheren…</button></div>
+    ${chat.archived ? '' : '<div class="setrow"><span class="muted small">Laat een bot de resultaten regelmatig bijwerken volgens de intentie.</span><button type="button" class="btn sm" data-open="refresh">Resultaten periodiek bijwerken…</button></div>'}
     ${chat.can_delete ? `<h3>Gevarenzone</h3><div class="setrow"><span class="muted small">Verwijder deze gearchiveerde chat definitief.</span><button type="button" class="btn sm danger" data-open="delete">Verwijderen…</button></div>` : ''}`, {
     onOk: chat.archived ? null : async (el) => {
       const v = (n) => el.querySelector(`[name=${n}]`).value;
@@ -1166,8 +1175,9 @@ async function chatSettingsDialog(chat) {
       toast('Opgeslagen');
     },
   });
-  const sub = { result: () => deliverableDialog(chat), items: () => workItemsDialog(chat), sched: () => guard(schedulesDialog)(chat), delete: () => deleteChatDialog(chat) };
+  const sub = { result: () => deliverableDialog(chat), items: () => workItemsDialog(chat), sched: () => guard(schedulesDialog)(chat), delete: () => deleteChatDialog(chat), refresh: () => refreshResultsDialog(chat) };
   for (const b of d.querySelectorAll('[data-open]')) b.onclick = () => { d.close(); sub[b.dataset.open](); };
+  for (const b of d.querySelectorAll('[data-res]')) b.onclick = () => { d.close(); deliverableDialog(chat, res.find((r) => r.id === +b.dataset.res)); };
 }
 
 // ---------------------------------------------------------------- planned tasks (app/schedules.py)
@@ -1281,12 +1291,13 @@ function deleteChatDialog(chat) {
 function renderView() {
   const col = $('#col'); const dock = $('#dock');
   dock.replaceChildren();
-  col.classList.toggle('wide', S.view === 'docs');
+  col.classList.toggle('wide', S.view === 'docs' || S.view === 'results');
   if (S.view === 'docs') return; // filled by showDocs (docs.js)
   if (S.view === 'chat') { renderMessages(); renderComposer(); return; }
   if (S.view === 'files') return; // filled by showFiles
   if (S.view === 'admin' || S.view === 'overview') return; // filled by showAdmin / showOverview
   if (S.view === 'settings') { renderSettings(); return; }
+  if (S.view === 'results') { guard(renderResults)(); return; }
   col.innerHTML = `<div class="empty"><img class="logo" src="/static/icon.svg" alt="" style="width:52px;height:52px">
     <h1>${S.projects.length ? 'Kies een project' : 'Welkom bij TeamBots'}</h1>
     <p>${S.projects.length ? 'Open links een project en een chat.' : 'Maak een eigen project, of vraag een eigenaar om een uitnodigingslink.'}</p>
@@ -3003,4 +3014,94 @@ async function showOverview(pid) {
   fill('ovRepos', scm.repos, 'Geen repo\'s.', (r) => `<div class="li"><div class="tx">${extLink(r.url, esc(r.name))}<small>${r.default_branch ? 'standaard: ' + esc(r.default_branch) : ''}</small></div></div>`);
   fill('ovRuns', scm.runs, 'Nog geen pipeline-runs.', (r) => `<div class="li"><div class="tx">${extLink(r.url, esc(r.pipeline) + (r.number ? ' ' + esc(r.number) : ''))} ${runTag(r)}<small>${esc(r.branch || '')}${r.by ? ' · ' + esc(r.by) : ''}${r.started_at ? ' · ' + esc(fmtDate(r.started_at)) : ''}</small></div><div class="li-act">${extLink(r.log_url, 'Log')}</div></div>`);
   fill('ovIssues', scm.issues, 'Geen open issues.', (i) => `<div class="li"><div class="tx">${extLink(i.url, esc(i.title))}<small>${esc(i.type)} · ${esc(i.state)}${i.assigned_to ? ' · ' + esc(i.assigned_to) : ''}${i.updated_at ? ' · ' + esc(fmtDate(i.updated_at)) : ''}</small></div></div>`);
+}
+
+
+// ---------------------------------------------------------------- results page (app/deliverables.py)
+// All results of one chat, each as a card: a link opens the app, markdown is rendered, HTML (e.g. charts) runs in a
+// sandboxed iframe (the content endpoint sends CSP sandbox allow-scripts: no access to the session or the API),
+// images and .drawio (its PNG) are shown, csv becomes a table. Opened in its own tab from the chat menu.
+async function renderResults() {
+  const col = $('#col');
+  const chat = chatById(S.resultsChat);
+  if (!chat) { col.innerHTML = '<div class="empty"><p class="muted">Deze chat bestaat niet (meer).</p></div>'; return; }
+  const [st, rows] = await Promise.all([api(`/api/chats/${chat.id}/settings`), api(`/api/chats/${chat.id}/deliverables`)]);
+  if (S.view !== 'results' || S.resultsChat !== chat.id) return;
+  const last = rows.map((r) => (r.changed && r.changed.at) || r.updated_at).filter(Boolean).sort().pop();
+  col.innerHTML = `<div class="results">
+    <div class="reshead"><h1>Resultaten · # ${esc(chat.name)}</h1>
+      <div class="muted small">${rows.length} ${rows.length === 1 ? 'resultaat' : 'resultaten'}${last ? ` · laatst bijgewerkt ${esc(dateTimeOf(last))}` : ''} · <a href="/?project=${S.project.id}&chat=${chat.id}">naar de chat</a></div>
+      ${st.intent ? `<details class="intent"><summary>Intentie</summary><div class="md">${md(st.intent)}</div></details>` : ''}</div>
+    ${rows.map((r) => `<section class="rescard" data-rid="${r.id}">
+      <div class="reshd"><h2>🎯 ${esc(r.title)}</h2><span class="muted small">${esc(r.kind === 'url' ? r.url : r.path)}${r.changed ? ` · bijgewerkt door ${esc(r.changed.bot || r.changed.user || '?')} op ${esc(dateTimeOf(r.changed.at))}` : ''}</span>
+        ${r.kind === 'url' ? `<a class="btn sm primary" href="${esc(r.url)}" target="_blank" rel="noopener">Openen ↗</a>` : `<a class="btn sm" href="#" ${/\.drawio$/i.test(r.path) ? `data-drawio="/workspace/${esc(r.path)}"` : `data-wsfile="/workspace/${esc(r.path)}"`}>Openen in TeamBots</a>`}</div>
+      ${r.brief ? `<details class="brief"><summary class="muted small">Opdracht</summary><div class="small">${md(r.brief)}</div></details>` : ''}
+      <div class="resbody"><div class="spin"></div></div></section>`).join('') || `<div class="empty"><p class="muted">Deze chat heeft nog geen resultaten. Voeg er een toe via ⋯ → Instellingen, of vraag een bot.</p></div>`}
+  </div>`;
+  for (const r of rows) guard(fillResult)(col.querySelector(`[data-rid="${r.id}"] .resbody`), chat, r);
+}
+
+async function fillResult(body, chat, r) {
+  const src = `/api/chats/${chat.id}/deliverables/${r.id}/content`;
+  const p = (r.path || '').toLowerCase();
+  if (r.kind === 'url') { body.innerHTML = `<p class="muted small">Een link; open hem met de knop hierboven.</p>`; return; }
+  if (/\.(html?)$/.test(p)) {
+    body.innerHTML = `<iframe class="reshtml" sandbox="allow-scripts allow-popups allow-forms" src="${esc(src)}" title="${esc(r.title)}" loading="lazy"></iframe>`;
+    return;
+  }
+  if (/\.(png|jpe?g|gif|webp|svg|drawio)$/.test(p)) {
+    body.innerHTML = `<img class="resimg" alt="${esc(r.title)}" src="${esc(src)}">`;
+    body.querySelector('img').onerror = () => { body.innerHTML = `<p class="muted">${/\.drawio$/.test(p) ? 'Er staat nog geen PNG naast dit diagram.' : 'Het bestand bestaat (nog) niet.'}</p>`; };
+    return;
+  }
+  const res = await fetch(src, { credentials: 'same-origin', cache: 'no-store' });
+  if (res.status === 404) { body.innerHTML = '<p class="muted">Het bestand bestaat (nog) niet.</p>'; return; }
+  if (!res.ok) { body.innerHTML = `<p class="muted">Kon het bestand niet laden (HTTP ${res.status}).</p>`; return; }
+  if (!(res.headers.get('Content-Type') || '').startsWith('text/')) {
+    body.innerHTML = `<p class="muted">Geen tekstbestand; open het in TeamBots om het te downloaden.</p>`; return;
+  }
+  const text = await res.text();
+  if (/\.md$/.test(p)) body.innerHTML = `<div class="md">${md(text)}</div>`;
+  else if (/\.csv$/.test(p)) body.innerHTML = csvTable(text);
+  else body.innerHTML = `<pre class="restext">${esc(text)}</pre>`;
+}
+
+// A csv file as a table: comma or semicolon, "quoted" fields; at most 500 rows.
+function csvTable(text) {
+  const first = text.split('\n', 1)[0];
+  const sep = (first.match(/;/g) || []).length > (first.match(/,/g) || []).length ? ';' : ',';
+  const rows = []; let row = [], cell = '', q = false;
+  for (let i = 0; i < text.length && rows.length <= 500; i++) {
+    const ch = text[i];
+    if (q) { if (ch === '"' && text[i + 1] === '"') { cell += '"'; i++; } else if (ch === '"') q = false; else cell += ch; }
+    else if (ch === '"') q = true;
+    else if (ch === sep) { row.push(cell); cell = ''; }
+    else if (ch === '\n' || ch === '\r') { if (ch === '\r' && text[i + 1] === '\n') i++; row.push(cell); rows.push(row); row = []; cell = ''; }
+    else cell += ch;
+  }
+  if (cell || row.length) { row.push(cell); rows.push(row); }
+  if (!rows.length) return '<p class="muted">Leeg bestand.</p>';
+  const [head, ...rest] = rows;
+  return `<div class="restable"><table><thead><tr>${head.map((c) => `<th>${esc(c)}</th>`).join('')}</tr></thead><tbody>${rest.filter((r) => r.some((c) => c !== '')).map((r) => `<tr>${r.map((c) => `<td>${esc(c)}</td>`).join('')}</tr>`).join('')}</tbody></table></div>${rows.length > 500 ? '<p class="muted small">Alleen de eerste 500 regels.</p>' : ''}`;
+}
+
+
+// Shortcut in the chat settings: a planned task (app/schedules.py) that has a bot update the chat's results.
+const REFRESH_TEXT = 'Werk de resultaten van deze chat bij volgens de intentie en de opdracht per resultaat. Zet daarna in één regel in de notities wat er veranderde (chat_notes_append); is er niets veranderd, zeg dat dan kort.';
+function refreshResultsDialog(chat) {
+  const bots = S.bots.filter((b) => !b.deleted_at);
+  if (!bots.length) { toast('Dit project heeft nog geen bots', true); return; }
+  const when = [['0 8 * * 1-5', 'Elke werkdag om 08:00'], ['0 8 * * *', 'Elke dag om 08:00'], ['0 8 * * 1', 'Elke maandag om 08:00'], ['0 8-18 * * 1-5', 'Elk uur (werkdagen 8-18)']];
+  dialog(`Resultaten van # ${chat.name} bijwerken`, `
+    <label class="field"><span>Bot</span><select name="bot">${bots.map((b) => `<option value="${b.id}">${esc(b.name)} (@${esc(b.handle)})</option>`).join('')}</select></label>
+    <label class="field"><span>Wanneer</span><select name="cron">${when.map(([c, l]) => `<option value="${c}">${esc(l)}</option>`).join('')}</select></label>
+    <label class="field"><span>Opdracht</span><textarea name="content" rows="4">${esc(REFRESH_TEXT)}</textarea>
+      <small>Een geplande opdracht: de bot draait namens jou. Je ziet en beheert hem onder Gepland.</small></label>`, {
+    ok: 'Plannen',
+    onOk: async (d) => {
+      const v = (n) => d.querySelector(`[name=${n}]`).value;
+      await api(`/api/chats/${chat.id}/schedules`, { method: 'POST', body: { bot_id: Number(v('bot')), cron: v('cron'), content: v('content').trim() } });
+      toast('Gepland');
+    },
+  });
 }

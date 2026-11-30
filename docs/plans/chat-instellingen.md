@@ -1,6 +1,6 @@
 # Plan: chatmenu met Instellingen en Resultaten
 
-Status: akkoord Ralf (30-11-2026). **Stap 1 gebouwd** (`app/chat_notes.py`, chatmenu en Instellingen in `app/static/app.js`); stap 2–4 nog niet. Bouwt voort op `docs/plans/chat-resultaat.md` (stap 1 gebouwd: `ChatDeliverable`, één per chat, menu *Resultaat…*).
+Status: akkoord Ralf (30-11-2026). **Alle vier stappen gebouwd** (stap 1: PR 97906; stap 2–4 samen in één PR). Bouwt voort op `docs/plans/chat-resultaat.md` (stap 1 gebouwd: `ChatDeliverable`, één per chat, menu *Resultaat…*).
 
 ## Besluiten (Ralf, 30-11-2026)
 1. **Term "Resultaat"** in de UI (meervoud "Resultaten"). Bouwt voort op het bestaande `ChatDeliverable`; in code en API blijft de naam `deliverable(s)`, zodat `deliverable_set` en bestaande data blijven werken.
@@ -51,7 +51,7 @@ Hernoemen, Werkitems, Gepland en Verwijderen gaan naar Instellingen.
 ## 5. Resultatenpagina (nieuwe tab)
 - Bovenaan staan de chatnaam, de intentie (ingeklapt), de laatste update en een link terug naar de chat.
 - Per deliverable is er een kaart of tab, afhankelijk van het soort:
-  - **URL** (app): knop Openen. Een iframe-voorbeeld alleen als de site dat toelaat.
+  - **URL** (app): knop Openen. (Geen iframe-voorbeeld: de meeste sites staan dat niet toe.)
   - **.md**: gerenderd met de bestaande markdown-renderer.
   - **.html** (bijvoorbeeld charts): in een `<iframe sandbox="allow-scripts">` **zonder** `allow-same-origin`. De content-endpoint stuurt daarbij `Content-Security-Policy: sandbox allow-scripts`; externe scripts (CDN) zijn toegestaan. Zo kan HTML van een bot geen sessie of API van de gebruiker misbruiken.
   - **.png/.svg/.drawio**: afbeelding (voor `.drawio` de PNG ernaast).
@@ -71,12 +71,17 @@ Hernoemen, Werkitems, Gepland en Verwijderen gaan naar Instellingen.
 - **Resultaten ↗** staat alleen in het menu als de chat een resultaat heeft. Tot stap 3 opent het dat ene resultaat in een nieuwe tab: markdown in Documenten, andere bestanden in Bestanden.
 - Instellingen toont resultaat, werkitems en Gepland als korte samenvatting, met een knop **Wijzigen…/Beheren…** die de bestaande dialoog opent. In stap 2 komt de resultatenlijst direct in het paneel.
 - `chat_notes_set` heeft goedkeuringsbeleid `always`, dus ook een bot met auto-approve vraagt het. `chat_notes_append` heeft `never`.
-- Bots zien de notities vanaf de nieuwste 2000 tekens. Notities zijn maximaal 20.000 tekens; bij een append vallen de oudste regels weg.
+- Bots zien de notities vanaf de nieuwste 2000 tekens.
+
+### Zo gebouwd in stap 2–4
+- **Stap 2:** `ChatDeliverable.chat_id` is niet meer uniek. De migratie bouwt de tabel in SQLite opnieuw op, met dezelfde rijen. Maximaal 20 resultaten per chat. `POST` met hetzelfde bestand of dezelfde link wijzigt het bestaande resultaat. Het oude `PUT/DELETE …/deliverable` werkt op het eerste resultaat. De chatlijst geeft `deliverables` (alle) en `deliverable` (het eerste, voor de pin met "+N").
+- **Stap 3:** de resultatenpagina is de view `results` van de app (`/?project=…&chat=…&view=results`); `/p/{project}/c/{chat}/resultaten` stuurt daarheen door. Een repobestand wordt gelezen zoals het in de gedeelde clone staat; de open PR die het wijzigt staat er nog niet bij.
+- **Stap 4:** de snelknop maakt een gewone geplande opdracht. Bij een merge die prwatch ziet, komt "PR … gemerged (datum)" in de notities, op naam van de bot. Lezen via `GET /api/v1/projects/{id}/chats/{cid}/info` en MCP-tool `chat_info`. Notities zijn maximaal 20.000 tekens; bij een append vallen de oudste regels weg.
 
 ## 7. Stappen (één PR per stap)
 1. ✅ **Menu en Instellingen**: velden `intent`/`notes`, info, verplaatste werkitems/gepland/verwijderen, intentie en notities in de prompt, tool `chat_notes_append`/`_set`.
-2. **Meerdere deliverables**: datamodel, API, sectie in Instellingen, uitbreiding van `deliverable_set`.
-3. **Resultatenpagina**: nieuwe tab, renderers, sandbox voor HTML.
-4. **Periodiek bijwerken**: snelknop in Gepland, automatische notitie bij een PR-merge, v1/MCP lezen.
+2. ✅ **Meerdere deliverables**: datamodel, API, sectie in Instellingen, uitbreiding van `deliverable_set`.
+3. ✅ **Resultatenpagina**: nieuwe tab, renderers, sandbox voor HTML.
+4. ✅ **Periodiek bijwerken**: snelknop in Gepland, automatische notitie bij een PR-merge, v1/MCP lezen.
 
 Tests per stap: API (rechten, migratie van bestaande `ChatDeliverable`), promptblok, sandboxheaders op `/content`, UI-screenshot van menu, instellingen en pagina.
