@@ -9,7 +9,7 @@ from sqlmodel import Session, select
 from . import db
 
 CHAT_TOOLS = {"list_chats", "read_chat", "post_chat", "request_secret", "schedule_create", "schedule_list",
-              "schedule_delete"}
+              "schedule_delete", "deliverable_set"}
 POST_LIMIT = 20_000  # characters per posted message
 DEFAULT_MESSAGES = 40
 MAX_MESSAGES = 200
@@ -62,6 +62,16 @@ CHAT_DEFINITIONS = [
         "on or paused).", {"chat": {"type": "string", "description": "only this chat (id or name)"}}, []),
     _fn("schedule_delete", "Delete a planned task by id. Only its creator or a project owner may.",
         {"id": {"type": "integer"}}, ["id"]),
+    _fn("deliverable_set", "Set or change the result of this chat: the one file the chat delivers and keeps up to "
+        "date, like a cost overview, documentation, a diagram or a report. It is pinned at the top of the chat and "
+        "every bot turn here gets its brief. Propose one yourself when the work here produces such a file. A file "
+        "under repos/<repo>/ is a repo file, changed through pull requests.",
+        {"title": {"type": "string", "description": "short name, e.g. Kostenoverzicht Azure"},
+         "path": {"type": "string", "description": "file relative to /workspace, e.g. reports/kosten.md or "
+                                                   "repos/teambots/docs/specs/x.md"},
+         "brief": {"type": "string", "description": "what it must contain and where the data comes from (max 2000 "
+                                                    "characters): the instruction for every update"}},
+        ["title", "path"]),
 ]
 
 
@@ -221,4 +231,10 @@ def execute_chat(ctx, name: str, args: dict) -> str | None:
             return request_secret(session, ctx, args)
         if name.startswith("schedule_"):
             return _schedule_tool(session, ctx, name, args)
+        if name == "deliverable_set":
+            from . import deliverables
+            d = deliverables.set_(session, session.get(db.Chat, ctx.chat.id), session.get(db.User, ctx.requester.id),
+                                  args.get("title", ""), args.get("path", ""), args.get("brief", ""),
+                                  by_bot=session.get(db.Bot, ctx.bot.id))
+            return f"resultaat van deze chat: {d.title}, /workspace/{d.path}"
         return read_chat(session, ctx.project.id, args)
