@@ -225,6 +225,10 @@ chmod 600 /etc/teambots/app.env
 cd /opt/teambots
 az login --identity -o none
 az acr login -n $ACR -o none
+# Every release leaves an app image (~380 MB) behind; without this the disk fills up in about a week and pull or
+# up hangs until the run command times out. Removes only images no container uses (running or stopped) that are
+# older than 3 days, so the last releases stay for a quick rollback; ACR keeps every tag.
+docker image prune -af --filter until=72h >/dev/null || true
 docker compose pull -q
 docker pull -q $ACR_SERVER/teambots-sandbox:$SANDBOX_TAG
 sh /opt/teambots/sandbox-net.sh
