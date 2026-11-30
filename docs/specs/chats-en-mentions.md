@@ -40,7 +40,8 @@ In de zijbalk en rechtsboven in een open chat:
 | Werkitems… / Issues… | elk lid, alleen met repo-koppeling | Werkitems of issues koppelen ([werkitems.md](werkitems.md)) |
 | Gepland | elk lid | Geplande opdrachten in deze chat ([besluit 025](../decisions/025-geplande-opdrachten.md)) |
 | Archiveren / Terughalen | elk lid | Zie hieronder |
-| Verwijderen | wie de chat toevoegde, en eigenaars | Zie hieronder |
+| Resultaat… | elk lid | Het bestand dat de chat oplevert, zie hieronder |
+| Verwijderen | wie de chat toevoegde, en eigenaars; alleen bij een gearchiveerde chat | Zie hieronder |
 
 ### Bericht schrijven
 - Het tekstvak onderaan: **Enter** verstuurt, **Shift+Enter** geeft een nieuwe regel. De hint eronder zegt "Bots reageren alleen op @naam", of, met automatische @mention aan, "Zonder @ kiest TeamBots zelf een ontvanger als het zeker genoeg is".
@@ -138,7 +139,16 @@ Ook berichten die via de MCP-tool `chat_post` binnenkomen, gaan door deze stap (
 | Gekoppelde werkitems | blijven gevolgd; melding als er nog een open staat | worden niet meer gevolgd |
 | Terug te draaien | ja, **Terughalen** (elk lid) | nee, niet via de app |
 
+Verwijderen kan alleen bij een **gearchiveerde** chat (commit `9bc67f1`, 30-11): eerst archiveren, dan verwijderen. De archieflijst in de zijbalk klapt in en uit zonder te verspringen.
+
 Wie in een chat zit die een ander verwijdert, gaat naar de eerste actieve chat.
+
+### Resultaat van een chat
+Een chat kan optioneel **één resultaat** hebben: het bestand dat de chat oplevert en bijhoudt, zoals een kostenoverzicht, documentatie of een diagram ([plan](../plans/chat-resultaat.md), commit `2955893`, 30-11).
+- Een resultaat heeft een titel, een pad in `/workspace` en een opdracht (wat erin moet, waar de gegevens vandaan komen).
+- Het staat als 🎯-pin in de chatkop en opent zoals een link in de chat: `.drawio` in de editor, `.md` in Documenten, de rest in Bestanden.
+- Instellen of wijzigen: via het chatmenu > *Resultaat…* (elk lid), of door een bot met de tool `deliverable_set`. Een bot mag dat ook ongevraagd doen als hij ziet dat de chat iets oplevert; dat geeft een goedkeuringskaart, tenzij de bot automatisch goedkeurt.
+- Elke botbeurt in de chat krijgt titel, pad en opdracht in de prompt en werkt het bestand bij als zijn werk het raakt. Een bestand onder `repos/<repo>/` gaat via branch en PR.
 
 ### Live bijwerken
 De browser houdt per open project een live-verbinding (Server-Sent Events) open. Nieuwe berichten, gewijzigde berichten (een goedkeuring, een gekozen ontvanger), voortgang van beurten, mentions, gelezen-meldingen en wijzigingen aan chats, bots, leden en het project komen direct binnen. De server stuurt elke 20 seconden een hartslag, zodat Azure de verbinding niet na 4 minuten stilte sluit. Na herverbinden, of als een slapende telefoon of laptop weer wakker wordt, haalt de pagina de stand opnieuw op, want events die tijdens de onderbreking kwamen, zijn verloren. Een verwijderd lid of een gearchiveerd project sluit de stroom.
@@ -149,6 +159,7 @@ De browser houdt per open project een live-verbinding (Server-Sent Events) open.
 |---|---|---|
 | Bericht in een gearchiveerde chat | 409 | Deze chat is gearchiveerd |
 | Leeg bericht, lege chatnaam | 400 | Leeg bericht / Naam is verplicht |
+| Verwijderen van een chat die niet gearchiveerd is | 409 | Archiveer de chat eerst; alleen een gearchiveerde chat kan verwijderd worden |
 | Verwijderen door een ander lid | 403 | Alleen wie de chat heeft toegevoegd of een eigenaar van het project mag deze chat verwijderen |
 | Verwijderde chat openen | 404 | Chat niet gevonden |
 | Ontvanger kiezen door een ander dan de schrijver | 403 | Alleen wie het bericht schreef kan kiezen voor wie het is |
@@ -162,7 +173,7 @@ De browser houdt per open project een live-verbinding (Server-Sent Events) open.
 - **Chats van voor 23-11** hebben geen `created_by`; alleen een eigenaar kan ze verwijderen (ook *algemeen* in oudere projecten).
 - **Elke `@`** blokkeert de automatische mention, ook een handle die niet bestaat.
 - **Bots en vragen.** Alleen het eindantwoord van een bot opent vragen; een bericht via `post_chat` niet. Een verwijderde bot gaat niet verder op een antwoord.
-- **Goedkeuringskaarten** verschijnen alleen als de server `TB_APPROVALS=1` heeft (standaard uit sinds commit `e4eef24`; in deze omgeving aan, commit `7303345`). Zonder kaarten zijn er ook geen goedkeuringsbadges.
+- **Goedkeuringskaarten** verschijnen alleen als de server `TB_APPROVALS=1` heeft (standaard uit sinds commit `e4eef24`; sinds 30-11-2026 ook in productie uit, PR 97887). Zonder kaarten zijn er ook geen goedkeuringsbadges.
 - **Lengte van de chat in beeld.** Bij openen laadt de pagina de laatste 200 berichten. Een link naar een ouder bericht geeft de melding "Dat bericht staat niet (meer) in de laatste 200 berichten van deze chat". De API geeft per keer maximaal 200 berichten, oudere met `before`.
 
 ## Configuratie
@@ -187,6 +198,7 @@ De drempels zijn te ijken met `python -m app.eval_router` (haalt de `@` uit best
 - `app/router.py`: `suggest`, `build_request`, `decide`, `options`, `SUGGEST_MIN`, `HISTORY_MESSAGES`, `GENERAL`. `app/decision.py`: `choose`. `app/eval_router.py`.
 - `app/events.py`, `app/api/events.py`: `GET /api/projects/{id}/events` (SSE), `HEARTBEAT_SECONDS = 20`.
 - `app/coding.py`: `REMOVE_WORKTREES`, `remove_worktrees`.
+- `app/deliverables.py`: resultaat per chat (`set_`, `clear`, `prompt`); `db.ChatDeliverable`; endpoints `PUT/DELETE /api/chats/{id}/deliverable`.
 - `app/db.py`: `Chat` (`created_by`, `archived_at`, `deleted_at`), `Message` (`kind`: text, step, approval, error, relogin, notice, secret_request; `meta.auto_mention`, `meta.mention_options`), `Mention` (`read_at`), `Question` (`user_id`, `requester_id`, `answered_at`), `Project.auto_mention`.
 - `app/static/app.js`: `md`, `mdBlocks`, `mdRow`, `inline`, `EMOTICONS`, `wsImage`, `wsDiagram`, `wsFile`, `docLink`, `renderComposer` (thumbnails, `@`-lijst, `emojify`, drafts), `renderMessages`, `renderStep`, `renderMessage`, `mentionPicker`, `markAutoMention`, `chatMenu`, `archiveChatDialog`, `deleteChatDialog`, `onEvent`, `connectEvents`, `resync`, `syncUnread`, `markRead`, `renderAutoMention`.
 - Endpoints: `GET/POST /api/projects/{id}/chats`, `PATCH/DELETE /api/chats/{id}`, `POST/DELETE /api/chats/{id}/archive`, `POST /api/chats/{id}/read`, `GET/POST /api/chats/{id}/messages`, `POST /api/messages/{id}/mention`, `GET /api/chats/{id}/turns`, `POST /api/approvals/{id}`, `POST /api/turns/{id}/stop`.

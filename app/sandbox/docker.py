@@ -281,8 +281,9 @@ class DockerSandbox:
                                       "auth_header_b64": base64.b64encode(auth_header.encode()).decode()}, 700)
         return ExecResult(**r)
 
-    async def read_file(self, project_id, path) -> bytes:
-        return base64.b64decode((await self._post("/read", {"project_id": project_id, "path": path}))["data_b64"])
+    async def read_file(self, project_id, path, shared=False) -> bytes:
+        r = await self._post("/read", {"project_id": project_id, "path": path, "shared": shared})
+        return base64.b64decode(r["data_b64"])
 
     async def write_file(self, project_id, path, data) -> None:
         await self._post("/write", {"project_id": project_id, "path": path,

@@ -7,7 +7,7 @@ from pydantic import BaseModel
 from sqlalchemy import func
 from sqlmodel import Session, select
 
-from .. import access, agent, auth, db, events, router as mention_router, tools, workitems
+from .. import access, agent, auth, db, deliverables, events, router as mention_router, tools, workitems
 from ..auth import current_user
 
 log = logging.getLogger(__name__)
@@ -31,13 +31,19 @@ class DecisionIn(BaseModel):
     decision: str
 
 
+class DeliverableIn(BaseModel):
+    title: str
+    path: str
+    brief: str = ""
+
+
 class WorkItemIn(BaseModel):
     ref: str  # AB#123, 123, repo#12 or the item's link
 
 
 def can_delete(session: Session, c: db.Chat, user: db.User) -> bool:
-    """Only whoever added the chat, or an owner of the project, may delete it."""
-    return c.created_by == user.id or access.is_owner(session, user, c.project_id)
+    """Only an archived chat can be deleted, and only by whoever added it or an owner of the project."""
+    return c.archived_at is not None and (c.created_by == user.id or access.is_owner(session, user, c.project_id))
 
 
 def mention_filter(user: db.User, chat_ids: list[int], unread_only: bool = True) -> list:
@@ -72,12 +78,18 @@ def live_turns(session: Session, chat_ids: list[int]) -> dict[int, list[int]]:
 
 
 def chat_out(session: Session, c: db.Chat, user: db.User, unread: int = 0, live: list[int] | None = None,
-             owner: bool | None = None, items: list[dict] | None = None) -> dict:
-    deletable = (c.created_by == user.id or owner) if owner is not None else can_delete(session, c, user)
+             owner: bool | None = None, items: list[dict] | None = None, result: dict | None | bool = False) -> dict:
+    if owner is not None:
+        deletable = c.archived_at is not None and (c.created_by == user.id or owner)
+    else:
+        deletable = can_delete(session, c, user)
     if items is None:
         items = workitems.chat_items(session, [c.id]).get(c.id, [])
+    if result is False:
+        result = deliverables.out(deliverables.get(session, c.id))
     return {"id": c.id, "name": c.name, "created_by": c.created_by, "archived": c.archived_at is not None,
-            "can_delete": deletable, "unread": unread, "live_turns": live or [], "work_items": items}
+            "can_delete": deletable, "unread": unread, "live_turns": live or [], "work_items": items,
+            "deliverable": result}
 
 
 def chats_out(session: Session, p: db.Project, user: db.User) -> list[dict]:
@@ -87,8 +99,9 @@ def chats_out(session: Session, p: db.Project, user: db.User) -> list[dict]:
     unread, live = unread_mentions(session, user, ids), live_turns(session, ids)
     owner = access.is_owner(session, user, p.id)
     items = workitems.chat_items(session, ids)
-    return [chat_out(session, c, user, unread.get(c.id, 0), live.get(c.id), owner, items.get(c.id, []))
-            for c in rows]
+    results = deliverables.chat_deliverables(session, ids)
+    return [chat_out(session, c, user, unread.get(c.id, 0), live.get(c.id), owner, items.get(c.id, []),
+                     results.get(c.id)) for c in rows]
 
 
 @router.get("/projects/{project_id}/chats")
@@ -127,8 +140,10 @@ def rename_chat(chat_id: int, body: ChatIn, user: db.User = Depends(current_user
 @router.delete("/chats/{chat_id}")
 async def delete_chat(chat_id: int, user: db.User = Depends(current_user), session: Session = Depends(db.get_session)):
     """Soft delete, like bots: the chat disappears for everyone; its messages stay in the database.
-    Only whoever added the chat, or an owner of the project, may delete it."""
+    Only an archived chat, and only by whoever added it or an owner of the project."""
     c, p = access.member_chat(session, user, chat_id)
+    if c.archived_at is None:
+        raise HTTPException(409, "Archiveer de chat eerst; alleen een gearchiveerde chat kan verwijderd worden")
     if not can_delete(session, c, user):
         raise HTTPException(403, "Alleen wie de chat heeft toegevoegd of een eigenaar van het project mag deze chat verwijderen")
     c.deleted_at = db.now()
@@ -364,4 +379,25 @@ async def stop_turn(turn_id: int, user: db.User = Depends(current_user), session
         raise HTTPException(404, "Beurt niet gevonden")
     access.member_chat(session, user, turn.chat_id)
     await agent.stop(session, turn)
+    return {"ok": True}
+
+
+@router.put("/chats/{chat_id}/deliverable")
+def set_deliverable(chat_id: int, body: DeliverableIn, user: db.User = Depends(current_user),
+                    session: Session = Depends(db.get_session)):
+    """Sets or changes the chat's result (deliverables.py); every member may, like linking a work item."""
+    c, p = access.member_chat(session, user, chat_id)
+    try:
+        return deliverables.out(deliverables.set_(session, c, user, body.title, body.path, body.brief))
+    except ValueError as e:
+        raise HTTPException(409 if c.archived_at else 400, str(e))
+
+
+@router.delete("/chats/{chat_id}/deliverable")
+def clear_deliverable(chat_id: int, user: db.User = Depends(current_user), session: Session = Depends(db.get_session)):
+    c, p = access.member_chat(session, user, chat_id)
+    try:
+        deliverables.clear(session, c, user)
+    except ValueError as e:
+        raise HTTPException(404, str(e))
     return {"ok": True}

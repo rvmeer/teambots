@@ -25,7 +25,7 @@ Het oorspronkelijke ontwerp van 20-11 staat in [../superpowers/specs/2026-11-20-
 | **Bot** | Een AI-teamlid met naam, `@handle`, instructies en model. Een **chat-bot** gebruikt de eigen tool-loop van TeamBots; een **coding-bot** draait Claude Code in de projectcomputer. |
 | **Aanspreker** | De persoon wiens bericht een bot start. Zijn token wordt gebruikt voor DevOps en git, en hij keurt de acties goed. Beantwoordt een ander een vraag van de bot, dan handelt in die beurt degene die antwoordde. |
 | **Beurt** (turn) | Eén run van een bot naar aanleiding van een bericht: van het lezen van de chat tot het eindantwoord, met de tool-aanroepen ertussen. |
-| **Goedkeuring** | Een kaart in de chat waarmee de aanspreker een actie eenmalig of altijd toestaat, of weigert. Staat aan met `TB_APPROVALS=1` (zo in productie). |
+| **Goedkeuring** | Een kaart in de chat waarmee de aanspreker een actie eenmalig of altijd toestaat, of weigert. Staat aan met `TB_APPROVALS=1`; sinds 30-11-2026 staat dat ook in productie uit. |
 | **Projectcomputer** | De container `tb-p<id>` van een project met `/workspace`, een terminalsessie per bot per chat, een browser en scherm, en eventueel SSH voor VS Code. |
 | **Bridge** | Het deel van de app dat alleen vanuit het sandbox-netwerk bereikbaar is: de modelproxy en MCP-server waarmee coding-bots modellen en TeamBots-tools gebruiken zonder zelf geheimen te hebben. |
 | **Git-worker** | Een kortlevende container per git-actie die het token van de aanspreker via stdin krijgt, zodat tokens nooit in de projectcomputer komen. |

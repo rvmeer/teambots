@@ -140,7 +140,7 @@ Wat de bot op GitHub mag, is altijd het kleinste van drie dingen: de repo zit in
 | Wat | Waar | Betekenis |
 |---|---|---|
 | `TB_DEVOPS_ORG` | omgeving | standaardorganisatie voor DevOps (`ictnv`) |
-| `TB_APPROVALS` | omgeving | `1`: goedkeuringskaarten voor `scm_api`-schrijfacties en pushes (standaard uit in de code, aan via `deploy.sh`) |
+| `TB_APPROVALS` | omgeving | `1`: goedkeuringskaarten voor `scm_api`-schrijfacties en pushes (standaard uit, sinds 30-11-2026 ook in productie) |
 | `TB_SCM_URL_PREFIXES` | omgeving van sandboxd | git-hosts waar een token heen mag (standaard `https://dev.azure.com/,https://github.com/`; alleen https) |
 | `TB_PUBLIC_URL` | omgeving | basis voor de callback-URL `…/auth/github/callback` |
 | `teambots-github-client-id`, `teambots-github-app-slug`, `teambots-github-client-secret` | Key Vault | de GitHub App; zonder client-id is GitHub verborgen. `TB_GITHUB_CLIENT_ID` en `TB_GITHUB_APP_SLUG` overschrijven de eerste twee |

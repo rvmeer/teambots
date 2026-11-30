@@ -33,7 +33,9 @@ ws = os.path.realpath(os.getcwd())
 target = os.path.realpath(os.path.join(ws, sys.argv[1]))
 if target != ws and not target.startswith(ws + os.sep):
     print("OUTSIDE"); sys.exit(3)
-if not os.path.exists(target):
+secrets = os.path.join(ws, ".secrets")
+def secret(p): return p == secrets or p.startswith(secrets + os.sep)
+if not os.path.exists(target) or secret(target):  # the project secrets never show (also not through a symlink)
     print("MISSING"); sys.exit(4)
 if not os.path.isdir(target):
     st = os.stat(target)
@@ -46,6 +48,8 @@ for name in sorted(os.listdir(target), key=lambda n: n.lower())[:int(sys.argv[2]
     except OSError:  # a broken symlink
         out.append({"name": name, "is_dir": False, "size": 0, "mtime": 0, "link": True}); continue
     real = os.path.realpath(full)
+    if secret(real):
+        continue
     out.append({"name": name, "is_dir": os.path.isdir(full), "size": st.st_size if not os.path.isdir(full) else 0,
                 "mtime": st.st_mtime, "link": os.path.islink(full),
                 "outside": real != ws and not real.startswith(ws + os.sep)})
@@ -119,7 +123,7 @@ async def tree_file(project_id: int, path: str, download: bool = False, user: db
     if s["size"] > (MAX_DOWNLOAD_BYTES if download else MAX_VIEW_BYTES):
         raise HTTPException(413, "Bestand is te groot om te tonen" if not download else "Bestand is te groot")
     try:
-        data = await get_sandbox().read_file(project_id, s["path"])
+        data = await get_sandbox().read_file(project_id, s["path"], shared=True)
     except ValueError:
         raise HTTPException(400, "Pad mag niet buiten /workspace gaan")
     except FileNotFoundError:

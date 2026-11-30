@@ -27,6 +27,9 @@ Praten met een bot in een chat, als een telefoongesprek. Een spraakmodel (GPT-Li
 5. **Delegeren.** Wil GPT-Live iets van de bot, dan wacht de app 0,8 s op de laatste woorden van het transcript en zet wat de persoon zei als **hun bericht** in de chat: `@bot <tekst>` met 🎙 (`meta.via.client = "spraak"`). Is er niets verstaan, dan is de tekst "(niet verstaan)". Daarna start een gewone beurt van de bot met `Turn.voice = true`. In de geschiedenis van de bot staat zo'n bericht als "(via spraak)".
 6. **Antwoord.** De app wacht tot de beurt klaar is en geeft het laatste tekst- of foutbericht van die beurt aan GPT-Live (`session.commentary.append`), dat het uitspreekt. Langer dan ~1800 tekens: de eerste 1800 tekens plus "Het volledige antwoord staat in de chat". Geen antwoord: "De bot gaf geen antwoord."; gestopt zonder bericht: "De bot is gestopt."; na 15 minuten: "Dit duurt langer dan verwacht; het antwoord komt in de chat."
 7. **Ophangen** (of naar een andere chat gaan) sluit de verbinding, niet de beurten: die lopen door en hun antwoord komt gewoon in de chat.
+8. **Ophangen via spraak.** Een korte laatste zin als "hang maar op" of "stop het gesprek" (max 8 woorden, `voice.wants_hangup`) beeindigt het gesprek: GPT-Live zegt "Tot ziens!", na 3 s sluit de app de sessie en de balk verdwijnt. Een langere zin die over ophangen gaat, telt niet. GPT-Live krijgt bij client-delegatie geen functies, dus de app leest zelf het transcript; zo'n zin wordt nooit een beurt van de bot (commit `ed04769`).
+
+**De balk** toont een niveaumeter 🎤▮▮▮▯▯ met als tooltip de naam van de microfoon. Een klik erop kiest een andere microfoon; die keuze onthoudt de browser. Er komen meldingen bij geen geluid, microfoon uit, geluid uit in de browser, of geen antwoord binnen 10 s (commits `3b4f5d5`, `7980d80`).
 
 Wat GPT-Live zelf zegt zonder te delegeren (smalltalk, bevestigen) komt niet in de chat. Meerdere delegaties in één gesprek kunnen tegelijk openstaan; ze komen als losse beurten in de wachtrij van die bot in die chat.
 
@@ -40,6 +43,7 @@ Wat GPT-Live zelf zegt zonder te delegeren (smalltalk, bevestigen) komt niet in 
 
 - **Toegang:** de websocket weigert (code 1008) als de origin niet de eigen site is, de gebruiker geen lid is, spraak uit staat, de chat gearchiveerd is, of de bot niet (meer) bij het project hoort. De browser toont dan "Spraak staat niet aan voor dit project".
 - **Wie handelt:** de spreker is de afzender van het bericht en handelt in de beurt ([besluit 004](../decisions/004-handelen-namens-de-aanspreker.md)): DevOps en git met diens token. Elk gesproken bericht noemt de bot met `@`, dus het is een nieuwe taak en sluit open vragen van die bot aan de spreker.
+- **Geen transcript:** delegeert GPT-Live zonder dat er tekst van de persoon binnenkomt (de app wacht max 4 s), dan vraagt het om te herhalen; de bot krijgt geen lege opdracht.
 - **Fouten:** een fout van GPT-Live gaat als melding naar de browser; valt de verbinding weg, dan meldt de app "Spraak gestopt: ..." en sluit hij.
 - **Herstart van de app:** de websocket valt weg; de beurten zelf worden hervat zoals elke beurt ([besluit 021](../decisions/021-beurten-overleven-een-herstart.md)), hun antwoord komt in de chat maar niet meer als spraak.
 - **Capaciteit:** de deployment heeft capaciteit 10, het maximum van de subscription in die regio ([8618]); veel gelijktijdige sprekers kunnen tegen het quotum lopen.

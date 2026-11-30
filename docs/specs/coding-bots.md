@@ -61,6 +61,14 @@ De bridge is een tweede HTTP-server in het app-proces (poort 8091), alleen berei
 - Git weigert een branch die al in een andere worktree (een andere chat) staat; `tb-worktree` meldt dat en verandert niets. Bestaat de worktree van deze chat en repo al op een andere branch, dan weigert het ook; de bot wisselt daar zelf van branch.
 - Commits in de worktree staan ook in `repos/<repo>` (gedeelde objecten en refs), dus `scm_push` en `scm_fetch` op die repo werken gewoon. Pushen gaat altijd via `scm_push` met het token van wie handelt; de bot heeft geen eigen git-credentials.
 
+### Niet wachten op builds
+
+Een coding-bot wacht niet op builds, pipelines, deploys of autocomplete ([besluit 032](../decisions/032-bots-wachten-niet-op-builds.md), 30-11). Aanleiding: een bot draaide `sleep 290` en `sleep 420` om op een build te wachten, terwijl de PR al gemerged was; voor het team leek hij te hangen.
+- De systeemprompt verbiedt `sleep` en polling langer dan 30 s (`MAX_WAIT_SECONDS`). Een PreToolUse-hook op Bash (`NO_WAIT_HOOK`, via `--settings`) weigert zo'n commando en `tail -f /dev/null`, met de reden erbij. Hooks uit de projectconfig blijven werken.
+- De bot meldt dat autocomplete aan staat en beeindigt zijn beurt.
+- **Wekken:** een schrijvende `scm_api`-call die een open PR aanmaakt of wijzigt, maakt een `PrWatch` voor die bot en chat (`app/prwatch.py`). Elke 60 s kijkt TeamBots met het token van de aanspreker naar de PR. Bij een merge komt één wekbericht; bij een mislukte build één per build, max 5 keer. Een afgebroken PR of een watch van 7 dagen oud stopt zonder bericht.
+- Het wekbericht is een bericht van die persoon met `@bot` en het label 🔔 *PR*, zoals bij een geplande opdracht. Loopt de bot in die chat nog, dan wacht het wekbericht tot de beurt klaar is.
+
 ### Goedkeuringen
 
 | Situatie | Claude Code-tools (Bash, Edit, ...) | TeamBots-tools via MCP |
@@ -94,7 +102,7 @@ De kaart gaat naar wie in de beurt handelt. Een aanroep die op een kaart wacht, 
 | Automatisch goedkeuren, Repo's gebruiken, Mijn pushes automatisch toestaan | bot-scherm | zie [bots.md](bots.md) |
 | Coding-runs tegelijk | Instellingen (eigenaar) | advies op basis van geheugen |
 | Geheugen | Beheer (admins) | 2 GB |
-| `TB_APPROVALS` | app | uit in de code, `1` via `scripts/deploy.sh` |
+| `TB_APPROVALS` | app | uit, sinds 30-11-2026 ook in productie |
 | `TB_BRIDGE`, `TB_BRIDGE_PORT`, `TB_BRIDGE_URL` | app | compose: `1`, 8091, `http://172.30.0.1:8091` |
 
 Omgeving van claude (`app/coding.py`): `CLAUDE_CONFIG_DIR`, `CLAUDE_CODE_USE_FOUNDRY=1`, `ANTHROPIC_FOUNDRY_BASE_URL=<bridge>/anthropic`, `ANTHROPIC_FOUNDRY_API_KEY=<token van de beurt>`, `ANTHROPIC_MODEL` en de drie `ANTHROPIC_DEFAULT_*_MODEL` op het model van de bot, `MCP_TOOL_TIMEOUT` en `CLAUDE_CODE_MCP_TOOL_IDLE_TIMEOUT` op 90 minuten, `DISABLE_AUTOUPDATER`, `DISABLE_TELEMETRY`, `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC`, `CLAUDE_CODE_ENABLE_TODO_TOOLS`, en voor `tb-worktree` `TB_WORKSPACE`, `TB_CHAT_ID`, `TB_BOT_HANDLE`.
@@ -129,6 +137,8 @@ Omgeving van claude (`app/coding.py`): `CLAUDE_CONFIG_DIR`, `CLAUDE_CODE_USE_FOU
 Chats: *claude code (coding bots)* [167], [181], [200]; *concurrency* [416], [424], [458], [465], [508], [716], [734], [740], [746], [747]; *code bot streaming* [394], [413], [537]; *branch names* [2642], [2666], [3146]; *@code 4/4 waarom zit ik ergens op te wachten ?* [4073], [4081]; *permissies vragen* [3179]; *azure to github?* [361], [2976]; *Learning* [7709], [7726]; *Skills* [4527].
 
 ## Open punten
+
+- **Vangnet en stopknop** ([besluit 032](../decisions/032-bots-wachten-niet-op-builds.md)): een vangnet voor een beurt die lang alleen wacht, en een stopknop per lopende beurt, zijn nog niet gebouwd.
 
 - **Duidelijkere wachttekst** ("4 van 4 bezig, max. 4 in dit project") en links naar de runs die de plekken bezetten zijn bedacht maar op verzoek van @koen niet gebouwd ([4073], [4081]).
 - **Doortypen tijdens een beurt** (fase 2 van [besluit 008](../decisions/008-parallel-per-chat-en-worktrees.md)): een klein model bepaalt of een nieuw bericht *stop*, *toevoegen* of *erna* betekent (idee @koen, chat *concurrency* [313]). Niet gebouwd.

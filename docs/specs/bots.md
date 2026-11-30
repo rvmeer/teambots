@@ -14,6 +14,14 @@ Een bot is een AI-teamlid van een project. Je spreekt hem aan met `@handle` in e
 
 ## Wat het doet
 
+### Persoonlijke bots (achter vlag)
+
+Met `TB_GITHUB_MODELS=1` kan een lid naast de projectbots een **persoonlijke bot** maken ([besluit 031](../decisions/031-persoonlijke-bots.md), [plan](../plans/persoonlijke-bots.md)). Die draait op GitHub-modellen (`github:<publisher>/<model>`) van het eigen GitHub-account van de eigenaar ([besluit 030](../decisions/030-github-models-op-eigen-account.md)), dus het project betaalt er niet voor.
+- Alleen de eigenaar ziet hem in de lijst, stelt hem in en verwijdert hem; voor anderen geeft de API 404.
+- Alleen de eigenaar zet hem aan het werk: een `@handle` van een ander start niets, ook niet via een andere bot of een open vraag, tenzij de eigenaar die keten begon. Automatische mentions en spraak bieden hem ook alleen de eigenaar aan.
+- Iedereen ziet zijn antwoorden in de chat, met van wie hij is.
+- Projectbots kunnen geen GitHub-model kiezen. Persoonlijke coding-bots (Copilot CLI in een eigen container per persoon) zijn ontworpen maar nog niet gebouwd.
+
 ### Wanneer een bot start
 
 Een bot werkt alleen in een **beurt**, en een beurt start alleen door een bericht in een chat:
@@ -170,7 +178,8 @@ Omgevingsvariabelen (app):
 
 | Variabele | Standaard | Betekenis |
 |---|---|---|
-| `TB_APPROVALS` | uit (`scripts/deploy.sh` zet `1`) | goedkeuringskaarten aan |
+| `TB_APPROVALS` | uit (sinds 30-11-2026 ook in productie) | goedkeuringskaarten aan |
+| `TB_GITHUB_MODELS` | uit | persoonlijke bots op GitHub-modellen ([031](../decisions/031-persoonlijke-bots.md), [030](../decisions/030-github-models-op-eigen-account.md)) |
 | `TB_MAX_STEPS` | 40 | model-aanroepen per beurt van een chat-bot |
 | `TB_FOUNDRY_ENDPOINT`, `TB_FOUNDRY_RESOURCE_ID` | `tandi-openai` | Foundry-resource en de ARM-id voor de modellijst |
 | `TB_MODELS` | leeg | vaste modellijst in plaats van ARM (tests, lokaal) |
@@ -201,6 +210,9 @@ Omgevingsvariabelen (app):
 | `6c74be8` | 23-11 | pushes naar feature-branches zonder goedkeuring, per persoon per bot |
 | `51705a9`, `6141330`, `f73328b` | 24-11 | wie antwoordt handelt; `@bot` sluit open vragen; bericht aan een persoon is geen antwoord |
 | `e4eef24`, `7303345` | 26-11 | `TB_APPROVALS` standaard uit; in productie aan via de uitrol |
+| PR 97887 | 30-11 | `TB_APPROVALS` ook in productie uit (besluit Koen: de kaarten voor `scm_api`-schrijfacties hielden het werk op) |
+| `589ca35`, `2f8a365` | 28/30-11 | Achter `TB_GITHUB_MODELS`: GitHub-modellen en persoonlijke bots |
+| `2955893` | 30-11 | Tool `deliverable_set`: resultaat per chat ([chats-en-mentions.md](chats-en-mentions.md)) |
 | `13455ec`, `59e9f5d` | 26-11 | `list_chats`/`read_chat`; `post_chat` en bots die elkaar starten |
 | `dba6c53` | 27-11 | `@` alleen als de bot iets moet doen |
 | `c19246e` | 27-11 | beurten overleven een herstart |
@@ -210,7 +222,7 @@ Chats: *azure to github?* [84], [361], [950], [951], [1005], [3370], [3371], [35
 
 ## Open punten
 
-- **Standaard voor `TB_APPROVALS`.** Code uit, productie aan via `scripts/deploy.sh`; het team heeft nog niet besloten ([6421]). Het voorstel van @opus (alleen nog vragen bij een push naar `main`/`master`, een DELETE en het mergen van een PR, `auto_approve`/"Altijd toestaan"/PushAllow weg) is niet gebouwd ([2600]).
+- **Standaard voor `TB_APPROVALS`.** Sinds 30-11-2026 uit, ook in productie (PR 97887, [besluit 005](../decisions/005-goedkeuringsniveaus.md)). Aanzetten kan met `TB_APPROVALS=1 ./scripts/deploy.sh`. Het voorstel van @opus (alleen nog vragen bij een push naar `main`/`master`, een DELETE en het mergen van een PR, `auto_approve`/"Altijd toestaan"/PushAllow weg) is niet gebouwd ([2600]).
 - **Uitleg bij "Commando's automatisch goedkeuren"** noemt alleen terminal-commando's en bestanden. In werkelijkheid geldt het voor alle tools van niveau `default`: ook de browsertools, `screen`, `schedule_delete`, `work_item_note`, schrijvende tools van externe MCP-servers en alle tools van Claude Code. Met `TB_APPROVALS` uit doet het vinkje niets.
 - **"Altijd toestaan" bij niveau `default`** geldt daarna voor iedereen die de bot in die chat aanspreekt, niet alleen voor wie klikte.
 - **Spraak en ketens:** een beurt die via spraak startte vraagt niets, maar een bot die hij start wel; een `schedule_create` in een spraakbeurt gaat zonder kaart ([spraak.md](spraak.md)).
