@@ -1259,6 +1259,11 @@ async function startVoice(bot) {
     else if (e.type === 'working') V.status = `${bot.name} is bezig…`;
     else if (e.type === 'answered') V.status = 'luistert';
     else if (e.type === 'error') toast(e.message || 'Fout bij spraak', true);
+    else if (e.type === 'hangup') { // hung up by voice: let the goodbye finish playing, then close as the button does
+      V.status = 'opgehangen'; const ctx = V.ctx; const left = ctx ? Math.max(0, V.next - ctx.currentTime) : 0;
+      if (V.ws === ws) V.ws = null;
+      setTimeout(() => { V.ws = ws; stopVoice(); toast('Opgehangen'); }, Math.min(left, 5) * 1000);
+    }
     renderVoiceBar();
   };
   ws.onclose = (ev) => {
