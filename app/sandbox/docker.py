@@ -24,6 +24,8 @@ RUNNING_CACHE_SECONDS = 10
 _running: dict[int, float] = {}  # project id -> when it was last seen running
 _memory_gb: dict[int, int] = {}  # project id -> memory in GB, sent by the app (default 2)
 _ensure_locks: dict[int, asyncio.Lock] = defaultdict(asyncio.Lock)  # one docker run per project at a time
+_personal_running: dict[tuple[int, int], float] = {}  # (project id, user id) -> when last seen running
+_personal_locks: dict[tuple[int, int], asyncio.Lock] = defaultdict(asyncio.Lock)
 
 
 async def docker(args: list[str], stdin: bytes | None = None, timeout: float = 60) -> ExecResult:
@@ -44,6 +46,14 @@ def _name(project_id: int) -> str:
     if project_id <= 0:
         raise ValueError("ongeldig project")
     return f"tb-p{project_id}"
+
+
+def _personal_name(project_id: int, user_id: int) -> str:
+    """The personal computer of a person in a project (personal bots, besluit 031)."""
+    user_id = int(user_id)
+    if user_id <= 0:
+        raise ValueError("ongeldige gebruiker")
+    return f"{_name(project_id)}-u{user_id}"
 
 
 def _image() -> str:
@@ -98,6 +108,48 @@ class DockerDirectSandbox(SandboxBase):
         if runtime:
             args += ["--runtime", runtime]
         return args + [_image(), "sleep", "infinity"]
+
+    def _personal_args(self, project_id: int, user_id: int) -> list[str]:
+        """Like the project computer, with the same workspace volume, but its own container and its own home for
+        the Copilot CLI login (volume per person, so one login holds for all projects). No SSH or VS Code."""
+        name, personal = _name(project_id), _personal_name(project_id, user_id)
+        args = ["run", "-d", "--init", "--name", personal, "--hostname", personal, "--memory", "2g",
+                "--memory-swap", "2g", "--cpus", "2", "--pids-limit", "512", "--cap-drop", "ALL",
+                "--security-opt", "no-new-privileges", "--network", os.environ.get("TB_SANDBOX_NETWORK", "tb-sandbox"),
+                "-v", f"{name}:/workspace", "-v", f"tb-u{int(user_id)}-copilot:/home/bot/.copilot",
+                "--label", "teambots=1", "--label", f"tb-personal-of={name}", "--restart", "no"]
+        runtime = os.environ.get("TB_SANDBOX_RUNTIME", "")
+        if runtime:
+            args += ["--runtime", runtime]
+        return args + [_image(), "sleep", "infinity"]
+
+    async def _ensure_personal(self, project_id: int, user_id: int) -> str:
+        key, personal = (project_id, user_id), _personal_name(project_id, user_id)
+        async with _personal_locks[key]:
+            if time.monotonic() - _personal_running.get(key, -1e9) < RUNNING_CACHE_SECONDS:
+                return personal
+            state = await docker(["inspect", "-f", "{{.State.Running}} {{.Config.Image}}", personal], None, 30)
+            running, image = (state.output.split() + ["", ""])[:2]
+            if state.exit_code == 0 and running != "true" and image != _image():
+                await docker(["rm", personal], None, 60)  # an older image: recreate, the volumes stay
+                state = ExecResult("", 1)
+            if state.exit_code != 0:
+                r = await docker(self._personal_args(project_id, user_id), None, 120)
+            elif running != "true":
+                r = await docker(["start", personal], None, 60)
+            else:
+                r = ExecResult("", 0)
+            if r.exit_code != 0:
+                raise RuntimeError(f"kon je eigen computer niet starten: {r.output.strip()}")
+            _personal_running[key] = time.monotonic()
+        return personal
+
+    async def run_personal(self, project_id, user_id, argv, stdin, env, timeout) -> ExecResult:
+        personal = await self._ensure_personal(project_id, user_id)
+        args = ["exec", "-i", "-w", "/workspace"]
+        for k, v in env.items():
+            args += ["-e", f"{k}={v}"]
+        return await docker(args + [personal, *argv], stdin, timeout + 5)
 
     async def ensure(self, project_id: int) -> None:
         name = _name(project_id)
@@ -183,8 +235,13 @@ class DockerDirectSandbox(SandboxBase):
                 raise RuntimeError(f"kon het geheugen niet aanpassen: {r.output.strip()}")
 
     async def stop(self, project_id: int) -> None:
+        """Stops the project computer and the personal computers of its members."""
         _running.pop(project_id, None)
-        await docker(["stop", "-t", "5", _name(project_id)], None, 60)
+        name = _name(project_id)
+        for key in [k for k in _personal_running if k[0] == project_id]:
+            _personal_running.pop(key, None)
+        personal = (await docker(["ps", "-q", "--filter", f"label=tb-personal-of={name}"], None, 30)).output.split()
+        await docker(["stop", "-t", "5", name, *personal], None, 60)
 
     async def outdated(self, project_id: int) -> bool:
         """Whether the project computer runs on an older image than the current one. A stopped one gets the new
@@ -268,6 +325,12 @@ class DockerSandbox:
     async def exec_in_session(self, project_id, bot_id, command, env, timeout, chat_id=None) -> ExecResult:
         r = await self._post("/exec_session", {"project_id": project_id, "bot_id": bot_id, "chat_id": chat_id,
                                                "command": command, "env": env, "timeout": timeout}, timeout + 60)
+        return ExecResult(**r)
+
+    async def run_personal(self, project_id, user_id, argv, stdin, env, timeout) -> ExecResult:
+        r = await self._post("/run_personal", {"project_id": project_id, "user_id": user_id, "argv": argv,
+                                               "stdin_b64": base64.b64encode(stdin or b"").decode(), "env": env,
+                                               "timeout": timeout}, timeout + 60)
         return ExecResult(**r)
 
     async def run(self, project_id, argv, stdin, env, timeout) -> ExecResult:

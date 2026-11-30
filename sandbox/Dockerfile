@@ -11,6 +11,9 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && command -v tmux && command -v git
 # Claude Code for coding bots. It reaches the AI Foundry only through the app's bridge (see app/bridge.py).
 RUN npm install -g @anthropic-ai/claude-code && claude --version
+# GitHub Copilot CLI for personal bots (app/copilot.py): runs only in a person's own computer, on their own login.
+# Pinned: its JSON events and hooks are what app/copilot.py reads.
+RUN npm install -g @github/copilot@1.0.117 && copilot --version
 # Each chat of a coding bot works in its own git worktree (see the script).
 # No COPY --chmod: ACR builds with the classic builder, which needs BuildKit for that
 COPY tb-worktree /usr/local/bin/tb-worktree

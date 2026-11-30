@@ -1,6 +1,6 @@
 # Besluit 031: persoonlijke bots
 
-- **Status:** chat-bots gebouwd achter `TB_GITHUB_MODELS=1` (ontwerp Ralf, 30-11); persoonlijke coding-bots (Copilot CLI, eigen container) volgen. Plan: [persoonlijke-bots.md](../plans/persoonlijke-bots.md).
+- **Status:** chat-bots gebouwd achter `TB_GITHUB_MODELS=1`; coding-bots en ghe.com via de Copilot CLI in [033](033-copilot-cli-voor-persoonlijke-bots.md) (ontwerp Ralf, 30-11); persoonlijke coding-bots (Copilot CLI, eigen container) volgen. Plan: [persoonlijke-bots.md](../plans/persoonlijke-bots.md).
 - **Code:** `app/db.py` (`Bot.owner_user_id`), `app/access.py` (`may_use_bot`), `app/agent.py` (`_may_start`, `message_out`), `app/router.py`, `app/api/bots.py`, `app/api/voice.py`, `app/static/app.js`
 
 ## Context
