@@ -109,6 +109,43 @@ async def read_doc(project_id: int, path: str, user: db.User = Depends(current_u
     return doc_out(p, await _read(project_id, p))
 
 
+async def _exists(project_id: int, path: str) -> bool:
+    try:
+        await get_sandbox().read_file(project_id, path, shared=True)
+        return True
+    except (FileNotFoundError, ValueError):
+        return False
+
+
+async def _subdirs(project_id: int, path: str) -> list[str]:
+    try:
+        return [e.path for e in await get_sandbox().list_files(project_id, path) if e.is_dir]
+    except (FileNotFoundError, ValueError):
+        return []
+
+
+@router.get("/projects/{project_id}/doc/resolve")
+async def resolve_doc(project_id: int, path: str, chat_id: int | None = None, user: db.User = Depends(current_user),
+                      session: Session = Depends(db.get_session)):
+    """Where a .md path from a chat message lives. Bots mostly name a file relative to their repo
+    (`docs/plan.md`) while it sits in the chat's worktree (work/chat-<id>/<repo>/docs/plan.md): try the path
+    in /workspace, then in the worktrees of that chat, then in the main checkouts under repos/."""
+    access.member_project(session, user, project_id)
+    p = doc_path(path)
+    if await _exists(project_id, p):
+        return {"path": p}
+    if not p.startswith(("work/", "repos/")):
+        roots = []
+        chat = session.get(db.Chat, chat_id) if chat_id else None
+        if chat is not None and chat.project_id == project_id:
+            roots += await _subdirs(project_id, f"work/chat-{chat.id}")
+        roots += await _subdirs(project_id, "repos")
+        for root in roots:
+            if await _exists(project_id, f"{root}/{p}"):
+                return {"path": f"{root}/{p}"}
+    raise HTTPException(404, "Bestand niet gevonden")
+
+
 class DocIn(BaseModel):
     text: str
     base_version: str | None = None  # None: a new file, it must not exist yet
@@ -142,6 +179,8 @@ async def save_doc(project_id: int, path: str, body: DocIn, user: db.User = Depe
         raise HTTPException(400, f"Opslaan lukte niet: {e}")
     version = version_of(data)
     events.publish(project_id, {"type": "doc", "path": p, "version": version})
+    from .. import deliverables
+    await deliverables.observe_project(session, project_id, user.id, path=p)
     return {"path": p, "version": version, "readonly": False}
 
 
@@ -541,6 +580,8 @@ async def restore(snapshot_id: int, user: db.User = Depends(current_user), sessi
     await sandbox.write_file(snap.project_id, snap.path, data)
     version = version_of(data)
     events.publish(snap.project_id, {"type": "doc", "path": snap.path, "version": version})
+    from .. import deliverables
+    await deliverables.observe_project(session, snap.project_id, user.id, path=snap.path)
     return {"path": snap.path, "version": version}
 
 

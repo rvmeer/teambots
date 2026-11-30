@@ -476,6 +476,27 @@ class ChatWorkItem(SQLModel, table=True):
     created_at: datetime = Field(default_factory=now)
 
 
+class ChatDeliverable(SQLModel, table=True):
+    """What a chat delivers and keeps up to date (deliverables.py): a cost overview, documentation, a diagram. At most
+    one per chat; bots get its brief in their prompt and update the file when their work touches it."""
+    id: Optional[int] = Field(default=None, primary_key=True)
+    project_id: int = Field(foreign_key="project.id", index=True)
+    chat_id: int = Field(foreign_key="chat.id", unique=True)
+    title: str
+    path: str  # relative to /workspace; under repos/<repo>/ it is a repo file, changed through a pull request
+    brief: str = ""  # what it must contain and where the data comes from: the instruction for every update
+    set_by: int = Field(foreign_key="user.id")
+    set_by_bot: Optional[int] = Field(default=None, foreign_key="bot.id")
+    created_at: datetime = Field(default_factory=now)
+    updated_at: datetime = Field(default_factory=now)  # title, path or brief changed
+    # The file itself (deliverables.observe): sha256 of what was last seen ("" = not looked yet, "-" = missing), and
+    # who changed it and when: a person, or a bot working for that person.
+    sha256: str = ""
+    changed_at: Optional[datetime] = None
+    changed_by: Optional[int] = Field(default=None, foreign_key="user.id")
+    changed_by_bot: Optional[int] = Field(default=None, foreign_key="bot.id")
+
+
 class PrWatch(SQLModel, table=True):
     """A pull request a bot created or set autocomplete on (prwatch.py): TeamBots wakes the bot in its chat when the
     PR is merged or its build fails, so the bot never has to wait for it in its turn."""
@@ -572,7 +593,9 @@ _ADDED_COLUMNS = {"membership": {"handle": "VARCHAR NOT NULL DEFAULT ''",
                            "otel_trace_id": "VARCHAR NOT NULL DEFAULT ''", "error": "VARCHAR NOT NULL DEFAULT ''"},
                   "usertoken": {"account": "VARCHAR NOT NULL DEFAULT ''", "host": "VARCHAR NOT NULL DEFAULT ''"},
                   "mcpaudit": {"oauth_grant_id": "INTEGER"},
-                  "doccomment": {"excerpt": "VARCHAR NOT NULL DEFAULT ''"}}
+                  "doccomment": {"excerpt": "VARCHAR NOT NULL DEFAULT ''"},
+                  "chatdeliverable": {"sha256": "VARCHAR NOT NULL DEFAULT ''", "changed_at": "DATETIME",
+                                      "changed_by": "INTEGER", "changed_by_bot": "INTEGER"}}
 
 
 def init_db() -> None:

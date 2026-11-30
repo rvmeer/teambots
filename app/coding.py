@@ -162,6 +162,8 @@ def _system(session: Session, ctx: tools.TurnContext, workspace: str) -> str:
     items = workitems.prompt(session, ctx.bot, ctx.project, ctx.chat.id)
     if items:
         parts.append(items)
+    from . import deliverables
+    parts.append(deliverables.prompt(session, ctx.chat.id))
     now = datetime.now(ZoneInfo(config.TIMEZONE))
     parts.append(f"Current date and time: {now:%A %d %B %Y %H:%M} ({config.TIMEZONE}).")
     return "\n\n".join(parts)
