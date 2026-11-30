@@ -339,6 +339,11 @@ def test_out_of_memory_explains_the_limit(login, fake_claude):
     a.post(f"/api/chats/{chat}/messages", json={"content": "@coder OOM"})
     text = wait_for(lambda: bot_texts(a, chat))[0]
     assert "geheugentekort" in text and "exit 137" in text and "advies: 1" in text
+    from sqlmodel import Session
+    from app import db
+    turn = wait_for(lambda: next((t for t in a.get(f"/api/chats/{chat}/turns").json() if t["status"] == "done"), None))
+    with Session(db.get_engine()) as s:
+        assert "geheugentekort" in s.get(db.Turn, turn["id"]).error
 
 
 def _bash_major() -> int:
@@ -486,6 +491,16 @@ def test_coding_bot_reports_progress(login, fake_claude, monkeypatch):
     # In-between texts are steps too, the final answer only once.
     notes = [m["content"] for m in messages(a, chat) if m["kind"] == "step" and m["meta"].get("note")]
     assert notes == ["ik kijk even", "Backend klaar. Nu de frontend."]
+    # Every tool call is in the trace, paired with its result (trace.py).
+    from sqlmodel import Session, select
+    from app import db
+    with Session(db.get_engine()) as s:
+        calls = s.exec(select(db.ToolCall).where(db.ToolCall.turn_id == turn["id"]).order_by(db.ToolCall.id)).all()
+        assert s.get(db.Turn, turn["id"]).model == "claude-opus-5-5"
+    assert [(c.tool, c.tool_use_id, c.status) for c in calls] == [
+        ("Bash", "tu1", "ok"), ("TaskCreate", "tc1", "ok"), ("TaskCreate", "tc2", "ok"), ("TaskUpdate", "tu2", "ok"),
+        ("Bash", "tu3", "ok")]
+    assert calls[0].output == "a.txt" and calls[0].args == {"command": "ls"} and calls[0].message_id
 
 
 def test_progress_follows_todowrite():

@@ -24,7 +24,7 @@ from zoneinfo import ZoneInfo
 
 from sqlmodel import Session, select
 
-from . import bridge, config, db, people, project_secrets, telemetry, tools, usage
+from . import bridge, config, db, people, project_secrets, telemetry, tools, trace, usage
 from .sandbox.base import cpus_for_memory
 
 BRIDGE_URL = os.environ.get("TB_BRIDGE_URL", f"http://172.30.0.1:{bridge.PORT}")
@@ -334,12 +334,17 @@ async def run(session: Session, ctx: tools.TurnContext, cancel: asyncio.Event) -
     mcp = {"mcpServers": {"teambots": {"type": "http", "url": f"{BRIDGE_URL}/mcp",
                                        "headers": {"Authorization": f"Bearer {token}"}}}}
     steps: dict[str, db.Message] = {}
+    calls: dict[str, db.ToolCall] = {}  # tool_use id -> its row in the trace (trace.py)
     final, session_id, offset, buffer = None, None, 0, ""
     if reattach:
         offset = ctx.turn.cc_offset
         for m in session.exec(select(db.Message).where(db.Message.turn_id == ctx.turn.id, db.Message.kind == "step")):
             if (m.meta or {}).get("tool_use_id"):
                 steps[m.meta["tool_use_id"]] = m
+        for c in session.exec(select(db.ToolCall).where(db.ToolCall.turn_id == ctx.turn.id,
+                                                        db.ToolCall.status == "running")):
+            if c.tool_use_id:
+                calls[c.tool_use_id] = c
     progress = Progress((ctx.turn.progress or {}).get("started"))
     note = None  # the latest in-between text; it becomes a step once more work follows (else it is the answer)
     try:
@@ -405,11 +410,16 @@ async def run(session: Session, ctx: tools.TurnContext, cancel: asyncio.Event) -
                             content=f"{block.get('name')}: {tools.summary(args, 200)}",
                             meta={"tool": block.get("name"), "args": args, "output": "",
                                   "tool_use_id": block.get("id", "")})
+                        calls[block.get("id", "")] = trace.start_tool_call(
+                            session, ctx.turn.id, pid, str(block.get("name")), args, block.get("id", ""),
+                            steps[block.get("id", "")].id)
                     elif kind == "user" and block.get("type") == "tool_result":
                         out = block.get("content")
                         if isinstance(out, list):
                             out = "\n".join(p.get("text", "") for p in out if isinstance(p, dict))
                         progress.tool_result(block.get("tool_use_id", ""), str(out))
+                        trace.finish_tool_call(session, calls.pop(block.get("tool_use_id", ""), None), pid,
+                                               "error" if block.get("is_error") else "ok", str(out))
                         step = steps.get(block.get("tool_use_id", ""))
                         if step is not None:
                             step.meta = {**step.meta, "output": project_secrets.mask(session, pid, str(out)[:OUTPUT_LIMIT])}
@@ -422,6 +432,7 @@ async def run(session: Session, ctx: tools.TurnContext, cancel: asyncio.Event) -
                     if not final and event.get("is_error"):
                         err = (await _sh(ctx, f"tail -c 1500 {d}/err.log 2>/dev/null")).output.strip()
                         final = "Claude Code stopte met een fout." + (f"\n\n```\n{err}\n```" if err else "")
+                        ctx.turn.error = final[:2000]
             read = offset - len(buffer.encode("utf-8", "surrogateescape"))  # up to the last whole line
             if read != ctx.turn.cc_offset:
                 ctx.turn.cc_offset = read
@@ -435,6 +446,7 @@ async def run(session: Session, ctx: tools.TurnContext, cancel: asyncio.Event) -
                 err = (await _sh(ctx, f"tail -c 1500 {d}/err.log 2>/dev/null")).output.strip()
                 final = (_oom_text(ctx.project) if exit_code == str(OOM_EXIT) else "Claude Code stopte zonder antwoord."
                          ) + (f"\n\n```\n{err}\n```" if err else "")
+                ctx.turn.error = final[:2000]
             if final is not None and (done or not chunk):
                 break
             await asyncio.sleep(POLL_SECONDS)
@@ -452,6 +464,9 @@ async def run(session: Session, ctx: tools.TurnContext, cancel: asyncio.Event) -
         on_bot_message(session, ctx, reply)
         return "done"
     finally:
+        if not agent.shutting_down():  # tools still running when claude ended or was stopped
+            for c in calls.values():
+                trace.finish_tool_call(session, c, pid, "stopped")
         # When the app stops (a deploy), claude is left running: the next app process takes it over.
         if not agent.shutting_down():
             bridge.drop(key)

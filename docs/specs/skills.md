@@ -1,6 +1,6 @@
 # Skills
 
-Stappenplannen voor taken die terugkomen, centraal per project en per bot te kiezen. Ontwerp: [besluit 029](../decisions/029-skills-per-bot.md).
+Stappenplannen voor taken die terugkomen, centraal per project en per bot te kiezen. Ontwerp: [besluit 030](../decisions/030-skills-per-bot.md).
 
 ## Opslag
 - `/workspace/knowledge/skills/<naam>/SKILL.md` op de projectcomputer, in de git-repo `/workspace/knowledge` (de app maakt die aan bij de eerste skill).

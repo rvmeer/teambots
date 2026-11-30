@@ -39,6 +39,11 @@ async def _idle_loop():
             await refresh_outdated_projects(get_sandbox())
         except Exception:
             log.exception("idle check failed")
+        try:
+            from .trace import purge_expired
+            await asyncio.to_thread(purge_expired)
+        except Exception:
+            log.exception("trace purge failed")
 
 
 async def _send_memory_settings() -> None:

@@ -2,7 +2,7 @@
 
 Advies uit chat #62 (opus, 28-11-2026). Keuzes van Koen: na de merge direct Done; niet elke chat krijgt een item; OKR-items vallen erbuiten.
 
-Gebouwd ([besluit 026](../decisions/026-chats-en-werkitems.md), [spec](../specs/werkitems.md)):
+Gebouwd ([besluit 029](../decisions/026-chats-en-werkitems.md), [spec](../specs/werkitems.md)):
 1. Koppeling chat ↔ werkitem/issue, in beide richtingen (PR 97817).
 2. Status volgt de PR's; melding bij archiveren met open item.
 3. Besluiten terugschrijven met `work_item_note`.
