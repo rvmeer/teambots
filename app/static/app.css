@@ -68,6 +68,7 @@ input[type=checkbox] { width:16px; height:16px; accent-color:var(--btn); flex:no
 .authbox h1 { font-size:26px; font-weight:600; letter-spacing:-.02em; margin:18px 0 4px; }
 .authbox p { color:var(--muted); margin:0 0 22px; }
 .authbox .btn { width:100%; justify-content:center; height:42px; margin-top:4px; }
+.authbox .authbtn + .authbtn { margin-top:8px; }
 .authsep { display:flex; align-items:center; gap:10px; margin:16px 0 10px; color:var(--muted); font-size:12.5px; }
 .authsep::before, .authsep::after { content:""; flex:1; height:1px; background:var(--line); }
 
