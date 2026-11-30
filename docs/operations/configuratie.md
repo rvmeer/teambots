@@ -28,11 +28,14 @@
 | `TB_DATA_DIR`, `TB_DB_URL` | Where the app keeps its data and database |
 | `TB_SANDBOXD_SOCKET` | Socket of sandboxd |
 | `TB_SANDBOX_IMAGE`, `TB_SANDBOX_NETWORK`, `TB_SANDBOX_RUNTIME` | Image, Docker network and runtime of the project computers (in sandboxd) |
+| `TB_DEVCONTAINER_PREFIX` | `<acr>/tb-devcontainer/`: the only repository sandboxd runs devcontainer images from, and only `p<project>:` of the project itself; empty = off. In sandboxd. See decision 034 |
+| `TB_ACR_ID`, `TB_ACR_SERVER`, `TB_DEVCONTAINER_FEATURE_REGISTRIES` | The app: ACR (resource id, login server) for building project computers from devcontainer.json with ACR Tasks, and the registries features may come from. See decision 034 |
 | `TB_SSH_LISTEN` | Address sshd in each project computer listens on (port 2222), for VS Code Remote-SSH; empty (default) = no sshd. In sandboxd. See decision 028 |
 | `TB_SCM_URL_PREFIXES` | Git URLs the git-worker may reach (in sandboxd) |
-| `TB_GITHUB_MODELS` | `1`: chat-bots can use GitHub Models (`github:<publisher>/<model>`) on the GitHub token of the person who addresses them ([030](../decisions/030-github-models-op-eigen-account.md)); default off. The paying organisation is a project setting |
+| `TB_GITHUB_MODELS` | `1`: chat-bots can use GitHub Models (`github:<publisher>/<model>`) on the GitHub token of the person who addresses them ([030](../decisions/030-github-models-op-eigen-account.md)); default off in the app, but `deploy.sh` sets `1` (Ralf, 30-11). The paying organisation is a project setting |
 | `TB_GITHUB_MODELS_URL` | Other GitHub Models endpoint than `https://models.github.ai/` (tests) |
-| `TB_GITHUB_HOSTS` | Extra GitHub hosts (GHE with data residency) as JSON, e.g. `{"ictgroup.ghe.com": {}}`; `api_url` and `models_url` default to `https://api.<host>/` and `https://models.<host>/`. People link such a host by pasting their own token (no GitHub App); its models are `github:<host>/<publisher>/<model>` |
+| `TB_GITHUB_HOSTS` | Extra GitHub hosts (GHE with data residency) as JSON, e.g. `{"ictgroup.ghe.com": {}}`; `api_url` and `models_url` default to `https://api.<host>/` and `https://models.<host>/`. People link such a host by pasting their own token (no GitHub App); its models are `github:<host>/<publisher>/<model>`; `deploy.sh` sets `{"ictgroup.ghe.com": {}}` |
+| `TB_COPILOT_CLI` | `1`: personal bots can use the owner's GitHub Copilot CLI (`copilot:<model>`), in the owner's own computer, with a device login per host ([033](../decisions/033-copilot-cli-voor-persoonlijke-bots.md)); default off in the app, but `deploy.sh` and self-host compose enable it. Self-host: set `0` in `.env` to disable. `TB_COPILOT_HOME` moves the login folder (tests) |
 | `TB_LLM_BASE_URL`, `TB_LLM_API_KEY`, `TB_MODELS` | OpenAI-compatible endpoint instead of Foundry (development, mock LLM) |
 | `TB_MCP_ALLOWED_ORIGINS` | Browser origins allowed on `/mcp` besides the app's own |
 | `TB_MCP_RATE_PER_MINUTE`, `TB_MCP_AUTH_FAILURES_PER_MINUTE`, `TB_MCP_WRITES_PER_MINUTE` | MCP limits: calls per key/grant (60), calls without a valid key per IP (10), `chat_post` per key/grant (10) |
@@ -40,11 +43,14 @@
 | `TB_SCHEDULE_MIN_MINUTES`, `TB_SCHEDULE_MAX_PER_PROJECT` | Planned tasks: minimum minutes between two runs (15) and active tasks per project (20) |
 | `TB_VOICE_VOICE` | Voice of GPT-Live for Spraak (default `marin`) |
 | `TB_NOVNC_DIR` | Directory of the noVNC viewer served at `/novnc/` (default `/opt/novnc`) |
+| `TB_LOGIN_ALLOW` | Wie zonder uitnodiging mag inloggen met Google of GitHub: e-mailadressen, `@domein` of `*` (kommagescheiden). Admins, bekende accounts en uitnodigingslinks mogen altijd ([inloggen-google-github.md](inloggen-google-github.md)) |
+| `TB_GOOGLE_ALLOWED_HD` | Alleen Google Workspace-accounts van deze domeinen (kommagescheiden); leeg: ook gmail.com |
+| `TB_GOOGLE_CLIENT_ID`, `TB_GITHUB_LOGIN_CLIENT_ID` | Overschrijven de Key Vault-secrets `teambots-google-client-id` / `teambots-github-login-client-id` |
 | `TB_GITHUB_CLIENT_ID`, `TB_GITHUB_APP_SLUG` | Override the Key Vault secrets `teambots-github-client-id` / `-app-slug` |
 | `TB_DEVOPS_BASE_URL`, `TB_GITHUB_API_URL`, `TB_GITHUB_BASE_URL`, `TB_GITHUB_OAUTH_URL` | Replace the DevOps/GitHub URLs (tests) |
 | `TB_SECRET_<NAAM>` | Overrides Key Vault secret `<naam>` (e.g. `TB_SECRET_TEAMBOTS_SECRET_KEY`); for development |
 
 
-Secrets in Key Vault: `teambots-admins`, `teambots-secret-key`, `teambots-entra-client-secret`, `teambots-mcp-key-pepper` (maakt `deploy.sh` aan), optioneel `teambots-voice-key` (spraak) en de drie `teambots-github-*` ([github-app.md](github-app.md)). Wijzigingen in `teambots-admins` worden binnen 5 minuten opgepakt, net als het *toevoegen* van de GitHub-secrets; een gewijzigde client-id of slug pas na een herstart. `teambots-github-client-secret` en `teambots-voice-key` worden bij elk gebruik gelezen; de rest pas na een herstart van de app.
+Secrets in Key Vault: `teambots-admins`, `teambots-secret-key`, `teambots-entra-client-secret`, `teambots-mcp-key-pepper` (maakt `deploy.sh` aan), optioneel `teambots-voice-key` (spraak), de drie `teambots-github-*` ([github-app.md](github-app.md)) en voor inloggen met Google/GitHub `teambots-google-client-id`/`-secret` en `teambots-github-login-client-id`/`-secret` ([inloggen-google-github.md](inloggen-google-github.md)). Wijzigingen in `teambots-admins` worden binnen 5 minuten opgepakt, net als het *toevoegen* van de GitHub-secrets; een gewijzigde client-id of slug pas na een herstart. `teambots-github-client-secret` en `teambots-voice-key` worden bij elk gebruik gelezen; de rest pas na een herstart van de app.
 
 In de projectcomputer zet de app zelf `TB_CHAT_ID`, `TB_BOT_HANDLE` en `TB_WORKSPACE`; `tb-browser` gebruikt `TB_BROWSER_RUN`, `TB_BROWSER_PROFILE` en `TB_DRAWIO_VIEWER`. Variabelen alleen voor `deploy.sh` (`TB_APP_ONLY`, `TB_FORCE_INFRA`, `TB_FIRST_ADMINS`, `TB_SUBSCRIPTION`, `TB_RG`, `TB_LOCATION`, …) staan in [uitrollen.md](uitrollen.md).

@@ -12,7 +12,7 @@ def test_invite_link_serves_index(client):
 
 
 def test_dev_login_flag_exposed_for_sign_in_screen(client):
-    assert client.get("/api/config").json() == {"dev_login": True}
+    assert client.get("/api/config").json() == {"dev_login": True, "login_providers": ["microsoft"]}
 
 
 def test_static_files_revalidate_so_a_release_shows_up(client):

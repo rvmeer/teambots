@@ -1,5 +1,5 @@
 """Entra ID sign-in (OIDC, authorization code + PKCE through MSAL), login sessions and the
-delegated Azure DevOps refresh token per user."""
+delegated Azure DevOps refresh token per user. Google and GitHub sign-in: social_login.py."""
 import hashlib
 import json
 import secrets

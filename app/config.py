@@ -29,7 +29,7 @@ MAX_STEPS = int(os.environ.get("TB_MAX_STEPS", "40"))
 TRACE_DAYS = int(os.environ.get("TB_TRACE_DAYS", "7"))
 DEVOPS_ORG = os.environ.get("TB_DEVOPS_ORG", "ictnv")
 # Backup of every project's /workspace/knowledge: "<org>/<project>/<repo>" in Azure DevOps, a branch per project
-# (knowledge.py, besluit 034). Empty: no sync.
+# (knowledge.py, besluit 037). Empty: no sync.
 KNOWLEDGE_REPO = os.environ.get("TB_KNOWLEDGE_REPO", "").strip()
 TIMEZONE = os.environ.get("TB_TIMEZONE", "Europe/Amsterdam")
 # Planned tasks (schedules.py): at least this many minutes between two runs, and at most this many active per project.
@@ -47,3 +47,10 @@ ROUTER_THRESHOLD_HUMAN = float(os.environ.get("TB_ROUTER_THRESHOLD_HUMAN", "0.75
 ROUTER_THRESHOLD_BOT = float(os.environ.get("TB_ROUTER_THRESHOLD_BOT", "0.85"))  # a bot starts work at once
 ROUTER_MARGIN = float(os.environ.get("TB_ROUTER_MARGIN", "0.2"))  # lead of the top choice over number two
 ROUTER_TIMEOUT = float(os.environ.get("TB_ROUTER_TIMEOUT", "3"))  # seconds; on timeout the message goes as is
+# Project computer from a repo's devcontainer.json (app/devcontainer.py, decision 034): images are built with ACR
+# Tasks in this registry (resource id and login server, set by deploy.sh). Empty: the setting is not offered.
+ACR_ID = os.environ.get("TB_ACR_ID", "")
+ACR_SERVER = os.environ.get("TB_ACR_SERVER", "")
+# Registries the app may fetch devcontainer features from (OCI); other features make the build fail.
+DEVCONTAINER_FEATURE_REGISTRIES = [h.strip() for h in os.environ.get(
+    "TB_DEVCONTAINER_FEATURE_REGISTRIES", "ghcr.io,mcr.microsoft.com").split(",") if h.strip()]

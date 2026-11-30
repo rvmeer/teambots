@@ -253,7 +253,32 @@ def start_turn(session: Session, turn: db.Turn, bot: db.Bot, project: db.Project
     session.add(turn)
 
 
-# --- the streamed response of the bridge (Claude Code) ---
+# --- the streamed response of the bridge ---
+
+def openai_stream(raw: bytes) -> tuple[Any, tuple[int, int]]:
+    """Keep OpenAI stream events, including tool/reasoning deltas, and the final reported usage."""
+    text = raw.decode("utf-8", "replace")
+    try:
+        response = json.loads(text)
+        events = [response]
+    except ValueError:
+        events = []
+        for line in text.splitlines():
+            if line.startswith("data:"):
+                try:
+                    events.append(json.loads(line[5:].strip()))
+                except ValueError:
+                    continue
+        response = {"events": events}
+    tokens = (0, 0)
+    for event in events:
+        data = event.get("response") or event
+        u = data.get("usage")
+        if u:
+            response["usage"] = u
+            tokens = (int(u.get("input_tokens", u.get("prompt_tokens")) or 0),
+                      int(u.get("output_tokens", u.get("completion_tokens")) or 0))
+    return response, tokens
 
 def anthropic_stream(raw: bytes) -> tuple[Any, tuple[int, int]]:
     """A streamed Anthropic Messages response (SSE) put back together as one message, with (input, output) tokens.
@@ -281,6 +306,7 @@ def anthropic_stream(raw: bytes) -> tuple[Any, tuple[int, int]]:
             msg = ev.get("message") or {}
             message.update({k: msg[k] for k in ("id", "model", "role") if k in msg})
             usage_in = _input_tokens(msg.get("usage") or {})
+            message["usage"] = dict(msg.get("usage") or {})
         elif kind == "content_block_start":
             blocks[ev.get("index", 0)] = dict(ev.get("content_block") or {})
         elif kind == "content_block_delta":
@@ -294,6 +320,7 @@ def anthropic_stream(raw: bytes) -> tuple[Any, tuple[int, int]]:
         elif kind == "message_delta":
             message["stop_reason"] = (ev.get("delta") or {}).get("stop_reason")
             usage_out = int((ev.get("usage") or {}).get("output_tokens") or usage_out)
+            message.setdefault("usage", {}).update(ev.get("usage") or {})
         elif kind == "error":
             message["error"] = ev.get("error")
     for i, js in partial.items():

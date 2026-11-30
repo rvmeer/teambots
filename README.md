@@ -24,7 +24,7 @@ Architecture, specs and design decisions are in [docs/](docs/README.md) ([archit
 - **Project overview** (owners and admins): costs per bot and model, members, repos, deployments and open work items ([spec](docs/specs/projectoverzicht.md)).
 - **Voice (beta)**: talk with a bot through GPT-Live, per project switched on by an admin ([spec](docs/specs/spraak.md)).
 - **Planned tasks** (*Gepland* in the chat menu ⋯, `app/schedules.py`): a message that TeamBots posts in a chat on a cron (e.g. every weekday at 08:00) or once, as the person who planned it and with `@bot` in front, so the bot starts as if they had typed it. Every member can plan tasks; bots plan them with `schedule_create` (always with approval), `schedule_list` and `schedule_delete`. At most once per 15 minutes and 20 active tasks per project; a moment is skipped when the previous run is still busy or TeamBots was down; a task pauses itself when its creator left, its bot or chat is gone, or 3 runs in a row failed. See decision 025.
-- **Coding bots** run Claude Code in the project computer instead of TeamBots' own tool loop. Claude Code reaches the AI Foundry and TeamBots only through the app's bridge (`app/bridge.py`), with a token per turn: a proxy for Claude deployments with the app's identity, and an MCP server for approvals (the usual card in the chat), the browser and screen, the chat, secret and schedule tools, and the DevOps/GitHub and work-item tools. TeamBots admins set the memory of each project computer (2, 4 or 8 GB).
+- **Coding bots** run Claude Code in the project computer instead of TeamBots' own tool loop. Claude Code reaches the AI Foundry and TeamBots only through the app's bridge (`app/bridge.py`), with a token per turn: a proxy for Claude deployments with the app's identity, and an MCP server for approvals (the usual card in the chat), the browser and screen, the chat, secret and schedule tools, and the DevOps/GitHub and work-item tools. TeamBots admins set the memory of each project computer (2, 4 or 8 GB), and can have it built from a repo's `devcontainer.json` (only `image`/`build` and `features`, plus the fixed TeamBots layer; [decision 034](docs/decisions/034-devcontainer-projectcomputer.md)).
 - **Azure DevOps** (per bot, "Repo's gebruiken"; on by default for a new bot in a project with a repo link, and turned on for the existing bots when a project gets its first link):
   - the REST API (repos, pull requests, work items, pipelines);
   - clone, fetch and push, using the delegated token of the person who addressed the bot;
@@ -118,6 +118,8 @@ Open http://localhost:8090 and sign in with the development login. A message lik
 .venv/bin/pytest
 ```
 
+Or open the repo in a dev container (`.devcontainer/`: Python 3.12 and tmux as in the CI, Node 22); the dependencies are installed on creation.
+
 ## Deploying to Azure
 
 ```bash
@@ -132,6 +134,8 @@ The script runs these steps in order, and is safe to run again:
 4. Sets the Key Vault secrets.
 5. Builds the images in ACR.
 6. Starts the app on the VM with docker compose.
+
+Without Azure (a VPS, Coolify, Dokploy, a NAS): `deploy/selfhost/`, see [docs/operations/self-host.md](docs/operations/self-host.md). The whole stack locally with Docker (localhost, development login, mock LLM): `sh deploy/selfhost/local.sh up`.
 
 You need Owner on the subscription and the right to create app registrations. If users in the tenant may not consent to Azure DevOps themselves, an Entra admin must grant admin consent once for the `TeamBots` app.
 
@@ -169,6 +173,8 @@ Manage the VM with `az vm run-command invoke -g rg-teambots -n vm-teambots --com
 | `TB_ROUTER_MODEL` | Microsoft-Decision deployment in the same Foundry resource for the automatic @mention (deploy default `router-decision`; empty: off). Per project an owner switches it on |
 | `TB_ROUTER_THRESHOLD_HUMAN`, `TB_ROUTER_THRESHOLD_BOT`, `TB_ROUTER_MARGIN`, `TB_ROUTER_TIMEOUT` | When a guess becomes a mention: 0.75 for a person, 0.85 for a bot, at least 0.2 ahead of number two, within 3 s. Calibrate with `python -m app.eval_router` |
 | `TB_SANDBOX` | `docker` (production, via sandboxd) or `local` (development) |
+| `TB_ACR_ID`, `TB_ACR_SERVER` | ACR for project computers built from a repo's devcontainer.json (set by `deploy.sh`; empty: the setting is not offered). See [decision 034](docs/decisions/034-devcontainer-projectcomputer.md) |
+| `TB_DEVCONTAINER_FEATURE_REGISTRIES` | Registries devcontainer features may come from (default `ghcr.io,mcr.microsoft.com`) |
 | `TB_IDLE_MINUTES` | Stop a project computer after this long without use (default 120) |
 | `TB_APPROVALS` | `1`: bots ask for approval before commands, file writes, DevOps writes and pushes (rules in `app/tools.py`). Off by default (every action allowed), also on the VM via `deploy.sh` (since 30-11-2026); pass `TB_APPROVALS=1` to turn them on |
 | `TB_DEVOPS_ORG` | Default DevOps organisation (`ictnv`) |
@@ -184,4 +190,4 @@ Manage the VM with `az vm run-command invoke -g rg-teambots -n vm-teambots --com
 
 The roadmap lives in one place: Azure DevOps, Epic [333053 "TeamBots roadmap"](https://dev.azure.com/ictnv/Center%20of%20Innovation/_workitems/edit/333053) with its Features and backlog items (tag `TeamBots`; [all of them with their state](https://dev.azure.com/ictnv/Center%20of%20Innovation/_queries/query/?wiql=SELECT%20%5BSystem.Id%5D%2C%5BSystem.WorkItemType%5D%2C%5BSystem.Title%5D%2C%5BSystem.State%5D%2C%5BSystem.ChangedDate%5D%20FROM%20WorkItems%20WHERE%20%5BSystem.TeamProject%5D%20%3D%20%40project%20AND%20%5BSystem.Tags%5D%20CONTAINS%20%27TeamBots%27%20AND%20%5BSystem.State%5D%20%3C%3E%20%27Removed%27%20ORDER%20BY%20%5BSystem.State%5D%2C%5BSystem.ChangedDate%5D%20DESC)). It is not copied here, so it cannot run behind.
 
-A chat about a roadmap item is linked to it (chat menu ⋯ → Werkitems…), and the item's state follows the pull requests: Committed while a PR that mentions `AB#<id>` is open, Done after the merge. See [docs/specs/werkitems.md](docs/specs/werkitems.md).
+A chat about a roadmap item is linked to it (chat menu ⋯ → Instellingen… → Werkitems), and the item's state follows the pull requests: Committed while a PR that mentions `AB#<id>` is open, Done after the merge. See [docs/specs/werkitems.md](docs/specs/werkitems.md).

@@ -3,7 +3,9 @@
 | Document | Inhoud |
 |---|---|
 | [uitrollen.md](uitrollen.md) | Lokaal draaien, tests, `deploy.sh`, CI/CD, VM-beheer (in het Engels, uit de README) |
+| [self-host.md](self-host.md) | TeamBots op een eigen server: Hetzner/VPS, Coolify, Dokploy, Synology, Unraid; login, persoonlijke Copilot-bots en installatiechecklist (`deploy/selfhost/`) |
 | [configuratie.md](configuratie.md) | Omgevingsvariabelen en secrets |
+| [inloggen-google-github.md](inloggen-google-github.md) | Inloggen met Google en GitHub naast Microsoft: registreren, secrets, wie er binnen mag |
 | [github-app.md](github-app.md) | GitHub App registreren, secrets, installeren per organisatie |
 | [observability.md](observability.md) | Traces, metrics, logs en queries in Application Insights |
 

@@ -5,7 +5,7 @@ Stand: `main` op 29-11-2026 (5ec2759). De [README](../README.md) in de root is d
 | Map | Wat | Begin bij |
 |---|---|---|
 | [architecture/](architecture/README.md) | **Design**: hoe het in elkaar zit, met diagrammen | [overzicht](architecture/overzicht.md) |
-| [specs/](specs/README.md) | **Specs**: wat elke feature doet, regels, code | [bots](specs/bots.md) |
+| [specs/](specs/README.md) | **Specs**: wat elke feature doet en waarom, regels, code | [wat en waarom](specs/wat-en-waarom.md) |
 | [decisions/](decisions/README.md) | **Besluiten** (ADR's) uit de chats, met datum en chat | [index](decisions/README.md) |
 | [specs/voorstellen.md](specs/voorstellen.md) | **Voorstellen**: wat ontworpen is maar nog niet gebouwd | — |
 | [operations/](operations/README.md) | **Beheer**: uitrollen, configuratie, GitHub App, observability | [uitrollen](operations/uitrollen.md) |

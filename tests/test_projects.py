@@ -157,7 +157,8 @@ def test_admin_list_has_no_content_fields(login):
     assert a.get("/api/admin/projects").status_code == 403
     rows = adm.get("/api/admin/projects").json()
     assert rows == [{"id": pid, "name": "P1", "owners": ["a@ict.nl"], "member_count": 1, "archived": False, "memory_gb": 2,
-                    "voice_beta": False}]
+                    "voice_beta": False, "devcontainer": {"enabled": False, "repo": "", "image": "",
+                                                          "status": "", "error": ""}}]
 
 
 def test_archived_project_404_for_members_and_events_and_invites(login, monkeypatch):

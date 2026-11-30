@@ -17,6 +17,10 @@ class LocalSandbox(SandboxBase):
     async def set_memory(self, project_id: int, gb: int) -> None:
         """Local processes have no memory limit."""
 
+    async def set_image(self, project_id: int, image: str, token: str = "") -> dict:
+        """The local backend has no images."""
+        return {"pulled": False}
+
     async def outdated(self, project_id: int) -> bool:
         """The local backend has no images."""
         return False

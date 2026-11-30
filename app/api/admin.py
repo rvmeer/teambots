@@ -1,12 +1,13 @@
 """Admin: archive and restore projects, and set who owns them. Admins see names, members and counts, never project
 content."""
+import asyncio
 import logging
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 from sqlmodel import Session, select
 
-from .. import access, db, events
+from .. import access, db, devcontainer, events
 from ..admins import is_admin
 from ..auth import current_user
 
@@ -14,6 +15,7 @@ router = APIRouter(prefix="/api/admin")
 log = logging.getLogger(__name__)
 # Called with the project id after a project is archived (wired to stopping its container).
 on_archive: list = []
+_background: set = set()  # devcontainer checks started from a request (kept so they are not garbage collected)
 
 
 def admin_user(user: db.User = Depends(current_user)) -> db.User:
@@ -43,7 +45,7 @@ def list_all(_: db.User = Depends(admin_user), session: Session = Depends(db.get
         team = _team(session, p.id)
         out.append({"id": p.id, "name": p.name, "owners": [u.email for u, m in team if m.role == "owner"],
                     "member_count": len(team), "archived": p.archived_at is not None, "memory_gb": p.memory_gb,
-                    "voice_beta": p.voice_beta})
+                    "voice_beta": p.voice_beta, "devcontainer": devcontainer.status(p)})
     return out
 
 
@@ -99,6 +101,51 @@ async def project_settings(project_id: int, body: ProjectSettings, _: db.User = 
         await get_sandbox().set_memory(p.id, p.memory_gb)
     events.publish(p.id, {"type": "project"})  # the coding-run advice and the voice button follow these settings
     return {"id": p.id, "memory_gb": p.memory_gb, "voice_beta": p.voice_beta}
+
+
+class DevcontainerIn(BaseModel):
+    repo: str = ""  # empty: off, the standard project computer
+
+
+@router.put("/projects/{project_id}/devcontainer")
+async def set_devcontainer(project_id: int, body: DevcontainerIn, admin: db.User = Depends(admin_user),
+                           session: Session = Depends(db.get_session)):
+    """Build this project's computer from the repo's devcontainer.json (devcontainer.py, decision 034)."""
+    if not devcontainer.enabled():
+        raise HTTPException(400, "Devcontainers staan uit op deze TeamBots (geen ACR ingesteld)")
+    p = _project(session, project_id)
+    try:
+        p = await devcontainer.set_repo(p.id, body.repo)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    log.info("admin %s set the devcontainer repo of project %s to %r", admin.email, p.id, p.devcontainer_repo)
+    if p.devcontainer_repo:
+        await _start_check(p.id, force=True)
+    return devcontainer.status(p)
+
+
+@router.post("/projects/{project_id}/devcontainer/build")
+async def build_devcontainer(project_id: int, _: db.User = Depends(admin_user),
+                             session: Session = Depends(db.get_session)):
+    """Build again now, also when .devcontainer did not change (e.g. a new version of a feature or base image)."""
+    p = _project(session, project_id)
+    if not devcontainer.enabled() or not p.devcontainer_repo:
+        raise HTTPException(400, "Voor dit project staat geen devcontainer aan")
+    await _start_check(p.id, force=True)
+    session.refresh(p)
+    return devcontainer.status(p)
+
+
+async def _start_check(project_id: int, force: bool) -> None:
+    """Reading the repo needs the project computer, which may first have to start: not in the request."""
+    async def run():
+        try:
+            await devcontainer.check(project_id, force=force)
+        except Exception:
+            log.exception("devcontainer check of project %s failed", project_id)
+    t = asyncio.get_running_loop().create_task(run())
+    _background.add(t)
+    t.add_done_callback(_background.discard)
 
 
 @router.post("/projects/{project_id}/archive")

@@ -103,10 +103,11 @@ function renderDocs() {
   const mode = f.mode;
   const nOpen = C[D.cur] ? C[D.cur].threads.filter((t) => t.status === 'open').length : 0;
   body.append(h(`<div class="dhead"><span class="crumb grow">${crumb}</span>
-    ${nOpen ? `<button class="tag dctag" title="Toon de opmerkingen in de bron">${nOpen} ${nOpen === 1 ? 'opmerking' : 'opmerkingen'}</button>` : ''}
+    ${nOpen ? `<button class="tag dctag" title="Naar de eerste opmerking">${nOpen} ${nOpen === 1 ? 'opmerking' : 'opmerkingen'}</button>` : ''}
     ${f.readonly && /^repos\//.test(D.cur) ? '<button class="btn sm" id="dwt" title="Een eigen worktree en branch voor jou in deze repo, met een eigen chat; meerdere bestanden komen in één branch en PR">Bewerken in worktree</button>'
     : f.readonly ? '<span class="tag">Alleen lezen</span>' : ''}
     ${docWorktreeTag(D.cur)}
+    ${resultChatTags(D.cur) || '<button class="btn sm" id="dres" title="Maak dit document het resultaat van een chat">🎯 Aan chat hangen</button>'}
     <div class="seg">
       <button data-m="source" class="${mode === 'source' ? 'on' : ''}" title="Bron met regelnummers">Bron</button>
       <button data-m="preview" class="${mode === 'preview' ? 'on' : ''}" title="Opgemaakt">Voorbeeld</button>
@@ -123,13 +124,19 @@ function renderDocs() {
     });
     body.append(bar);
   }
+  const dres = body.querySelector('#dres'); if (dres) dres.onclick = () => attachResultDialog(D.cur, f.text);
   const wtb = body.querySelector('#dwt'); if (wtb) wtb.onclick = guard(() => docEditInWorktree(D.cur));
   const wtc = body.querySelector('.dwtchat'); if (wtc) wtc.onclick = guard(() => openChat(+wtc.dataset.chat));
-  const ct = body.querySelector('.dctag'); if (ct) ct.onclick = () => { f.mode = 'source'; renderDocs(); };
+  const ct = body.querySelector('.dctag');
+  if (ct) ct.onclick = () => {
+    if (f.mode === 'edit') { f.mode = 'preview'; renderDocs(); }
+    const t = document.querySelector('#dbody .dthr'); if (t) t.scrollIntoView({ block: 'center' });
+  };
   body.querySelectorAll('.seg button').forEach((b) => { b.onclick = () => { f.mode = b.dataset.m; renderDocs(); }; });
   $('#dmore').onclick = (ev) => {
     ev.stopPropagation();
     popMenu($('#dmore'), [
+      ['🎯 Aan chat hangen…', () => attachResultDialog(D.cur, f.text)],
       ['Pad kopiëren', () => navigator.clipboard && navigator.clipboard.writeText(`/workspace/${D.cur}`).then(() => toast('Pad gekopieerd'))],
       ['Herladen', guard(async () => {
         if (isDirty(f) && !confirm('Je niet-opgeslagen wijzigingen gaan verloren. Herladen?')) return;
@@ -138,7 +145,7 @@ function renderDocs() {
       ['Sluiten', () => docClose(D.cur)],
     ]);
   };
-  if (mode === 'preview') body.append(h(`<div class="body dpreview">${md(f.draft ?? f.text)}</div>`));
+  if (mode === 'preview') body.append(renderDocPreview(f));
   else if (mode === 'edit') body.append(renderDocEditor(f));
   else body.append(renderDocSource(f));
   const save = $('#dsave');
@@ -190,7 +197,8 @@ function renderDocSource(f) {
   });
   const el = h(`<div class="dsrc">${rows.join('')}</div>`);
   if (f.flash && Date.now() < f.flashUntil) for (const l of f.flash) { const r = el.querySelector(`.dl[data-line="${l}"]`); if (r) r.classList.add('flash'); }
-  docDecorate(el, f, lines);
+  docDecorate(el, f, lines, docSourceSpots(el));
+  docSourcePlus(el);
   if (!f.readonly) el.ondblclick = (ev) => {
     const row = ev.target.closest('.dl');
     f.mode = 'edit'; renderDocs();
@@ -362,16 +370,23 @@ document.addEventListener('click', (ev) => {
   const a = ev.target.closest && ev.target.closest('a.doclink');
   if (!a) return;
   ev.preventDefault();
-  guard(() => openDoc(a.dataset.doc, a.dataset.line ? +a.dataset.line : null))();
+  // A bot names files relative to its repo (docs/plan.md) while they sit in the chat's worktree: let the server find it.
+  guard(async () => {
+    const q = new URLSearchParams({ path: a.dataset.doc });
+    if (S.view === 'chat' && S.chatId) q.set('chat_id', S.chatId);
+    const r = await api(`/api/projects/${S.project.id}/doc/resolve?${q}`);
+    await openDoc(r.path, a.dataset.line ? +a.dataset.line : null);
+  })();
 });
 
 // ---------------------------------------------------------------- remarks for colleagues and bots
-// Click + next to a line (Shift-click another + for a range) and write a remark. "Vraag aan @bot" lets the bot work
-// it into the file right away, in the document's own chat; its answer, approval requests and an undo show under the
-// remark. A remark follows its quoted text when lines move; when that text is gone it is listed as outdated.
+// In the preview: select text and right-click (or the 💬 button by the selection, or Ctrl+Alt+M). In the source:
+// click + next to a line (Shift-click another + for a range). Who a remark is for is in its text: every @bot named
+// works it into the file, one after another, in the document's own chat; its answer, approval requests and an
+// undo show under the remark. Every @person named gets a mention there. A remark follows its quoted lines when they
+// move; when that text is gone it is listed as outdated.
 const C = {};  // path -> { threads, chat_id }
 const CD = { sel: null, drafts: {}, showResolved: false, timers: {} };
-const BOT_KEY = 'tb-doc-bot';
 const TURN_STATE = { queued: 'wacht', running: 'bezig', done: 'klaar', stopped: 'gestopt', error: 'fout' };
 
 async function docLoadComments(path) {
@@ -379,7 +394,7 @@ async function docLoadComments(path) {
   const data = await api(`/api/projects/${pid}/doc-comments?path=${encodeURIComponent(path)}`);
   if (!S.project || S.project.id !== pid) return;
   C[path] = data;
-  if (path === D.cur && S.view === 'docs' && D.files[path] && D.files[path].mode === 'source') docRerender();
+  if (path === D.cur && S.view === 'docs' && D.files[path] && D.files[path].mode !== 'edit') docRerender();
 }
 
 function docCommentsSoon(path) {
@@ -418,31 +433,103 @@ function afterThreads(row) {
   return after;
 }
 
-function docDecorate(el, f, lines) {
+const docLines = (a) => (a.start === a.end ? `Regel ${a.start}` : `Regels ${a.start}–${a.end}`);
+const docExcerpt = (x) => (x ? ` · <span class="dexc">“${esc(x.length > 90 ? `${x.slice(0, 90)}…` : x)}”</span>` : '');
+
+// Where remarks go in the source: under the line rows.
+function docSourceSpots(el) {
+  const row = (l) => el.querySelector(`.dl[data-line="${l}"]`);
+  return {
+    mark: (a, cls) => { for (let l = a.start; l <= a.end; l++) { const r = row(l); if (r) r.classList.add(cls); } },
+    place: (line, node) => { const r = row(line); if (!r) return false; afterThreads(r).after(node); return true; },
+    excerpt: () => {},
+  };
+}
+
+// Where remarks go in the preview: under the block (paragraph, list item, table, ...) their last line belongs to.
+function docPreviewSpots(el) {
+  const blocks = [...el.querySelectorAll('[data-ls]')];
+  const span = (b) => +b.dataset.le - +b.dataset.ls;
+  const blockAt = (line) => {
+    let best = null;
+    for (const b of blocks) if (+b.dataset.ls <= line && line <= +b.dataset.le && (!best || span(b) < span(best))) best = b;
+    if (best) return best;
+    for (const b of blocks) if (+b.dataset.ls <= line) best = b;  // a blank line: the block above it
+    return best || blocks[0] || null;
+  };
+  const leaves = (a) => blocks.filter((b) => +b.dataset.ls <= a.end && +b.dataset.le >= a.start && !b.matches('blockquote, .tablewrap'));
+  const ranges = { dcm: [], dsel: [] };
+  return {
+    mark: (a, cls) => { const got = leaves(a); (got.length ? got : [blockAt(a.end)].filter(Boolean)).forEach((b) => b.classList.add(cls)); },
+    place: (line, node) => {
+      const b = blockAt(line); if (!b) return false;
+      if (b.tagName === 'LI') { b.append(node); return true; }
+      const at = b.closest('.tablewrap') || b;
+      afterThreads(at).after(node); return true;
+    },
+    // The selected words themselves, with the CSS Custom Highlight API (no change to the HTML); where the browser
+    // lacks it the marked blocks are enough.
+    excerpt: (a, text, name) => { const r = docFindText(leaves(a), text); if (r) ranges[name].push(r); },
+    paint: () => {
+      if (!window.CSS || !CSS.highlights || typeof Highlight === 'undefined') return;
+      for (const name of ['dcm', 'dsel']) CSS.highlights.set(name, new Highlight(...ranges[name]));
+    },
+  };
+}
+
+// A Range over `text` (whitespace-insensitive) in these blocks, or null.
+function docFindText(blocks, text) {
+  const want = String(text || '').replace(/\s+/g, ' ').trim();
+  if (!want) return null;
+  let flat = ''; const at = [];  // at[i] = [node, offset] of flat[i]
+  for (const b of blocks) {
+    if (flat && !flat.endsWith(' ')) { flat += ' '; at.push(null); }
+    const w = document.createTreeWalker(b, NodeFilter.SHOW_TEXT);
+    for (let n = w.nextNode(); n; n = w.nextNode()) {
+      if (n.parentElement.closest('.dthr')) continue;
+      for (let k = 0; k < n.data.length; k++) {
+        const ch = /\s/.test(n.data[k]) ? ' ' : n.data[k];
+        if (ch === ' ' && (flat.endsWith(' ') || !flat)) continue;
+        flat += ch; at.push([n, k]);
+      }
+    }
+  }
+  const i = flat.indexOf(want);
+  if (i < 0) return null;
+  let s = i; while (s < at.length && !at[s]) s++;
+  let e = i + want.length - 1; while (e > s && !at[e]) e--;
+  if (!at[s] || !at[e]) return null;
+  const r = document.createRange();
+  r.setStart(at[s][0], at[s][1]); r.setEnd(at[e][0], at[e][1] + 1);
+  return r;
+}
+
+function docDecorate(el, f, lines, spots) {
   const path = D.cur;
   const data = C[path];
   const threads = (data && data.threads) || [];
-  const row = (l) => el.querySelector(`.dl[data-line="${l}"]`);
   const outdated = []; const resolved = [];
   for (const t of threads) {
     if (t.status === 'resolved') { resolved.push(t); continue; }
     const a = docAnchor(t, lines);
     if (!a) { outdated.push(t); continue; }
-    for (let l = a.start; l <= a.end; l++) { const r = row(l); if (r) r.classList.add('cm'); }
-    const r = row(a.end);
-    if (r) afterThreads(r).after(docThreadEl(t, f, a));
+    spots.mark(a, 'cm');
+    if (t.excerpt) spots.excerpt(a, t.excerpt, 'dcm');
+    if (!spots.place(a.end, docThreadEl(t, f, a))) outdated.push(t);
   }
   const sel = CD.sel && CD.sel.path === path ? CD.sel : null;
   if (sel && sel.end <= lines.length) {
-    for (let l = sel.start; l <= sel.end; l++) { const r = row(l); if (r) r.classList.add('sel'); }
-    afterThreads(row(sel.end)).after(h(`<div class="dthr new"></div>`));
-    const box = el.querySelector('.dthr.new');
-    box.append(h(`<div class="dthead">${sel.start === sel.end ? `Regel ${sel.start}` : `Regels ${sel.start}–${sel.end}`}</div>`),
-      docComposer(f, { key: 'new', cancel: () => { CD.sel = null; docRerender(); },
-        send: (body, botId) => api(`/api/projects/${S.project.id}/doc-comments`, { method: 'POST', body: {
-          path, line_start: sel.start, line_end: sel.end, quote: lines.slice(sel.start - 1, sel.end).join('\n'), body, bot_id: botId } })
-          .then(() => { CD.sel = null; }) }));
+    spots.mark(sel, 'sel');
+    if (sel.excerpt) spots.excerpt(sel, sel.excerpt, 'dsel');
+    const box = h(`<div class="dthr new"><div class="dthead">${docLines(sel)}${docExcerpt(sel.excerpt)}</div></div>`);
+    box.append(docComposer(f, { key: 'new', cancel: () => { CD.sel = null; docRerender(); },
+      send: (body) => api(`/api/projects/${S.project.id}/doc-comments`, { method: 'POST', body: {
+        path, line_start: sel.start, line_end: sel.end, quote: lines.slice(sel.start - 1, sel.end).join('\n'),
+        excerpt: sel.excerpt || '', body } })
+        .then(() => { CD.sel = null; }) }));
+    spots.place(sel.end, box);
   }
+  if (spots.paint) spots.paint();
   const foot = h(`<div class="dcfoot"></div>`);
   if (outdated.length) {
     foot.append(h(`<div class="dthead">Verouderd: de tekst waar deze opmerkingen bij hoorden staat er niet meer</div>`));
@@ -455,6 +542,10 @@ function docDecorate(el, f, lines) {
     if (CD.showResolved) for (const t of resolved) foot.append(docThreadEl(t, f, null));
   }
   if (foot.childElementCount) el.append(foot);
+}
+
+function docSourcePlus(el) {
+  const path = D.cur;
   el.addEventListener('click', (ev) => {
     const plus = ev.target.closest('.dplus');
     if (!plus) return;
@@ -462,39 +553,122 @@ function docDecorate(el, f, lines) {
     const l = +plus.closest('.dl').dataset.line;
     if (ev.shiftKey && CD.sel && CD.sel.path === path) CD.sel = { path, start: Math.min(CD.sel.start, l), end: Math.max(CD.sel.end, l) };
     else CD.sel = { path, start: l, end: l };
-    docRerender();
-    const t = document.querySelector('textarea[data-cbox="new"]'); if (t) t.focus({ preventScroll: true });
+    docFocusNew();
   });
 }
 
+function docFocusNew() {
+  docRerender();
+  const t = document.querySelector('textarea[data-cbox="new"]');
+  if (t) { t.focus({ preventScroll: true }); t.scrollIntoView({ block: 'nearest' }); }
+}
+
+// ---------------------------------------------------------------- the preview: select text, remark on it
+function renderDocPreview(f) {
+  const text = f.draft ?? f.text;
+  const lines = text.split('\n');
+  if (lines.length > 1 && lines[lines.length - 1] === '') lines.pop();
+  const el = h(`<div class="body dpreview">${md(text, { lines: true })}</div>`);
+  docDecorate(el, f, lines, docPreviewSpots(el));
+  el.addEventListener('contextmenu', (ev) => {
+    const s = docSelection(el);
+    if (!s) return;  // no selection: the browser's own menu
+    ev.preventDefault();
+    popMenu({ getBoundingClientRect: () => ({ left: ev.clientX, top: ev.clientY, bottom: ev.clientY }) }, [
+      ['💬 Opmerking', () => docRemarkOn(s)],
+      ['Kopiëren', () => navigator.clipboard && navigator.clipboard.writeText(s.text).then(() => toast('Gekopieerd'))],
+    ]);
+  });
+  return el;
+}
+
+// The selection in the preview as source lines and the selected words, or null.
+function docSelection(root) {
+  const s = window.getSelection();
+  if (!root || !s || s.isCollapsed || !s.rangeCount) return null;
+  const r = s.getRangeAt(0);
+  const common = r.commonAncestorContainer.nodeType === 1 ? r.commonAncestorContainer : r.commonAncestorContainer.parentElement;
+  if (!root.contains(common) || common.closest('.dthr, .dcfoot')) return null;
+  const blocks = [];
+  const w = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+  for (let n = w.nextNode(); n; n = w.nextNode()) {
+    if (!r.intersectsNode(n) || !n.data.trim() || n.parentElement.closest('.dthr, .dcfoot')) continue;
+    if (n === r.endContainer && r.endOffset === 0) continue;
+    if (n === r.startContainer && r.startOffset >= n.data.length) continue;
+    const b = n.parentElement.closest('[data-ls]');
+    if (b) blocks.push(b);
+  }
+  if (!blocks.length) return null;
+  const text = s.toString();
+  const excerpt = text.replace(/\s+/g, ' ').trim().slice(0, 1000);
+  if (!excerpt) return null;
+  return { start: Math.min(...blocks.map((b) => +b.dataset.ls)), end: Math.max(...blocks.map((b) => +b.dataset.le)), excerpt, text, range: r };
+}
+
+function docRemarkOn(s) {
+  if (!s) return;
+  CD.sel = { path: D.cur, start: s.start, end: s.end, excerpt: s.excerpt };
+  const sel = window.getSelection(); if (sel) sel.removeAllRanges();
+  docSelButton(null);
+  docFocusNew();
+}
+
+// A small 💬 button by the selection: on a phone or tablet there is no right mouse button.
+function docSelButton(s) {
+  const old = document.querySelector('.dselbtn');
+  const pv = document.querySelector('.dpreview');
+  if (!s || !pv) { if (old) old.remove(); return; }
+  const btn = old || h(`<button class="dselbtn" title="Opmerking bij de selectie (Ctrl+Alt+M)">💬 Opmerking</button>`);
+  if (!old) {
+    btn.onmousedown = (ev) => ev.preventDefault();  // keep the selection
+    btn.onclick = () => docRemarkOn(docSelection(document.querySelector('.dpreview')));
+    pv.append(btn);
+  }
+  if (typeof s.range.getClientRects !== 'function') return;  // jsdom
+  const rects = s.range.getClientRects(); const last = rects.length ? rects[rects.length - 1] : s.range.getBoundingClientRect();
+  const box = pv.getBoundingClientRect();
+  btn.style.top = `${last.bottom - box.top + 6}px`;
+  btn.style.left = `${Math.max(4, Math.min(last.right - box.left - 40, box.width - 130))}px`;
+}
+
+let docSelTimer = null;
+document.addEventListener('selectionchange', () => {
+  clearTimeout(docSelTimer);
+  docSelTimer = setTimeout(() => {
+    if (S.view !== 'docs') return;
+    const pv = document.querySelector('.dpreview');
+    docSelButton(pv ? docSelection(pv) : null);
+  }, 120);
+});
+document.addEventListener('keydown', (ev) => {
+  if (S.view !== 'docs' || !(ev.ctrlKey || ev.metaKey) || !ev.altKey || ev.key.toLowerCase() !== 'm') return;
+  const s = docSelection(document.querySelector('.dpreview'));
+  if (s) { ev.preventDefault(); docRemarkOn(s); }
+});
+
+// ---------------------------------------------------------------- writing a remark
 function docComposer(f, { key, send, cancel = null, resolve = null }) {
-  const bots = (S.bots || []).filter((b) => !b.deleted_at);
-  let last = null; try { last = Number(localStorage.getItem(BOT_KEY)) || null; } catch (e) { /* private mode */ }
-  const canAsk = bots.length && !f.readonly;
-  const pick = bots.find((b) => b.id === last) || bots[0];
-  const el = h(`<div class="dcbox"><textarea data-cbox="${key}" rows="2" placeholder="${canAsk ? 'Opmerking… Ctrl+Enter vraagt het aan de bot' : 'Opmerking…'}"></textarea>
-    <div class="dcrow">${canAsk ? `<select class="dcbot" title="Welke bot">${bots.map((b) => `<option value="${b.id}" ${b === pick ? 'selected' : ''}>@${esc(b.handle)}</option>`).join('')}</select>
-      <button class="btn sm primary" data-ask>Vraag aan bot</button>` : ''}
-      <button class="btn sm" data-plain>${key === 'new' ? 'Opmerking' : 'Reageren'}</button>
-      <span class="grow"></span>${resolve ? '<button class="btn sm" data-resolve>Afronden</button>' : ''}${cancel ? '<button class="btn sm" data-cancel>Annuleren</button>' : ''}</div></div>`);
+  const hint = f.readonly ? '@persoon krijgt een melding · bots passen dit bestand alleen in een worktree aan'
+    : '@bot past het bestand aan · @persoon krijgt een melding · Ctrl+Enter plaatst';
+  const el = h(`<div class="dcbox"><textarea data-cbox="${key}" rows="2" placeholder="Opmerking… typ @ voor een collega of bot"></textarea>
+    <div class="dcrow"><button class="btn sm primary" data-send>${key === 'new' ? 'Plaatsen' : 'Reageren'}</button>
+      <span class="muted dchint grow">${hint}</span>${resolve ? '<button class="btn sm" data-resolve>Afronden</button>' : ''}${cancel ? '<button class="btn sm" data-cancel>Annuleren</button>' : ''}</div></div>`);
   const ta = el.querySelector('textarea');
   ta.value = CD.drafts[key] || '';
-  ta.oninput = () => { CD.drafts[key] = ta.value; };
-  const go = (ask) => guard(async () => {
+  const ac = mentionAuto(ta, el, () => { CD.drafts[key] = ta.value; });
+  ta.oninput = () => { CD.drafts[key] = ta.value; ac.input(); };
+  const go = guard(async () => {
     const body = ta.value.trim();
     if (!body) { ta.focus(); return; }
-    let botId = null;
-    if (ask) { botId = Number(el.querySelector('.dcbot').value); try { localStorage.setItem(BOT_KEY, botId); } catch (e) { /* private mode */ } }
     el.querySelectorAll('button').forEach((b) => { b.disabled = true; });
-    try { await send(body, botId); } finally { el.querySelectorAll('button').forEach((b) => { b.disabled = false; }); }
+    try { await send(body); } finally { el.querySelectorAll('button').forEach((b) => { b.disabled = false; }); }
     delete CD.drafts[key]; ta.blur();
     await docLoadComments(D.cur);
-  })();
-  const ask = el.querySelector('[data-ask]');
-  if (ask) ask.onclick = () => go(true);
-  el.querySelector('[data-plain]').onclick = () => go(false);
+  });
+  el.querySelector('[data-send]').onclick = () => go();
   ta.onkeydown = (ev) => {
-    if (ev.key === 'Enter' && (ev.ctrlKey || ev.metaKey)) { ev.preventDefault(); go(!!canAsk); }
+    if (ac.key(ev)) return;
+    if (ev.key === 'Enter' && (ev.ctrlKey || ev.metaKey)) { ev.preventDefault(); go(); }
     if (ev.key === 'Escape' && cancel) cancel();
   };
   if (cancel) el.querySelector('[data-cancel]').onclick = cancel;
@@ -505,7 +679,7 @@ function docComposer(f, { key, send, cancel = null, resolve = null }) {
 function docAskEl(ask) {
   const t = ask.turn;
   const live = t && isLive(t);
-  const state = t ? TURN_STATE[t.status] || t.status : 'niet gestart';
+  const state = t ? TURN_STATE[t.status] || t.status : ask.waiting ? 'wacht op de bot ervoor' : 'niet gestart';
   const el = h(`<div class="dask ${live ? 'live' : ''}"><div class="dawho"><span class="av bot">${initials(ask.bot.name)}</span>
     <b>@${esc(ask.bot.handle)}</b> <span class="muted">${live ? '<span class="busy"></span> ' : ''}${esc(state)}</span><span class="grow"></span></div></div>`);
   const who = el.querySelector('.dawho');
@@ -515,9 +689,9 @@ function docAskEl(ask) {
     who.append(chat);
   }
   if (ask.snapshot_id && t && !live) {
-    const undo = h(`<button class="btn sm" title="Zet het bestand terug zoals het was vóór deze vraag">Ongedaan maken</button>`);
+    const undo = h(`<button class="btn sm" title="Zet het bestand terug zoals het was vóór deze bot">Ongedaan maken</button>`);
     undo.onclick = guard(async () => {
-      if (!confirm('Het bestand terugzetten zoals het was vóór deze vraag aan de bot? Latere wijzigingen gaan dan ook weg.')) return;
+      if (!confirm('Het bestand terugzetten zoals het was vóór deze bot eraan werkte? Latere wijzigingen gaan dan ook weg.')) return;
       await api(`/api/doc-snapshots/${ask.snapshot_id}/restore`, { method: 'POST' });
       toast('Teruggezet'); await docRefresh(D.cur);
     });
@@ -539,11 +713,12 @@ function docAskEl(ask) {
 }
 
 function docThreadEl(t, f, anchor) {
-  const where = anchor ? (anchor.start === anchor.end ? `Regel ${anchor.start}` : `Regels ${anchor.start}–${anchor.end}`)
+  const where = anchor ? docLines(anchor)
     : `Was regel ${t.line_start}${t.line_end !== t.line_start ? `–${t.line_end}` : ''}`;
-  const el = h(`<div class="dthr ${t.status}" data-thread="${t.id}"><div class="dthead">${where}${t.status === 'resolved' ? ' · afgerond' : ''}</div></div>`);
+  const el = h(`<div class="dthr ${t.status}" data-thread="${t.id}"><div class="dthead">${where}${docExcerpt(t.excerpt)}${t.status === 'resolved' ? ' · afgerond' : ''}</div></div>`);
   if (!anchor && t.quote) el.append(h(`<blockquote class="dquote">${esc(t.quote)}</blockquote>`));
   for (const i of t.items) {
+    if (!i.body && i.ask) { el.append(docAskEl(i.ask)); continue; }  // a next bot named in the remark above
     const it = h(`<div class="dci"><div class="dcwho"><span class="av">${initials(i.author.name)}</span><b>${esc(i.author.name)}</b>
       <time class="muted">${timeOf(i.created_at)}</time></div><div class="body">${md(i.body)}</div></div>`);
     if (i.ask) it.append(docAskEl(i.ask));
@@ -558,7 +733,7 @@ function docThreadEl(t, f, anchor) {
     el.append(re);
   } else {
     el.append(docComposer(f, { key: `t${t.id}`, resolve: setStatus('resolved'),
-      send: (body, botId) => api(`/api/doc-comments/${t.id}/replies`, { method: 'POST', body: { body, bot_id: botId } }) }));
+      send: (body) => api(`/api/doc-comments/${t.id}/replies`, { method: 'POST', body: { body } }) }));
   }
   return el;
 }

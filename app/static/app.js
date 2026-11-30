@@ -139,6 +139,47 @@ function popMenu(anchor, items) {
   setTimeout(() => document.addEventListener('click', () => el.remove(), { once: true }), 0);
 }
 
+// @-autocomplete in a textarea: typing @ lists the bots and the other people of the project; arrows, Enter or Tab
+// pick one. The menu opens above the textarea inside host (position:relative). key(ev) returns true when it took
+// the key, so the caller's own Enter/Escape handling is skipped while the menu is open.
+function mentionAuto(ta, host, after = () => {}) {
+  let menu = null; let sel = 0; let matches = [];
+  const close = () => { if (menu) menu.remove(); menu = null; };
+  const at = () => { const m = /(^|\s)@([a-z0-9-]*)$/i.exec(ta.value.slice(0, ta.selectionStart)); return m ? m[2].toLowerCase() : null; };
+  const pick = (b) => {
+    const pos = ta.selectionStart; const before = ta.value.slice(0, pos).replace(/@([a-z0-9-]*)$/i, `@${b.handle} `);
+    ta.value = before + ta.value.slice(pos); ta.selectionStart = ta.selectionEnd = before.length; close();
+    after(); ta.focus();
+  };
+  const show = () => {
+    const q = at(); close();
+    if (q === null) return;
+    const people = (S.members || []).filter((m) => m.handle && (!S.me || m.user_id !== S.me.id)).map((m) => ({ handle: m.handle, name: m.name || m.email, person: true }));
+    const bots = (S.bots || []).filter((b) => !b.deleted_at);
+    matches = [...bots, ...people].filter((b) => b.handle.startsWith(q) || b.name.toLowerCase().includes(q));
+    if (!matches.length) return;
+    sel = Math.min(sel, matches.length - 1);
+    menu = h(`<div class="mmenu"></div>`);
+    matches.forEach((b, i) => {
+      const r = h(`<button type="button" class="mrow ${i === sel ? 'sel' : ''}"><span class="av ${b.person ? '' : 'bot'}" style="width:22px;height:22px;font-size:10px">${initials(b.name)}</span><b>@${esc(b.handle)}</b><span class="md">${esc(b.name)} · ${b.person ? 'persoon' : esc(b.model || 'bot')}</span></button>`);
+      r.onmousedown = (ev) => { ev.preventDefault(); pick(b); };
+      menu.append(r);
+    });
+    host.append(menu);
+  };
+  ta.addEventListener('blur', () => setTimeout(close, 100));
+  return {
+    input: () => { sel = 0; show(); },
+    key: (ev) => {
+      if (!menu) return false;
+      if (['ArrowDown', 'ArrowUp'].includes(ev.key)) { ev.preventDefault(); sel = (sel + (ev.key === 'ArrowDown' ? 1 : -1) + matches.length) % matches.length; show(); return true; }
+      if (ev.key === 'Enter' || ev.key === 'Tab') { ev.preventDefault(); pick(matches[sel]); return true; }
+      if (ev.key === 'Escape') { ev.preventDefault(); close(); return true; }
+      return false;
+    },
+  };
+}
+
 function setTheme(t) {
   if (t) document.documentElement.dataset.theme = t; else delete document.documentElement.dataset.theme;
   try { t ? localStorage.setItem('tb_theme', t) : localStorage.removeItem('tb_theme'); } catch (e) {}
@@ -146,16 +187,22 @@ function setTheme(t) {
 
 // Markdown for chat messages: fenced code, headings, lists, tables, quotes, rules, paragraphs;
 // inline code, bold, italics, strikethrough, links, images and draw.io diagrams from /workspace and @mentions.
-function md(text) {
-  const parts = String(text || '').replace(/\r\n?/g, '\n').split(/```([^\n`]*)\n?([\s\S]*?)(?:```|$)/g);
-  let out = '';
-  for (let i = 0; i < parts.length; i++) {
-    if (i % 3 === 1) continue;
-    if (i % 3 === 2) { out += `<pre><code>${esc(parts[i].replace(/\n$/, ''))}</code></pre>`; continue; }
-    out += mdBlocks(parts[i]);
+// With { lines: true } every block carries the source lines it came from (data-ls/data-le), so a selection in the
+// preview of a document can be turned back into lines.
+function md(text, opts = {}) {
+  const src = String(text || '').replace(/\r\n?/g, '\n');
+  const FENCE = /```([^\n`]*)\n?([\s\S]*?)(?:```|$)/g;
+  const lineAt = (pos) => (opts.lines ? src.slice(0, pos).split('\n').length : null);
+  let out = '', last = 0, m;
+  while ((m = FENCE.exec(src)) !== null) {
+    if (m[0] === '') { FENCE.lastIndex++; continue; }
+    out += mdBlocks(src.slice(last, m.index), lineAt(last));
+    out += `<pre${mdLn(lineAt(m.index), lineAt(m.index + m[0].length - 1))}><code>${esc(m[2].replace(/\n$/, ''))}</code></pre>`;
+    last = m.index + m[0].length;
   }
-  return out;
+  return out + mdBlocks(src.slice(last), lineAt(last));
 }
+const mdLn = (a, b) => (a === null || a === undefined ? '' : ` data-ls="${a}" data-le="${b}"`);
 const MD_LIST = /^(\s*)([-*+]|\d{1,9}[.)])\s+(.*)$/;
 const MD_TSEP = /^\s*\|?\s*:?-+:?\s*(\|\s*:?-+:?\s*)*\|?\s*$/;
 function mdRow(line) {
@@ -171,8 +218,9 @@ function mdRow(line) {
   }
   return cells.map((c) => c.trim());
 }
-function mdBlocks(src) {
+function mdBlocks(src, base = null) {
   const L = src.split('\n');
+  const ln = (a, b) => (base === null ? '' : mdLn(base + a, base + b));
   let out = '', i = 0;
   const isStart = (k) => {
     const l = L[k];
@@ -185,55 +233,56 @@ function mdBlocks(src) {
     if (/^\s*$/.test(l)) { i++; continue; }
     if ((m = l.match(/^(#{1,6})\s+(.*?)\s*#*\s*$/))) {
       const n = Math.min(m[1].length + 2, 6);  // # -> h3: headings stay modest inside a chat
-      out += `<h${n}>${inline(m[2])}</h${n}>`; i++; continue;
+      out += `<h${n}${ln(i, i)}>${inline(m[2])}</h${n}>`; i++; continue;
     }
-    if (/^\s*([-*_])(\s*\1){2,}\s*$/.test(l)) { out += '<hr>'; i++; continue; }
+    if (/^\s*([-*_])(\s*\1){2,}\s*$/.test(l)) { out += `<hr${ln(i, i)}>`; i++; continue; }
     if (l.includes('|') && i + 1 < L.length && MD_TSEP.test(L[i + 1]) && L[i + 1].includes('-')) {
       const head = mdRow(l);
       const align = mdRow(L[i + 1]).map((c) => (/^:-+:$/.test(c) ? 'center' : /-:$/.test(c) ? 'right' : ''));
       const td = (tag, c, k) => `<${tag}${align[k] ? ` style="text-align:${align[k]}"` : ''}>${inline(c)}</${tag}>`;
-      let t = `<thead><tr>${head.map((c, k) => td('th', c, k)).join('')}</tr></thead><tbody>`;
+      const t0 = i;
+      let t = `<thead><tr${ln(i, i + 1)}>${head.map((c, k) => td('th', c, k)).join('')}</tr></thead><tbody>`;
       i += 2;
       while (i < L.length && L[i].includes('|') && !/^\s*$/.test(L[i])) {
         const r = mdRow(L[i]);
-        t += `<tr>${head.map((_, k) => td('td', r[k] || '', k)).join('')}</tr>`;
+        t += `<tr${ln(i, i)}>${head.map((_, k) => td('td', r[k] || '', k)).join('')}</tr>`;
         i++;
       }
-      out += `<div class="tablewrap"><table>${t}</tbody></table></div>`; continue;
+      out += `<div class="tablewrap"${ln(t0, i - 1)}><table>${t}</tbody></table></div>`; continue;
     }
     if (/^\s*>/.test(l)) {
-      const q = [];
+      const q = []; const q0 = i;
       while (i < L.length && /^\s*>/.test(L[i])) q.push(L[i++].replace(/^\s*>\s?/, ''));
-      out += `<blockquote>${mdBlocks(q.join('\n'))}</blockquote>`; continue;
+      out += `<blockquote${ln(q0, i - 1)}>${mdBlocks(q.join('\n'), base === null ? null : base + q0)}</blockquote>`; continue;
     }
     if (MD_LIST.test(l)) {
       const items = [];
       while (i < L.length) {
         const lm = L[i].match(MD_LIST);
-        if (lm) { items.push({ ind: lm[1].replace(/\t/g, '    ').length, ord: /\d/.test(lm[2]), start: parseInt(lm[2], 10), text: lm[3] }); i++; continue; }
+        if (lm) { items.push({ ind: lm[1].replace(/\t/g, '    ').length, ord: /\d/.test(lm[2]), start: parseInt(lm[2], 10), text: lm[3], ls: i, le: i }); i++; continue; }
         if (/^\s*$/.test(L[i])) {  // a blank line ends the list unless the next line continues it
           if (i + 1 < L.length && (MD_LIST.test(L[i + 1]) || /^\s{2,}\S/.test(L[i + 1]))) { i++; continue; }
           break;
         }
-        if (/^\s+\S/.test(L[i]) || !isStart(i)) { items[items.length - 1].text += '\n' + L[i].trim(); i++; continue; }
+        if (/^\s+\S/.test(L[i]) || !isStart(i)) { const it = items[items.length - 1]; it.text += '\n' + L[i].trim(); it.le = i; i++; continue; }
         break;
       }
-      for (let k = 0; k < items.length;) { const r = mdList(items, k); out += r.html; k = r.k; }
+      for (let k = 0; k < items.length;) { const r = mdList(items, k, ln); out += r.html; k = r.k; }
       continue;
     }
-    const p = [];
+    const p = []; const p0 = i;
     while (i < L.length && (p.length === 0 || !isStart(i))) p.push(L[i++]);
-    out += `<p>${inline(p.join('\n'))}</p>`;
+    out += `<p${ln(p0, i - 1)}>${inline(p.join('\n'))}</p>`;
   }
   return out;
 }
-function mdList(items, k) {
+function mdList(items, k, ln = () => '') {
   const first = items[k], base = first.ind, ord = first.ord;
   let html = '';
   while (k < items.length && items[k].ind >= base) {
-    if (items[k].ind > base) { const sub = mdList(items, k); html = html.replace(/<\/li>$/, sub.html + '</li>'); k = sub.k; continue; }
+    if (items[k].ind > base) { const sub = mdList(items, k, ln); html = html.replace(/<\/li>$/, sub.html + '</li>'); k = sub.k; continue; }
     if (items[k].ord !== ord) break;
-    html += `<li>${inline(items[k].text)}</li>`; k++;
+    html += `<li${ln(items[k].ls, items[k].le)}>${inline(items[k].text)}</li>`; k++;
   }
   const start = ord ? first.start : 1;
   const tag = ord ? `ol${start !== 1 ? ` start="${start}"` : ''}` : 'ul';
@@ -434,11 +483,13 @@ function onEvent(e) {
     if (c && c.unread) { c.unread = 0; renderSide(); syncUnread(); }
   } else if (['bots', 'chats', 'project', 'members'].includes(e.type)) {
     guard(refreshProject)();
-  } else if (e.type === 'skills' && S.view === 'settings' && !document.querySelector('dialog.skilldlg')) {
+  } else if (e.type === 'skills' && S.view === 'context' && S.ctx === 'skills' && !document.querySelector('dialog.skilldlg')) {
     guard(renderSkills)();
+  } else if (e.type === 'schedules' && S.view === 'planned') {
+    guard(renderPlanned)();
   } else if (e.type === 'secrets' && S.view === 'settings' && !document.querySelector('#secrets form')) {
     guard(renderSecrets)();
-  } else if (e.type === 'mcp_servers' && S.view === 'settings' && !document.querySelector('#mcpservers form')) {
+  } else if (e.type === 'mcp_servers' && S.view === 'context' && S.ctx === 'connectors' && !document.querySelector('#mcpservers form')) {
     guard(renderMcpServers)(S.project?.role === 'owner');
   } else if (e.type === 'ssh_keys' && S.view === 'settings' && !document.querySelector('#sshkeys form')) {
     guard(renderSshKeys)(S.project?.role === 'owner');
@@ -540,6 +591,9 @@ function urlOf() {
       if (FILES.open) q.set('open', FILES.open);
     } else if (S.view === 'docs') { q.set('view', 'docs'); if (D.cur) q.set('doc', D.cur); }
     else if (S.view === 'settings') q.set('view', 'settings');
+    else if (S.view === 'context') { q.set('view', 'context'); q.set('tab', S.ctx); }
+    else if (S.view === 'planned') q.set('view', 'planned');
+    else if (S.view === 'results' && S.resultsChat) { q.set('chat', S.resultsChat); q.set('view', 'results'); }
   }
   const s = q.toString();
   return '/' + (s ? `?${s}` : '');
@@ -547,7 +601,8 @@ function urlOf() {
 
 function pageTitle() {
   const chat = S.view === 'chat' && S.project && chatById(S.chatId);
-  const what = chat ? `# ${chat.name}` : { files: 'Bestanden', docs: D.cur ? D.cur.split('/').pop() : 'Documenten', settings: 'Instellingen', admin: 'Beheer', overview: 'Overzicht' }[S.view];
+  const rchat = S.view === 'results' && S.project && chatById(S.resultsChat);
+  const what = rchat ? `Resultaten · # ${rchat.name}` : chat ? `# ${chat.name}` : { files: 'Bestanden', docs: D.cur ? D.cur.split('/').pop() : 'Documenten', settings: 'Instellingen', context: `Context · ${CTX_TABS[S.ctx] ? CTX_TABS[S.ctx][1] : ''}`, planned: 'Gepland', admin: 'Beheer', overview: 'Overzicht' }[S.view];
   return [what, S.view === 'overview' ? S.overviewName : S.view !== 'admin' && S.project && S.project.name, 'TeamBots'].filter(Boolean).join(' · ');
 }
 
@@ -605,7 +660,7 @@ async function applyUrl(qs) {
     if (!pid) { try { pid = Number(localStorage.getItem('tb_project')) || null; } catch (e) {} }
     if (!known(pid)) { if (S.project) { S.project = null; S.view = 'empty'; if (S.es) { S.es.close(); S.es = null; } } render(); return; }
     const chat = Number(qs.get('chat')) || null;
-    const toChat = !['files', 'docs', 'settings'].includes(view);
+    const toChat = !['files', 'docs', 'settings', 'context', 'planned', 'results'].includes(view);
     if (!S.project || S.project.id !== pid) await openProject(pid, toChat ? chat : null, { chat: toChat });
     if (view === 'files') {
       const open = qs.get('open');
@@ -616,6 +671,9 @@ async function applyUrl(qs) {
       const doc = qs.get('doc');
       try { if (doc) await openDoc(doc); else await showDocs(); } catch (e) { toast(`${doc}: ${e.message}`, true); await showDocs(); }
     } else if (view === 'settings') { S.view = 'settings'; render(); }
+    else if (view === 'context') { S.view = 'context'; S.ctx = CTX_TABS[qs.get('tab')] ? qs.get('tab') : 'instructies'; render(); }
+    else if (view === 'planned') { S.view = 'planned'; render(); }
+    else if (view === 'results' && chat && chatById(chat)) { S.view = 'results'; S.resultsChat = chat; render(); }
     else {
       const target = chat && chatById(chat) ? chat : (S.view === 'chat' && S.chatId) || firstChatId();
       if (S.view !== 'chat' || S.chatId !== target) await openChat(target);
@@ -661,6 +719,19 @@ document.addEventListener('pointerdown', (ev) => {
 });
 document.addEventListener('dblclick', (ev) => { if (ev.target.id === 'sideGrip') setSideWidth(SIDE_W.def, true); });
 
+const LOGIN_PROVIDERS = { microsoft: ['Microsoft', '/auth/login'], google: ['Google', '/auth/login/google'],
+  github: ['GitHub', '/auth/login/github'] };
+
+// One button per sign-in the server offers (/api/config login_providers); the first is the primary one.
+function loginButtons(next, retry) {
+  const list = (S.config.login_providers || ['microsoft']).filter((p) => LOGIN_PROVIDERS[p]);
+  return list.map((p, i) => {
+    const [label, url] = LOGIN_PROVIDERS[p];
+    const text = retry && list.length === 1 ? 'Opnieuw inloggen' : `Inloggen met ${label}`;
+    return `<a class="btn${i ? '' : ' primary'} authbtn" href="${url}?next=${encodeURIComponent(next)}">${text}</a>`;
+  }).join('');
+}
+
 function renderAuth() {
   const qs = new URLSearchParams(location.search);
   const invite = qs.get('invite');
@@ -672,7 +743,7 @@ function renderAuth() {
     <h1>TeamBots</h1>
     <p>${invite ? 'Je bent uitgenodigd voor een project. Log in om mee te doen.' : 'Werk samen met AI-bots in gedeelde projecten.'}</p>
     ${loginError ? `<p class="autherr">${esc(loginError)}</p>` : ''}
-    <a class="btn primary" href="/auth/login?next=${encodeURIComponent(next)}">${loginError ? 'Opnieuw inloggen' : 'Inloggen met Microsoft'}</a>
+    ${loginButtons(next, !!loginError)}
     ${S.config.dev_login ? `<div class="authsep">ontwikkeling</div>
       <form id="devlogin"><label class="field"><span>E-mail</span><input name="email" type="email" required></label>
       <button class="btn">Inloggen zonder wachtwoord</button></form>` : ''}
@@ -689,11 +760,56 @@ function renderAuth() {
 // Rebuilding the sidebar replaces #sideScroll; keep its scroll position so the list doesn't jump
 // (new badges, busy bots, or opening/closing the archive while scrolled down).
 function renderSide() {
+  // Rebuilding while a chat is being dragged would drop the dragged item; dragend renders once more.
+  if (dragChat) { dragChat.stale = true; return; }
   const prev = $('#sideScroll');
   const top = prev ? prev.scrollTop : 0;
   buildSide();
   const sc = $('#sideScroll');
   if (sc && top) sc.scrollTop = top;
+}
+
+// Open chats can be dragged into another order; the order is the same for every member (PUT .../chats/order).
+let dragChat = null;
+const CHAT_MIME = 'application/x-teambots-chat';
+function dragToOrder(it, c, sc, p) {
+  it.draggable = true;
+  it.dataset.chat = c.id;
+  const order = () => [...sc.querySelectorAll('.item[data-chat]')].map((e) => Number(e.dataset.chat));
+  it.ondragstart = (ev) => {
+    dragChat = { el: it, before: order().join(','), stale: false };
+    ev.dataTransfer.effectAllowed = 'move';
+    ev.dataTransfer.setData(CHAT_MIME, String(c.id));
+    requestAnimationFrame(() => it.classList.add('dragging'));
+  };
+  it.ondragover = (ev) => {
+    if (!dragChat) return;
+    ev.preventDefault();
+    ev.dataTransfer.dropEffect = 'move';
+    if (dragChat.el === it) return;
+    const r = it.getBoundingClientRect();
+    if (ev.clientY > r.top + r.height / 2) { if (it.nextElementSibling !== dragChat.el) it.after(dragChat.el); }
+    else if (it.previousElementSibling !== dragChat.el) it.before(dragChat.el);
+  };
+  it.ondrop = (ev) => { if (dragChat) ev.preventDefault(); };
+  it.ondragend = guard(async () => {
+    const d = dragChat;
+    dragChat = null;
+    if (!d) return;
+    d.el.classList.remove('dragging');
+    const ids = order();
+    if (ids.join(',') === d.before) { if (d.stale) renderSide(); return; }
+    const pos = new Map(ids.map((id, n) => [id, n]));
+    const at = (x) => (pos.has(x.id) ? pos.get(x.id) : ids.length);
+    p.chats.sort((a, b) => at(a) - at(b));
+    renderSide();
+    try {
+      await api(`/api/projects/${p.id}/chats/order`, { method: 'PUT', body: { ids } });
+    } catch (e) {
+      await refreshProject();
+      throw e;
+    }
+  });
 }
 
 function buildSide() {
@@ -740,7 +856,7 @@ function buildSide() {
     sc.append(pick);
   }
   if (p) {
-    sc.append(h(`<div class="sec">Chats <button class="ib" id="newChat" title="Nieuwe chat">+</button></div>`));
+    sc.append(h(`<div class="sec">Chats <span class="secbtns"><button class="ib" id="searchChats" title="Zoeken in alle chats (Ctrl+K)" aria-label="Zoeken in alle chats">${SEARCH_ICON}</button><button class="ib" id="newChat" title="Nieuwe chat">+</button></span></div>`));
     const chatItem = (c) => {
       const lead = c.archived ? ARCHIVE_ICON : '#';
       const it = h(`<div class="item ${c.archived ? 'archived' : ''} ${S.view === 'chat' && S.chatId === c.id ? 'on' : ''}"><span class="lead">${lead}</span><span class="grow" title="${esc(c.name)}">${esc(c.name)}</span>
@@ -750,7 +866,12 @@ function buildSide() {
       return it;
     };
     const archived = p.chats.filter((c) => c.archived);
-    for (const c of p.chats.filter((x) => !x.archived)) sc.append(chatItem(c));
+    const active = p.chats.filter((x) => !x.archived);
+    for (const c of active) {
+      const it = chatItem(c);
+      if (active.length > 1) dragToOrder(it, c, sc, p);
+      sc.append(it);
+    }
     if (archived.length) {
       const open = archiveOpen(p.id);
       const tog = h(`<button class="sec archtoggle ${open ? 'open' : ''}" aria-expanded="${open}" title="${open ? 'Archief inklappen' : 'Archief uitklappen'}">
@@ -798,6 +919,15 @@ function buildSide() {
     const screen = h(`<div class="item"><span class="lead">▣</span><span class="grow">Scherm</span>${S.screenOn ? '<span class="screendot" title="Het scherm staat aan"></span>' : ''}</div>`);
     screen.onclick = () => { closeSide(true); openScreen(); };
     sc.append(docs, files, screen, settings);
+    sc.append(h(`<div class="sec">Context</div>`));
+    for (const [tab, [icon, label]] of Object.entries(CTX_TABS)) {
+      const it = h(`<div class="item ${S.view === 'context' && S.ctx === tab ? 'on' : ''}"><span class="lead">${icon}</span><span class="grow">${label}</span></div>`);
+      it.onclick = () => { closeSide(true); navStart(); S.view = 'context'; S.ctx = tab; render(); };
+      sc.append(it);
+    }
+    const planned = h(`<div class="item ${S.view === 'planned' ? 'on' : ''}"><span class="lead">🕒</span><span class="grow">Gepland</span></div>`);
+    planned.onclick = () => { closeSide(true); navStart(); S.view = 'planned'; render(); };
+    sc.append(planned);
     if (S.project.role === 'owner') {
       const ov = h(`<div class="item ${S.view === 'overview' && S.overviewId === S.project.id ? 'on' : ''}"><span class="lead">∑</span><span class="grow">Overzicht</span></div>`);
       ov.onclick = guard(() => { closeSide(true); return showOverview(S.project.id); });
@@ -811,6 +941,7 @@ function buildSide() {
   }
   $('#newProject').onclick = newProjectDialog;
   const nc = $('#newChat'); if (nc) nc.onclick = newChatDialog;
+  const sch = $('#searchChats'); if (sch) sch.onclick = searchDialog;
   const nb = $('#newBot'); if (nb) nb.onclick = () => botDialog(null);
   $('#meBtn').onclick = (ev) => {
     ev.stopPropagation();
@@ -822,6 +953,68 @@ function buildSide() {
     ]);
   };
 }
+
+// Search over all chats of the project (the read-only API's search): type, pick a hit, land on that message.
+const SEARCH_ICON = '<svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true"><circle cx="7" cy="7" r="4.6" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M10.5 10.5L14 14" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>';
+function markHit(snippet, q) {
+  const i = snippet.toLowerCase().indexOf(q.toLowerCase());
+  if (!q || i < 0) return esc(snippet);
+  return esc(snippet.slice(0, i)) + '<mark>' + esc(snippet.slice(i, i + q.length)) + '</mark>' + esc(snippet.slice(i + q.length));
+}
+function searchDialog() {
+  if (!S.project || document.querySelector('dialog.search')) return;
+  const pid = S.project.id;
+  const d = dialog('Zoeken in alle chats', `
+    <input type="search" class="sq" placeholder="Zoek in chattitels en berichten" autocomplete="off" maxlength="200" aria-label="Zoekterm">
+    <label class="check" style="margin:10px 0 0"><input type="checkbox" class="sarch"> <span>Ook gearchiveerde chats</span></label>
+    <div class="shits" role="list"></div>`);
+  d.classList.add('search');
+  d.querySelector('[data-x]').textContent = 'Sluiten';
+  const input = d.querySelector('.sq'), arch = d.querySelector('.sarch'), box = d.querySelector('.shits');
+  let timer = null, seq = 0;
+  const run = async () => {
+    const q = input.value.trim(), n = ++seq;
+    if (!q) { box.innerHTML = ''; return; }
+    box.innerHTML = '<div class="muted shint">Zoeken…</div>';
+    let r;
+    try {
+      r = await api(`/api/v1/projects/${pid}/search?${new URLSearchParams({ q, include_archived: arch.checked, limit: 50 })}`);
+    } catch (e) { if (n === seq) box.innerHTML = `<div class="muted shint">${esc(e.message)}</div>`; return; }
+    if (n !== seq) return;
+    if (!r.hits.length) { box.innerHTML = '<div class="muted shint">Niets gevonden.</div>'; return; }
+    box.innerHTML = '';
+    for (const hit of r.hits) {
+      const b = h(`<button type="button" class="shit" role="listitem"><span class="shead"><b># ${markHit(hit.chat, q)}</b>
+        <span class="muted">${hit.message_id == null ? 'Chattitel' : `${esc(hit.author)} · ${esc(dateTimeOf(hit.time))}`}</span></span>
+        <span class="ssnip">${markHit(hit.snippet, q)}</span></button>`);
+      b.onclick = guard(async () => {
+        d.close(); closeSide(true);
+        if (!S.project || S.project.id !== pid) return;
+        if (!chatById(hit.chat_id)) await refreshProject();
+        await openChat(hit.chat_id);
+        if (hit.message_id != null) showMessage(hit.message_id);
+      });
+      box.append(b);
+    }
+  };
+  input.oninput = () => { clearTimeout(timer); timer = setTimeout(run, 250); };
+  input.onkeydown = (ev) => {
+    if (ev.key === 'Enter') { ev.preventDefault(); clearTimeout(timer); run(); }
+    if (ev.key === 'ArrowDown') { const f = box.querySelector('.shit'); if (f) { ev.preventDefault(); f.focus(); } }
+  };
+  box.onkeydown = (ev) => {
+    const el = document.activeElement;
+    if (ev.key === 'ArrowDown' && el.nextElementSibling) { ev.preventDefault(); el.nextElementSibling.focus(); }
+    if (ev.key === 'ArrowUp') { ev.preventDefault(); (el.previousElementSibling || input).focus(); }
+  };
+  arch.onchange = run;
+  input.focus();
+}
+document.addEventListener('keydown', (ev) => {
+  if ((ev.ctrlKey || ev.metaKey) && !ev.altKey && !ev.shiftKey && ev.key.toLowerCase() === 'k' && S.me && S.project) {
+    ev.preventDefault(); searchDialog();
+  }
+});
 
 // On a phone the sidebar slides over the page; back closes it. navigating: a navigation follows right away.
 function openSide() {
@@ -837,7 +1030,7 @@ function closeSide(navigating = false) {
 function renderTop() {
   const top = $('#top');
   const chat = S.project && S.project.chats.find((c) => c.id === S.chatId);
-  const titles = { chat: chat ? `# ${chat.name}${chat.archived ? ' (gearchiveerd)' : ''}` : '', files: 'Bestanden', docs: 'Documenten', settings: 'Instellingen', admin: 'Beheer', overview: 'Overzicht', empty: '' };
+  const titles = { chat: chat ? `# ${chat.name}${chat.archived ? ' (gearchiveerd)' : ''}` : '', files: 'Bestanden', docs: 'Documenten', settings: 'Instellingen', context: `Context · ${CTX_TABS[S.ctx] ? CTX_TABS[S.ctx][1] : ''}`, planned: 'Gepland', admin: 'Beheer', overview: 'Overzicht', empty: '' };
   top.innerHTML = `<button class="ib" id="menuBtn" title="Menu">☰</button>
     <span class="title">${esc(titles[S.view] || '')}</span>
     ${S.view === 'chat' && chat ? deliverableChip(chat) + workItemChips(chat) : ''}
@@ -861,34 +1054,130 @@ function workItemChips(chat) {
 function deliverableChip(chat) {
   const d = chat.deliverable;
   if (!d) return '';
+  const more = (chat.deliverables || []).length - 1;
+  const moreTag = more > 0 ? ` <a href="${esc(resultsUrl(chat))}" target="_blank" rel="noopener" class="tag res" title="Alle resultaten van deze chat">+${more}</a>` : '';
+  if (d.kind === 'url') return `<a href="${esc(d.url)}" target="_blank" rel="noopener" class="tag res" title="${esc(`${d.title}\n${d.url}${d.brief ? `\n\n${d.brief}` : ''}`)}">🎯 ${esc(d.title)} ↗</a>${moreTag}`;
   const p = `/workspace/${d.path}`;
   const open = /\.drawio$/i.test(d.path) ? `data-drawio="${esc(p)}"` : `data-wsfile="${esc(p)}"`;
-  const tip = `${d.title}\n${p}${d.repo ? ` (repo ${d.repo}, bijwerken via PR)` : ''}${d.brief ? `\n\n${d.brief}` : ''}`;
-  return `<a href="#" class="tag res" ${open} title="${esc(tip)}">🎯 ${esc(d.title)}</a>`;
+  const c = d.changed;
+  const who = c ? (c.bot ? `${c.bot}${c.user ? ` namens ${c.user}` : ''}` : c.user || '') : '';
+  const when = c ? new Date(c.at).toLocaleString('nl-NL', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }) : '';
+  const state = c ? `Bijgewerkt door ${who} op ${when}` : d.missing ? 'Het bestand bestaat nog niet' : d.repo ? '' : 'Nog niet bijgewerkt sinds het instellen';
+  const tip = `${d.title}\n${p}${d.repo ? ` (repo ${d.repo}, bijwerken via PR)` : ''}${state ? `\n${state}` : ''}${d.brief ? `\n\n${d.brief}` : ''}`;
+  const short = c ? ` · ${esc(c.bot || c.user || '')} · ${esc(agoText(c.at))}` : d.missing ? ' · nog leeg' : '';
+  return `<a href="#" class="tag res ${d.missing ? 'missing' : ''}" ${open} title="${esc(tip)}">🎯 ${esc(d.title)}<span class="muted">${short}</span></a>${moreTag}`;
 }
 
-function deliverableDialog(chat) {
-  const d = chat.deliverable || { title: '', path: '', brief: '' };
+// "zojuist", "5 min geleden", "3 uur geleden", "gisteren", "4 dagen geleden", else the date.
+function agoText(iso) {
+  const t = new Date(iso).getTime(); if (!iso || isNaN(t)) return '';
+  const m = Math.floor(Math.max(0, Date.now() - t) / 60000);
+  if (m < 1) return 'zojuist';
+  if (m < 60) return `${m} min geleden`;
+  if (m < 24 * 60) return `${Math.floor(m / 60)} uur geleden`;
+  const days = Math.floor(m / 1440);
+  if (days === 1) return 'gisteren';
+  if (days < 7) return `${days} dagen geleden`;
+  return new Date(t).toLocaleDateString('nl-NL', { day: 'numeric', month: 'short' });
+}
+
+// Add a result to the chat (d null) or change one: a file in /workspace or a link to an app.
+function deliverableDialog(chat, d = null) {
+  const cur = d || { title: '', kind: 'file', path: '', url: '', brief: '' };
   const dis = chat.archived ? 'disabled' : '';
-  const dl = dialog(`Resultaat van # ${chat.name}`, `
-    <p class="muted">Wat deze chat oplevert en bijhoudt, zoals een kostenoverzicht, documentatie of een diagram. Het staat bovenaan de chat en elke bot hier krijgt de opdracht mee. Niet elke chat heeft er een nodig.</p>
-    <label class="field"><span>Titel</span><input name="title" maxlength="120" value="${esc(d.title)}" placeholder="Kostenoverzicht Azure" ${dis}></label>
-    <label class="field"><span>Bestand in /workspace</span><input name="path" value="${esc(d.path)}" placeholder="reports/kosten.md of repos/teambots/docs/x.md" ${dis}></label>
-    <label class="field"><span>Opdracht</span><textarea name="brief" rows="4" maxlength="2000" placeholder="Wat moet erin en waar komen de gegevens vandaan" ${dis}>${esc(d.brief)}</textarea></label>
-    <p class="muted">Een bestand onder <code>repos/&lt;repo&gt;/</code> werken de bots bij via een pull request.</p>
-    ${chat.deliverable && !chat.archived ? '<button type="button" class="btn sm" data-clear>Resultaat weghalen</button>' : ''}`, {
-    ok: chat.deliverable ? 'Opslaan' : 'Instellen',
+  const dl = dialog(d ? `Resultaat ${d.title}` : `Resultaat toevoegen aan # ${chat.name}`, `
+    <p class="muted">Wat deze chat oplevert en bijhoudt: een kostenoverzicht, documentatie, een diagram, een HTML-pagina met grafieken of een link naar een app. Alle resultaten staan op de resultatenpagina van de chat en elke bot hier krijgt de opdracht mee.</p>
+    <label class="field"><span>Titel</span><input name="title" maxlength="120" value="${esc(cur.title)}" placeholder="Kostenoverzicht Azure" ${dis}></label>
+    <label class="field"><span>Soort</span><select name="kind" ${dis}><option value="file" ${cur.kind !== 'url' ? 'selected' : ''}>Bestand in /workspace</option><option value="url" ${cur.kind === 'url' ? 'selected' : ''}>Link naar een app of pagina</option></select></label>
+    <label class="field" data-k="file"><span>Bestand in /workspace</span><input name="path" list="dlvfiles" autocomplete="off" value="${esc(cur.path)}" placeholder="typ om te zoeken, bv. kosten of reports/kosten.html" ${dis}><datalist id="dlvfiles"></datalist>
+      <small>Een bestand onder <code>repos/&lt;repo&gt;/</code> werken de bots bij via een pull request.</small></label>
+    <label class="field" data-k="url"><span>Link</span><input name="url" value="${esc(cur.url)}" placeholder="https://..." ${dis}></label>
+    <label class="field"><span>Opdracht</span><textarea name="brief" rows="4" maxlength="2000" placeholder="Wat moet erin en waar komen de gegevens vandaan" ${dis}>${esc(cur.brief)}</textarea></label>
+    ${d && !chat.archived ? '<button type="button" class="btn sm danger" data-clear>Resultaat weghalen</button>' : ''}`, {
+    ok: d ? 'Opslaan' : 'Toevoegen',
     onOk: chat.archived ? null : async (el) => {
       const v = (n) => el.querySelector(`[name=${n}]`).value.trim();
-      await api(`/api/chats/${chat.id}/deliverable`, { method: 'PUT', body: { title: v('title'), path: v('path'), brief: v('brief') } });
+      const body = { title: v('title'), kind: v('kind'), path: v('path'), url: v('url'), brief: v('brief') };
+      await api(d ? `/api/chats/${chat.id}/deliverables/${d.id}` : `/api/chats/${chat.id}/deliverables`, { method: d ? 'PUT' : 'POST', body });
       await refreshProject();
     },
   });
-  const clear = dl && dl.querySelector('[data-clear]');
+  if (!dl) return;
+  const kind = dl.querySelector('[name=kind]');
+  const show = () => { for (const f of dl.querySelectorAll('[data-k]')) f.hidden = f.dataset.k !== kind.value; };
+  kind.onchange = show; show();
+  const pathIn = dl.querySelector('[name=path]'); const titleIn = dl.querySelector('[name=title]');
+  // Suggestions: every .md in /workspace (Documenten's list) and the results of other chats (also .drawio).
+  guard(async () => {
+    const docs = D.list && D.pid === S.project.id ? D.list : await api(`/api/projects/${S.project.id}/docs`);
+    const paths = new Set([...allResults().map((r) => r.path).filter(Boolean), ...docs.map((x) => x.path)]);
+    dl.querySelector('#dlvfiles').innerHTML = [...paths].map((x) => `<option value="${esc(x)}">`).join('');
+  })();
+  let auto = !titleIn.value;
+  titleIn.oninput = () => { auto = !titleIn.value; };
+  pathIn.oninput = () => {  // the title another chat gave this file, else one from its name
+    if (!auto) return;
+    const v = pathIn.value.trim().replace(/^\/workspace\//, '');
+    const other = allResults().find((r) => r.path === v);
+    titleIn.value = other ? other.title : titleFromPath(v);
+  };
+  const clear = dl.querySelector('[data-clear]');
   if (clear) clear.onclick = guard(async () => {
-    await api(`/api/chats/${chat.id}/deliverable`, { method: 'DELETE' });
+    if (!confirm(`Resultaat ${d.title} weghalen? Het bestand zelf blijft bestaan.`)) return;
+    await api(`/api/chats/${chat.id}/deliverables/${d.id}`, { method: 'DELETE' });
     dl.close(); await refreshProject();
   });
+}
+
+// "kosten-overzicht.md" -> "Kosten overzicht"; with the file's text, its first heading wins.
+function titleFromPath(path, text = '') {
+  const head = /^#\s+(.+)$/m.exec(text || '');
+  if (head) return head[1].trim().slice(0, 120);
+  const base = (path.split('/').pop() || '').replace(/\.[^.]+$/, '').replace(/[-_]+/g, ' ').trim();
+  return base ? base[0].toUpperCase() + base.slice(1) : '';
+}
+
+// The other way round: the chats that have this file as their result, as tags that open the chat.
+const allResults = () => (S.project ? S.project.chats.flatMap((c) => c.deliverables || []) : []);
+const resultChats = (path) => (S.project ? S.project.chats.filter((c) => (c.deliverables || []).some((r) => r.path === path)) : []);
+function resultChatTags(path) {
+  return resultChats(path).map((c) => `<button type="button" class="tag res" data-reschat="${c.id}" title="Resultaat van deze chat; openen">🎯 # ${esc(c.name)}</button>`).join('');
+}
+document.addEventListener('click', (ev) => {
+  const b = ev.target.closest && ev.target.closest('[data-reschat]');
+  if (b) { ev.preventDefault(); guard(openChat)(+b.dataset.reschat); }
+});
+
+// Attach a file (Documenten, Bestanden) to a chat as its result: pick the chat, the title comes from the file.
+function attachResultDialog(path, text = '') {
+  path = String(path).replace(/^\/workspace\//, '');
+  const chats = S.project.chats.filter((c) => !c.archived);
+  if (!chats.length) { toast('Dit project heeft geen open chats', true); return; }
+  const cur = chats.find((c) => c.id === S.chatId) || chats[0];
+  const opts = chats.map((c) => `<option value="${c.id}" ${c.id === cur.id ? 'selected' : ''}>#\u00a0${esc(c.name)}${(c.deliverables || []).length ? ` (${c.deliverables.length} ${c.deliverables.length === 1 ? 'resultaat' : 'resultaten'})` : ''}</option>`).join('');
+  const d = dialog('Aan een chat hangen', `
+    <p class="muted"><code>${esc(path)}</code> wordt een resultaat (🎯) van de chat: het staat op de resultatenpagina en de bots daar houden het bij.</p>
+    <label class="field"><span>Chat</span><select name="chat">${opts}</select></label>
+    <p class="muted" data-replace hidden></p>
+    <label class="field"><span>Titel</span><input name="title" maxlength="120" value="${esc(titleFromPath(path, text))}"></label>
+    <label class="field"><span>Opdracht (optioneel)</span><textarea name="brief" rows="3" maxlength="2000" placeholder="Wat moet erin en waar komen de gegevens vandaan"></textarea></label>`, {
+    ok: 'Aan chat hangen',
+    onOk: async (el) => {
+      const v = (n) => el.querySelector(`[name=${n}]`).value.trim();
+      await api(`/api/chats/${v('chat')}/deliverables`, { method: 'POST', body: { title: v('title'), path, brief: v('brief') } });
+      await refreshProject();
+      if (S.view === 'docs') renderDocs(); else if (S.view === 'files') guard(showFiles)();
+      toast('Aan de chat gehangen');
+    },
+  });
+  const sel = d && d.querySelector('[name=chat]'); const note = d && d.querySelector('[data-replace]');
+  const warn = () => {  // already a result there: saving changes its title and brief
+    const c = chats.find((x) => x.id === +sel.value);
+    const same = c && (c.deliverables || []).find((r) => r.path === path);
+    note.hidden = !same;
+    if (same) note.textContent = `Dit bestand is al een resultaat van die chat (${same.title}); opslaan wijzigt de titel en opdracht.`;
+  };
+  if (sel) { sel.onchange = warn; warn(); }
 }
 
 function workItemsDialog(chat) {
@@ -914,13 +1203,61 @@ function workItemsDialog(chat) {
 
 function chatMenu(anchor, chat) {
   popMenu(anchor, [
-    ['Hernoemen', () => renameChatDialog(chat)],
-    ['Resultaat…', () => deliverableDialog(chat)],
-    ...(S.project.scm ? [[S.project.scm.provider === 'github' ? 'Issues…' : 'Werkitems…', () => workItemsDialog(chat)]] : []),
-    ['Gepland', () => guard(schedulesDialog)(chat)],
+    ['Resultaten ↗', () => window.open(resultsUrl(chat), '_blank', 'noopener')],
+    ['Instellingen…', () => guard(chatSettingsDialog)(chat)],
     chat.archived ? ['Terughalen', () => unarchiveChat(chat)] : ['Archiveren', () => archiveChatDialog(chat)],
-    ...(chat.can_delete ? [['Verwijderen', () => deleteChatDialog(chat)]] : []),
   ]);
+}
+
+// The results page of a chat (view "results", renderResults); /p/<project>/c/<chat>/resultaten redirects there.
+const resultsUrl = (chat) => `/p/${chat.project_id || S.project.id}/c/${chat.id}/resultaten`;
+
+const dateTimeOf = (iso) => { if (!iso) return '–'; try { return new Date(iso.endsWith('Z') || iso.includes('+') ? iso : iso + 'Z').toLocaleString('nl-NL', { day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' }); } catch (e) { return iso; } };
+
+// Chat settings (app/chat_notes.py): name and intent (people only), notes (people and bots), info, and the
+// result, work items, planned tasks and delete that used to be separate menu items.
+async function chatSettingsDialog(chat) {
+  const st = await api(`/api/chats/${chat.id}/settings`);
+  const dis = chat.archived ? 'disabled' : '';
+  const scm = S.project.scm;
+  const res = chat.deliverables || [];
+  const items = chat.work_items || [];
+  const sched = await api(`/api/projects/${S.project.id}/schedules?chat_id=${chat.id}`).catch(() => []);
+  const d = dialog(`Instellingen van # ${chat.name}`, `
+    <h3>Algemeen</h3>
+    <label class="field"><span>Naam</span><input name="name" required value="${esc(st.name)}" ${dis}></label>
+    <label class="field"><span>Intentie</span><textarea name="intent" rows="4" maxlength="${st.intent_max}" placeholder="Waar is deze chat voor en wat moet hij opleveren? Bijv. een actueel kostenoverzicht van Azure, wekelijks bijgewerkt." ${dis}>${esc(st.intent)}</textarea>
+      <small>Elke bot in deze chat houdt hier rekening mee. Alleen mensen kunnen de intentie wijzigen.</small></label>
+    <h3>Notities</h3>
+    <label class="field"><textarea name="notes" rows="5" maxlength="${st.notes_max}" placeholder="Bijv. opgeloste PR's, besluiten of een samenvatting" ${dis}>${esc(st.notes)}</textarea>
+      <small>Mensen en bots vullen dit aan; bots voegen zelf regels toe, bijvoorbeeld na een merge.${st.notes_updated_at ? ` Laatst gewijzigd ${esc(dateTimeOf(st.notes_updated_at))} door ${esc(st.notes_updated_by || '?')}.` : ''}</small></label>
+    <h3>Info</h3>
+    <div class="kv muted small">
+      <div>Aangemaakt door <b>${esc(st.created_by || 'onbekend')}</b> op ${esc(dateTimeOf(st.created_at))}</div>
+      <div>Laatste bericht: ${st.last_message_at ? `${esc(dateTimeOf(st.last_message_at))} door <b>${esc(st.last_message_by || '?')}</b>` : 'nog geen'} · ${st.messages} berichten</div>
+    </div>
+    <h3>Resultaten</h3>
+    <div class="reslist">${res.map((r) => `<div class="setrow"><span class="small">🎯 <b>${esc(r.title)}</b> · <code>${esc(r.kind === 'url' ? r.url : r.path)}</code>${r.missing ? ' · <i class="muted">bestaat nog niet</i>' : ''}</span><button type="button" class="btn sm" data-res="${r.id}">Wijzigen…</button></div>`).join('') || '<p class="muted small">Nog geen resultaten.</p>'}</div>
+    <div class="setrow"><a class="small" href="${esc(resultsUrl(chat))}" target="_blank" rel="noopener">Resultatenpagina ↗</a>${chat.archived ? '' : '<button type="button" class="btn sm" data-open="result">Resultaat toevoegen…</button>'}</div>
+    ${scm ? `<h3>${scm.provider === 'github' ? 'Issues' : 'Werkitems'}</h3>
+    <div class="setrow"><span class="muted small">${items.length ? items.map((w) => `<a href="${esc(w.url)}" target="_blank" rel="noopener">${esc(w.label)}</a> ${esc(w.title)}`).join('<br>') : 'Niets gekoppeld.'}</span><button type="button" class="btn sm" data-open="items">Beheren…</button></div>` : ''}
+    <h3>Gepland</h3>
+    <div class="setrow"><span class="muted small">${sched.length ? sched.map((x) => `@${esc(x.bot ? x.bot.handle : '?')} · ${esc(x.cron ? x.description : `eenmalig ${x.run_at}`)}${x.enabled ? '' : ' (uit)'}`).join('<br>') : 'Niets gepland.'}</span><button type="button" class="btn sm" data-open="sched">Beheren…</button></div>
+    ${chat.archived ? '' : '<div class="setrow"><span class="muted small">Laat een bot de resultaten regelmatig bijwerken volgens de intentie.</span><button type="button" class="btn sm" data-open="refresh">Resultaten periodiek bijwerken…</button></div>'}
+    ${chat.can_delete ? `<h3>Gevarenzone</h3><div class="setrow"><span class="muted small">Verwijder deze gearchiveerde chat definitief.</span><button type="button" class="btn sm danger" data-open="delete">Verwijderen…</button></div>` : ''}`, {
+    onOk: chat.archived ? null : async (el) => {
+      const v = (n) => el.querySelector(`[name=${n}]`).value;
+      const body = { name: v('name') };
+      if (v('intent').trim() !== st.intent) body.intent = v('intent');
+      if (v('notes').trim() !== st.notes) body.notes = v('notes');
+      await api(`/api/chats/${chat.id}`, { method: 'PATCH', body });
+      await refreshProject();
+      toast('Opgeslagen');
+    },
+  });
+  const sub = { result: () => deliverableDialog(chat), items: () => workItemsDialog(chat), sched: () => guard(schedulesDialog)(chat), delete: () => deleteChatDialog(chat), refresh: () => refreshResultsDialog(chat) };
+  for (const b of d.querySelectorAll('[data-open]')) b.onclick = () => { d.close(); sub[b.dataset.open](); };
+  for (const b of d.querySelectorAll('[data-res]')) b.onclick = () => { d.close(); deliverableDialog(chat, res.find((r) => r.id === +b.dataset.res)); };
 }
 
 // ---------------------------------------------------------------- planned tasks (app/schedules.py)
@@ -1031,21 +1368,18 @@ function deleteChatDialog(chat) {
   });
 }
 
-function renameChatDialog(chat) {
-  dialog('Chat hernoemen', `<label class="field"><span>Naam</span><input name="name" required value="${esc(chat.name)}"></label>`, {
-    onOk: async (d) => { await api(`/api/chats/${chat.id}`, { method: 'PATCH', body: { name: d.querySelector('[name=name]').value } }); await refreshProject(); },
-  });
-}
-
 function renderView() {
   const col = $('#col'); const dock = $('#dock');
   dock.replaceChildren();
-  col.classList.toggle('wide', S.view === 'docs');
+  col.classList.toggle('wide', S.view === 'docs' || S.view === 'results');
   if (S.view === 'docs') return; // filled by showDocs (docs.js)
   if (S.view === 'chat') { renderMessages(); renderComposer(); return; }
   if (S.view === 'files') return; // filled by showFiles
   if (S.view === 'admin' || S.view === 'overview') return; // filled by showAdmin / showOverview
   if (S.view === 'settings') { renderSettings(); return; }
+  if (S.view === 'context') { renderContext(); return; }
+  if (S.view === 'planned') { guard(renderPlanned)(); return; }
+  if (S.view === 'results') { guard(renderResults)(); return; }
   col.innerHTML = `<div class="empty"><img class="logo" src="/static/icon.svg" alt="" style="width:52px;height:52px">
     <h1>${S.projects.length ? 'Kies een project' : 'Welkom bij TeamBots'}</h1>
     <p>${S.projects.length ? 'Open links een project en een chat.' : 'Maak een eigen project, of vraag een eigenaar om een uitnodigingslink.'}</p>
@@ -1295,7 +1629,10 @@ function pickVoiceBot(anchor, text) {
   const named = S.bots.find((b) => new RegExp(`(^|\\s)@${b.handle}\\b`, 'i').test(text || ''));
   if (named || S.bots.length === 1) { startVoice(named || S.bots[0]); return; }
   if (!S.bots.length) { toast('Er is nog geen bot in dit project', true); return; }
-  const menu = h(`<div class="mmenu"></div>`);
+  const menu = h(`<div class="mmenu"><div class="voice-pick-help">
+    <b>Met welke bot wil je praten?</b>
+    <p>Je kiest de bot die je vragen en opdrachten oppakt, niet het spraakmodel. GPT-Live verzorgt het luisteren en spreken; de gekozen bot gebruikt zijn eigen model en tools.</p>
+    </div></div>`);
   for (const b of S.bots) {
     const r = h(`<button type="button" class="mrow"><span class="av bot" style="width:22px;height:22px;font-size:10px">${initials(b.name)}</span><b>@${esc(b.handle)}</b><span class="md">${esc(b.name)}</span></button>`);
     r.onmousedown = (ev) => { ev.preventDefault(); menu.remove(); startVoice(b); };
@@ -1455,7 +1792,6 @@ function renderComposer() {
   renderRunning();
   const ta = el.querySelector('textarea'); const send = el.querySelector('.send'); const file = el.querySelector('input[type=file]');
   const chatId = S.chatId;
-  let menu = null; let sel = 0; let matches = [];
   // Attached images show as thumbnails above the text; their ![..](/workspace/..) refs go after the text on send.
   const IMG_REF = /!\[([^\]]*)\]\((\/workspace\/[^)\s]+)\)/g;
   const catt = el.querySelector('.catt');
@@ -1470,27 +1806,7 @@ function renderComposer() {
     catt.innerHTML = atts.map((r, i) => `<span class="th">${r.replace(IMG_REF, (_, alt, path) => wsImage(_, esc(alt), path))}<button type="button" class="x" data-i="${i}" title="Weghalen">×</button></span>`).join('');
     catt.querySelectorAll('.x').forEach((b) => { b.onclick = () => { atts.splice(+b.dataset.i, 1); renderAtts(); grow(); ta.focus(); }; });
   };
-  const closeMenu = () => { if (menu) menu.remove(); menu = null; };
-  const mentionAt = () => { const m = /(^|\s)@([a-z0-9-]*)$/i.exec(ta.value.slice(0, ta.selectionStart)); return m ? m[2].toLowerCase() : null; };
-  const showMenu = () => {
-    const q = mentionAt(); closeMenu();
-    if (q === null) return;
-    const people = (S.members || []).filter((m) => m.user_id !== S.me.id).map((m) => ({ handle: m.handle, name: m.name || m.email, person: true, description: m.description }));
-    matches = [...S.bots, ...people].filter((b) => b.handle.startsWith(q) || b.name.toLowerCase().includes(q));
-    if (!matches.length) return;
-    sel = Math.min(sel, matches.length - 1);
-    menu = h(`<div class="mmenu"></div>`);
-    matches.forEach((b, i) => {
-      const r = h(`<button type="button" class="mrow ${i === sel ? 'sel' : ''}"><span class="av ${b.person ? '' : 'bot'}" style="width:22px;height:22px;font-size:10px">${initials(b.name)}</span><b>@${esc(b.handle)}</b><span class="md">${esc(b.name)} · ${b.person ? 'persoon' : esc(b.model)}</span></button>`);
-      r.onmousedown = (ev) => { ev.preventDefault(); pick(b); };
-      menu.append(r);
-    });
-    el.append(menu);
-  };
-  const pick = (b) => {
-    const pos = ta.selectionStart; const before = ta.value.slice(0, pos).replace(/@([a-z0-9-]*)$/i, `@${b.handle} `);
-    ta.value = before + ta.value.slice(pos); ta.selectionStart = ta.selectionEnd = before.length; closeMenu(); grow(); ta.focus();
-  };
+  const ac = mentionAuto(ta, el, grow);
   // Typing a space or punctuation right after an emoticon like ;-) turns it into its emoji, as in chat apps.
   // Not inside `code`; Ctrl+Z undoes it where the browser supports execCommand.
   const emojify = (ev) => {
@@ -1503,14 +1819,11 @@ function renderComposer() {
     if (!document.execCommand || !document.execCommand('insertText', false, emoji)) ta.setRangeText(emoji, end - m[2].length, end, 'end');
     ta.selectionStart = ta.selectionEnd = end - m[2].length + emoji.length + 1;
   };
-  ta.oninput = (ev) => { emojify(ev); grow(); sel = 0; showMenu(); };
+  ta.oninput = (ev) => { emojify(ev); grow(); ac.input(); };
   ta.onkeydown = (ev) => {
-    if (menu && ['ArrowDown', 'ArrowUp'].includes(ev.key)) { ev.preventDefault(); sel = (sel + (ev.key === 'ArrowDown' ? 1 : -1) + matches.length) % matches.length; showMenu(); return; }
-    if (menu && (ev.key === 'Enter' || ev.key === 'Tab')) { ev.preventDefault(); pick(matches[sel]); return; }
-    if (menu && ev.key === 'Escape') { closeMenu(); return; }
+    if (ac.key(ev)) return;
     if (ev.key === 'Enter' && !ev.shiftKey && !ev.isComposing) { ev.preventDefault(); el.requestSubmit(); }
   };
-  ta.onblur = () => setTimeout(closeMenu, 100);
   el.onsubmit = guard(async (ev) => {
     ev.preventDefault();
     const text = full(); if (!text) return;
@@ -1605,16 +1918,43 @@ const ownerTag = (a) => (a && a.owner ? ` <span class="muted" title="Persoonlijk
 
 async function botDialog(bot) {
   if (!S.models) { try { S.models = await api('/api/models'); } catch (e) { S.models = []; toast(e.message, true); } }
+  // The Copilot models come from your own login (your plan), per project because that runs in your own computer.
+  try {
+    const own = await api(`/api/projects/${S.project.id}/copilot/models`);
+    S.models = S.models.filter((m) => m.format !== 'Copilot').concat(own);
+  } catch (e) { /* keep the list without a login */ }
   const kind = bot ? bot.kind : 'chat';
-  // A personal bot (besluit 031) runs on a GitHub model of your own account; a project bot on the project's Foundry.
-  const canPersonal = S.models.some((m) => m.format === 'GitHub');
+  // A personal bot (besluiten 031, 033) runs on your own account: a GitHub model, or the Copilot CLI (also for coding).
+  // A project coding bot runs Claude Code or OpenCode on the project's Foundry.
+  let engine = bot && bot.engine === 'opencode' ? 'opencode' : 'claude-code';
+  const own = (m) => m.format === 'GitHub' || m.format === 'Copilot';
+  const canPersonal = S.models.some(own);
   const modelsFor = (k, personal) => {
-    const list = S.models.filter((m) => (m.format === 'GitHub') === personal && (k !== 'coding' || m.format === 'Anthropic')).map((m) => m.name);
-    if (bot && bot.model && !list.includes(bot.model)) list.unshift(bot.model);
+    const list = S.models.filter((m) => own(m) === personal
+      && (k !== 'coding' || (personal ? m.format === 'Copilot'
+        : engine === 'opencode' ? ['Anthropic', 'OpenAI'].includes(m.format) : m.format === 'Anthropic'))).map((m) => m.name);
+    if (bot && bot.model && !list.includes(bot.model) && !S.models.some((m) => m.name === bot.model)) list.unshift(bot.model);
     return list;
   };
   const opt = (m, sel) => `<option ${sel === m ? 'selected' : ''}>${esc(m)}</option>`;
-  const options = (k, personal) => modelsFor(k, personal).map((m) => opt(m, bot && bot.model)).join('');
+  const options = (k, personal) => {
+    const list = modelsFor(k, personal);
+    const group = (name) => (S.models.find((m) => m.name === name) || {}).group;
+    const regular = list.filter((m) => group(m) !== 'extra' && group(m) !== 'default');
+    const extra = list.filter((m) => group(m) === 'extra');
+    const defaults = list.filter((m) => group(m) === 'default');
+    const opts = (names) => names.map((m) => opt(m, bot && bot.model)).join('');
+    return opts(regular)
+      + (extra.length ? `<optgroup label="Overige modellen van je abonnement">${opts(extra)}</optgroup>` : '')
+      + (defaults.length ? `<optgroup label="Standaard, nog niet ingelogd">${opts(defaults)}</optgroup>` : '');
+  };
+  const modelHint = (personal) => {
+    if (!personal) return 'Deployments in AI Foundry tandi-openai, betaald door het project.';
+    let text = 'Van je eigen account: github:… via GitHub Models, copilot:… via de Copilot CLI (log in bij Instellingen → Copilot).';
+    if (S.models.some((m) => m.group === 'extra')) text += ' Overige modellen van je abonnement: Copilot biedt deze niet in zijn eigen keuzelijst aan.';
+    if (S.models.some((m) => m.group === 'default')) text += ' Standaard, nog niet ingelogd: dit is geen bevestiging dat deze modellen voor jou werken. Log eerst in om je abonnementsmodellen op te halen.';
+    return text;
+  };
   const personal0 = !!(bot && bot.personal);
   const scm = S.project.scm;
   const linked = !!scm;
@@ -1623,22 +1963,26 @@ async function botDialog(bot) {
     <label class="field"><span>Naam</span><input name="name" required value="${esc(bot ? bot.name : '')}"><small>Aanspreken met @${esc(bot ? bot.handle : 'naam')}</small></label>
     <label class="field"><span>Soort</span><select name="kind" ${bot ? 'disabled' : ''}>
       <option value="chat" ${kind === 'chat' ? 'selected' : ''}>Chatbot</option>
-      <option value="coding" ${kind === 'coding' ? 'selected' : ''}>Coding-bot (Claude Code)</option></select>
-      <small>Een coding-bot draait Claude Code op de projectcomputer en werkt zelfstandig in /workspace. De soort ligt vast na het aanmaken.</small></label>
+      <option value="coding" ${kind === 'coding' ? 'selected' : ''}>Coding-bot</option></select>
+      <small>Een coding-bot werkt zelfstandig in /workspace: als projectbot met Claude Code of OpenCode op de projectcomputer, als persoonlijke bot met jouw GitHub Copilot in je eigen computer. De soort ligt vast na het aanmaken.</small></label>
     ${bot ? (personal0 ? '<p class="muted">Persoonlijke bot: alleen jij ziet, stelt in en spreekt hem aan; hij draait op je eigen GitHub-account. Anderen zien zijn antwoorden in de chat.</p>' : '')
       : `<label class="check ${canPersonal ? '' : 'off'}"><input type="checkbox" name="personal" ${canPersonal ? '' : 'disabled'}><span>Persoonlijke bot
-      <small>${canPersonal ? 'Alleen voor jou, op je eigen GitHub-account en kosten. Anderen zien zijn antwoorden in de chat, maar kunnen hem niet aanspreken of instellen.' : 'Koppel eerst GitHub (Instellingen) om een persoonlijke bot met je eigen GitHub-modellen te maken.'}</small></span></label>`}
+      <small>${canPersonal ? 'Alleen voor jou, op je eigen GitHub-account en kosten (GitHub-modellen of Copilot). Anderen zien zijn antwoorden in de chat, maar kunnen hem niet aanspreken of instellen.' : 'Koppel eerst GitHub (Context › Connectors) of log in bij Copilot (Instellingen) om een persoonlijke bot op je eigen account te maken.'}</small></span></label>`}
+    <label class="field" data-engine ${kind === 'coding' && !personal0 ? '' : 'hidden'}><span>Coding-engine</span><select name="engine">
+      <option value="claude-code" ${engine === 'claude-code' ? 'selected' : ''}>Claude Code</option>
+      <option value="opencode" ${engine === 'opencode' ? 'selected' : ''}>OpenCode</option></select>
+      <small>OpenCode gebruikt Claude- en GPT-deployments uit AI Foundry. Wisselen start een nieuwe agentsessie.</small></label>
     <label class="field"><span>Model</span><select name="model">${options(kind, personal0)}</select>
-      <small data-modelhint>${personal0 ? 'GitHub-modellen van je eigen account.' : 'Deployments in AI Foundry tandi-openai, betaald door het project.'}</small></label>
+      <small data-modelhint>${modelHint(personal0)}</small></label>
     <label class="field"><span>Instructies</span><textarea name="instructions" rows="5">${esc(bot ? bot.instructions : '')}</textarea></label>
     <label class="check"><input type="checkbox" name="auto_approve" ${bot && bot.auto_approve ? 'checked' : ''}><span>Commando's automatisch goedkeuren
       <small>Terminal-commando's en het schrijven van bestanden vragen dan geen goedkeuring. Dit geldt niet voor pushes en andere wijzigingen in de repo's: die vragen om goedkeuring van wie de bot aanspreekt.</small></span></label>
     <label class="check ${linked ? '' : 'off'}"><input type="checkbox" name="scm_enabled" ${repoOn ? 'checked' : ''} ${linked ? '' : 'disabled'}><span>Repo's gebruiken
-      <small>${linked ? `De bot werkt in ${esc(scm.org)} / ${esc(scm.project)} (${esc(scm.label || scm.provider)}), altijd namens wie hem aanspreekt.` : 'Dit project heeft geen repo-koppeling (Instellingen).'}</small></span></label>
+      <small>${linked ? `De bot werkt in ${esc(scm.org)} / ${esc(scm.project)} (${esc(scm.label || scm.provider)}), altijd namens wie hem aanspreekt.` : 'Dit project heeft geen repo-koppeling (Context › Connectors).'}</small></span></label>
     ${bot ? `<label class="check"><input type="checkbox" name="push_auto" ${bot.my_push_auto ? 'checked' : ''}><span>Mijn pushes naar feature-branches automatisch toestaan
       <small>Alleen voor jou: pusht deze bot in jouw opdracht naar een feature-branch, dan vraagt hij niet om je goedkeuring. Pushes naar main en master en andere wijzigingen in de repo's vragen wel om goedkeuring.</small></span></label>` : ''}
     <div class="field"><span>Skills</span><div class="skillpick" data-skills><small>Laden…</small></div>
-      <small>Stappenplannen van dit project (Instellingen › Skills). De bot ziet van zijn skills de naam en beschrijving en laadt de stappen als hij ze nodig heeft.</small></div>
+      <small>Stappenplannen van dit project (Context › Skills). De bot ziet van zijn skills de naam en beschrijving en laadt de stappen als hij ze nodig heeft.</small></div>
     ${bot ? '<div class="rowbtns"><button type="button" class="btn sm danger" data-del>Bot verwijderen</button></div>' : ''}`, {
     ok: bot ? 'Opslaan' : 'Aanmaken',
     onOk: async (dl) => {
@@ -1648,6 +1992,9 @@ async function botDialog(bot) {
         auto_approve: dl.querySelector('[name=auto_approve]').checked, scm_enabled: linked ? dl.querySelector('[name=scm_enabled]').checked : undefined,  // unlinked: keep what it was
       };
       if (!bot) { body.kind = dl.querySelector('[name=kind]').value; body.personal = !!(dl.querySelector('[name=personal]') || {}).checked; }
+      if (dl.querySelector('[name=kind]').value === 'coding' && !(bot ? bot.personal : body.personal)) {
+        body.engine = dl.querySelector('[name=engine]').value;
+      }
       if (!body.model) throw new Error('Kies een model');
       const saved = bot ? await api(`/api/bots/${bot.id}`, { method: 'PATCH', body })
         : await api(`/api/projects/${S.project.id}/bots`, { method: 'POST', body });
@@ -1664,14 +2011,19 @@ async function botDialog(bot) {
   guard(fillSkillPick)(d.querySelector('[data-skills]'), bot);
   const kindSel = d.querySelector('[name=kind]'); const modelSel = d.querySelector('[name=model]');
   const personalCb = d.querySelector('[name=personal]');
+  const engineSel = d.querySelector('[name=engine]');
   const refill = () => {
     const personal = personalCb ? personalCb.checked : personal0;
+    const previous = modelSel.value;
+    engine = engineSel.value;
+    d.querySelector('[data-engine]').hidden = kindSel.value !== 'coding' || personal;
     modelSel.innerHTML = options(kindSel.value, personal);
-    d.querySelector('[data-modelhint]').textContent = personal ? 'GitHub-modellen van je eigen account.' : 'Deployments in AI Foundry tandi-openai, betaald door het project.';
-    if (personalCb) { kindSel.querySelector('[value=coding]').disabled = personal; }  // a personal coding bot comes later
+    if ([...modelSel.options].some((o) => o.value === previous)) modelSel.value = previous;
+    d.querySelector('[data-modelhint]').textContent = modelHint(personal);
   };
   kindSel.onchange = refill;
-  if (personalCb) personalCb.onchange = () => { if (personalCb.checked) kindSel.value = 'chat'; refill(); };
+  engineSel.onchange = refill;
+  if (personalCb) personalCb.onchange = refill;
   const del = d.querySelector('[data-del]');
   if (del) del.onclick = guard(async () => {
     if (!confirm(`Bot ${bot.name} verwijderen? Zijn berichten blijven staan.`)) return;
@@ -2049,10 +2401,12 @@ async function showFileIn(el, path) {
   const base = `/api/projects/${S.project.id}/tree/file?path=${encodeURIComponent(path)}`;
   const box = h(`<div class="fview"><div class="rowbtns"><button class="btn sm" id="fclose">Terug naar de map</button>
     ${/\.md$/i.test(path) ? '<button class="btn sm primary" id="fdoc">Bewerken en opmerkingen</button>' : ''}
-    <a class="btn sm" href="${base}&download=1">Downloaden</a></div><div class="fbody"><div class="spin"></div></div></div>`);
+    <a class="btn sm" href="${base}&download=1">Downloaden</a>
+    <button class="btn sm" id="fres" title="Maak dit het resultaat van een chat">🎯 Aan chat hangen</button>${resultChatTags(path)}</div><div class="fbody"><div class="spin"></div></div></div>`);
   el.append(box);
   box.querySelector('#fclose').onclick = () => { FILES.open = null; guard(showFiles)(); };
   const fdoc = box.querySelector('#fdoc'); if (fdoc) fdoc.onclick = () => guard(openDoc)(path);
+  box.querySelector('#fres').onclick = () => attachResultDialog(path);
   const body = box.querySelector('.fbody');
   const r = await fetch(base, { credentials: 'same-origin' });
   const ctype = r.headers.get('Content-Type') || '';
@@ -2070,39 +2424,33 @@ function renderSettings() {
     <form id="pform"><h2>Project</h2>
       <label class="field"><span>Naam</span><input name="name" required value="${esc(p.name)}"></label>
       <label class="field"><span>Omschrijving</span><textarea name="description" rows="2">${esc(p.description)}</textarea></label>
-      <label class="field"><span>AGENTS.md</span><textarea name="agents_md" rows="10" class="mono">${esc(p.agents_md)}</textarea>
-        <small>Gedeelde instructies voor alle bots in dit project. Elk lid kan dit aanpassen.</small></label>
       <button class="btn primary">Opslaan</button></form>
-    <h2>Skills</h2><div id="skills"></div>
     <h2>Automatische @mention <span class="beta">beta</span></h2><div id="automention"></div>
     <div id="githubmodels"></div>
+    <div id="copilotlogin"></div>
     <h2>Spraak <span class="beta">beta</span></h2><p class="muted">${p.voice && p.voice.enabled
       ? 'Staat aan: met 🎙 naast 📎 in een chat praat je met een bot (GPT-Live).'
       : 'Staat uit. Een TeamBots-admin zet het per project aan via Beheer → Spraak (beta).'}${S.me.is_admin ? ' <a href="?view=admin">Naar Beheer</a>' : ''}</p>
     <h2>Coding-runs</h2><div id="coding"></div>
     <h2>Projectcomputer</h2><div id="computer"></div>
     <h2>Geheimen</h2><div id="secrets"></div>
-    <h2>MCP-servers</h2><div id="mcpservers"></div>
     <h2>SSH (VS Code) <span class="beta">beta</span></h2><div id="sshkeys"></div>
-    <h2>Repo-koppeling</h2><div id="scm"></div>
     <h2>Leden</h2><div id="members"></div>
     ${owner ? '<h2>Uitnodigingslinks</h2><div id="invites"></div><div class="rowbtns"><button class="btn" id="newInvite">Nieuwe link</button></div>' : ''}
   </div>`;
   $('#pform').onsubmit = guard(async (ev) => {
     ev.preventDefault();
     const f = ev.target;
-    await api(`/api/projects/${p.id}`, { method: 'PATCH', body: { name: f.name.value, description: f.description.value, agents_md: f.agents_md.value } });
+    await api(`/api/projects/${p.id}`, { method: 'PATCH', body: { name: f.name.value, description: f.description.value } });
     await loadProjects(); await refreshProject(); toast('Opgeslagen');
   });
-  guard(renderSkills)();
   renderAutoMention(owner);
   renderGithubModels(owner);
+  renderCopilotLogin();
   renderCoding(owner);
   guard(renderComputer)();
   guard(renderSecrets)();
-  guard(renderMcpServers)(owner);
   guard(renderSshKeys)(owner);
-  renderScm(owner);
   guard(renderMembers)(owner);
   if (owner) { guard(renderInvites)(); $('#newInvite').onclick = guard(async () => { await api(`/api/projects/${p.id}/invites`, { method: 'POST' }); await renderInvites(); }); }
 }
@@ -2207,6 +2555,138 @@ async function skillHistory(name) {
   }); });
 }
 
+// ---------------------------------------------------------------- Context (sidebar, under Project)
+// What a bot gets: instructions, skills, connectors and knowledge. Settings keeps only the management.
+const CTX_TABS = { instructies: ['≡', 'Instructies'], skills: ['✦', 'Skills'], connectors: ['⇄', 'Connectors'], kennis: ['❖', 'Kennis'] };
+
+function renderContext() {
+  const p = S.project; const owner = p.role === 'owner';
+  if (!CTX_TABS[S.ctx]) S.ctx = 'instructies';
+  const col = $('#col');
+  const intro = {
+    instructies: 'Wat alle bots van dit project altijd meekrijgen, en wat elke bot daarbovenop krijgt.',
+    skills: 'Stappenplannen voor taken die terugkomen. Een bot gebruikt alleen de skills die hij heeft.',
+    connectors: 'Waarmee bots buiten TeamBots werken: de repo van dit project en MCP-servers.',
+    kennis: 'Geheugen en profielen in /workspace/knowledge. Bots lezen en schrijven dit zelf ook.',
+  }[S.ctx];
+  const body = {
+    instructies: '<form id="ctxInstr"></form><h2>Instructies per bot</h2><div id="ctxBots"></div>',
+    skills: '<div id="skills"></div>',
+    connectors: '<h2>Repo-koppeling</h2><div id="scm"></div><h2>MCP-servers</h2><div id="mcpservers"></div>',
+    kennis: '<div id="knowledge"></div>',
+  }[S.ctx];
+  col.innerHTML = `<div class="page"><h1>${esc(CTX_TABS[S.ctx][1])}</h1><p class="muted">${esc(intro)}</p>${body}</div>`;
+  if (S.ctx === 'instructies') renderInstructions();
+  else if (S.ctx === 'skills') guard(renderSkills)();
+  else if (S.ctx === 'connectors') { renderScm(owner); guard(renderMcpServers)(owner); }
+  else guard(renderKnowledge)();
+}
+
+function renderInstructions() {
+  const p = S.project;
+  const f = $('#ctxInstr');
+  f.innerHTML = `<h2>AGENTS.md van het project</h2>
+    <label class="field"><textarea name="agents_md" rows="12" class="mono">${esc(p.agents_md)}</textarea>
+      <small>Gedeelde instructies voor alle bots in dit project. Elk lid kan dit aanpassen.</small></label>
+    <button class="btn primary">Opslaan</button>`;
+  f.onsubmit = guard(async (ev) => {
+    ev.preventDefault();
+    await api(`/api/projects/${p.id}`, { method: 'PATCH', body: { agents_md: f.agents_md.value } });
+    await loadProjects(); await refreshProject(); toast('Opgeslagen');
+  });
+  const box = $('#ctxBots');
+  const bots = S.bots.filter((b) => !b.deleted_at);
+  if (!bots.length) { box.append(h('<div class="none">Dit project heeft nog geen bots.</div>')); return; }
+  for (const b of bots) {
+    const text = (b.instructions || '').trim();
+    const row = h(`<div class="li"><div class="tx">${esc(b.name)} <span class="muted">@${esc(b.handle)}</span>
+      <small>${text ? esc(text.length > 140 ? text.slice(0, 140) + '…' : text) : 'Geen eigen instructies'}</small></div>
+      <div class="li-act"><button class="btn sm" type="button">Bewerken</button></div></div>`);
+    row.querySelector('button').onclick = () => botDialog(b);
+    box.append(row);
+  }
+}
+
+// memory/ and users/ of /workspace/knowledge (app/api/knowledge.py); every change is a git commit there.
+const KNOWLEDGE_AREAS = { memory: 'Geheugen', users: 'Profielen' };
+
+async function renderKnowledge() {
+  const p = S.project;
+  const files = await api(`/api/projects/${p.id}/knowledge`);
+  const box = $('#knowledge'); if (!box || S.project !== p) return;
+  box.replaceChildren();
+  for (const [area, label] of Object.entries(KNOWLEDGE_AREAS)) {
+    box.append(h(`<h2>${label}</h2>`));
+    const mine = files.filter((f) => f.path.startsWith(area + '/'));
+    if (!mine.length) box.append(h('<div class="none">Nog niets.</div>'));
+    for (const f of mine) {
+      const row = h(`<div class="li"><div class="tx"><code>${esc(f.path.slice(area.length + 1))}</code>
+        <small>${f.size} tekens · gewijzigd ${esc(new Date(f.mtime * 1000).toLocaleString('nl-NL'))}</small></div>
+        <div class="li-act"><button class="btn sm" type="button">Openen</button></div></div>`);
+      row.querySelector('button').onclick = guard(() => knowledgeDialog(f.path));
+      box.append(row);
+    }
+  }
+  const add = h('<div class="rowbtns"><button class="btn" type="button">Nieuw bestand</button></div>');
+  add.firstElementChild.onclick = () => knowledgeDialog(null);
+  box.append(add);
+}
+
+async function knowledgeDialog(path) {
+  const p = S.project;
+  const url = `/api/projects/${p.id}/knowledge/file?path=`;
+  const cur = path ? await api(url + encodeURIComponent(path)) : null;
+  const d = dialog(path ? path : 'Nieuw bestand', `
+    ${path ? '' : `<label class="field"><span>Map</span><select name="area">${Object.entries(KNOWLEDGE_AREAS).map(([k, v]) => `<option value="${k}">${v} (${k}/)</option>`).join('')}</select></label>
+    <label class="field"><span>Naam</span><input name="name" required pattern="[A-Za-z0-9][A-Za-z0-9._\\-]*\\.(md|txt)" placeholder="notities.md" autocapitalize="off" spellcheck="false"><small>Eindigt op .md of .txt.</small></label>`}
+    <label class="field"><span>Tekst</span><textarea name="text" rows="16" class="mono">${esc(cur ? cur.text : '')}</textarea></label>
+    ${path ? '<div class="rowbtns"><button type="button" class="btn danger" data-del>Verwijderen</button></div>' : ''}`, {
+    onOk: async (dl) => {
+      const target = path || `${dl.querySelector('[name=area]').value}/${dl.querySelector('[name=name]').value.trim()}`;
+      await api(url + encodeURIComponent(target), { method: 'PUT', body: { text: dl.querySelector('[name=text]').value, base_mtime: cur ? cur.mtime : null } });
+      toast('Opgeslagen'); await renderKnowledge();
+    } });
+  const del = d.querySelector('[data-del]');
+  if (del) del.onclick = guard(async () => {
+    if (!confirm(`${path} verwijderen? De historie blijft in git.`)) return;
+    await api(url + encodeURIComponent(path), { method: 'DELETE' });
+    d.close(); toast('Verwijderd'); await renderKnowledge();
+  });
+}
+
+// ---------------------------------------------------------------- Gepland (all planned tasks of the project)
+async function renderPlanned() {
+  const p = S.project;
+  const rows = await api(`/api/projects/${p.id}/schedules`);
+  const col = $('#col'); if (S.view !== 'planned' || S.project !== p) return;
+  col.innerHTML = `<div class="page"><h1>Gepland</h1>
+    <p class="muted">Alle geplande opdrachten van dit project. Een nieuwe plan je in een chat, via ⋯ › Instellingen › Gepland.</p><div id="plannedList"></div></div>`;
+  const box = $('#plannedList');
+  if (!rows.length) { box.append(h('<div class="none">Nog niets gepland.</div>')); return; }
+  for (const s of rows) {
+    const chat = chatById(s.chat_id);
+    const el = h(`<div class="sched ${s.enabled ? '' : 'off'}">
+      <div><b>@${esc(s.bot ? s.bot.handle : '?')}</b> · ${esc(s.cron ? s.description : `eenmalig ${s.run_at}`)}${s.enabled ? '' : ' · <i>uit</i>'}
+        · ${chat ? `<a href="#" data-chat>#${esc(chat.name)}</a>` : '<span class="muted">chat weg</span>'}</div>
+      <div class="muted small">${esc(s.content.length > 160 ? s.content.slice(0, 160) + '…' : s.content)}</div>
+      <div class="muted small">door ${esc(s.creator)}${s.enabled && s.upcoming.length ? ` · volgende: ${esc(s.upcoming.join(', '))}` : ''}${s.last_run_at ? ` · laatst: ${timeOf(s.last_run_at)} (${esc(s.last_status || '?')})` : ''}${s.note ? ` · ${esc(s.note)}` : ''}</div>
+      <div class="sched-act">
+        ${s.can_edit || (s.can_manage && s.enabled) ? `<button type="button" class="btn" data-a="toggle">${s.enabled ? 'Uitzetten' : 'Aanzetten'}</button>` : ''}
+        ${s.can_edit ? '<button type="button" class="btn" data-a="run">Nu draaien</button>' : ''}
+        ${s.can_manage ? '<button type="button" class="btn danger" data-a="del">Verwijderen</button>' : ''}
+      </div></div>`);
+    const link = el.querySelector('[data-chat]');
+    if (link) link.onclick = guard(async (ev) => { ev.preventDefault(); navStart(); await openChat(s.chat_id); });
+    el.querySelectorAll('[data-a]').forEach((b) => { b.onclick = guard(async () => {
+      if (b.dataset.a === 'toggle') await api(`/api/schedules/${s.id}`, { method: 'PATCH', body: { enabled: !s.enabled } });
+      if (b.dataset.a === 'run') { await api(`/api/schedules/${s.id}/run`, { method: 'POST' }); toast('Gestart'); }
+      if (b.dataset.a === 'del') { if (!confirm('Deze geplande opdracht verwijderen?')) return; await api(`/api/schedules/${s.id}`, { method: 'DELETE' }); }
+      await renderPlanned();
+    }); });
+    box.append(el);
+  }
+}
+
 // A message without @ gets one when the router model is sure enough; owner only, as each message costs a model call.
 function renderAutoMention(owner) {
   const p = S.project; const box = $('#automention'); const a = p.auto_mention;
@@ -2224,6 +2704,56 @@ function renderAutoMention(owner) {
 }
 
 // GitHub models (besluit 030) are paid by the person who addresses the bot, or by the organisation set here; owner only.
+// Copilot CLI login for personal bots (besluit 034), per GitHub host, for yourself only: TeamBots starts the CLI's
+// device login in your own computer and shows the code; you enter it on the host. While waiting, it looks again.
+let copilotPoll = null;
+function renderCopilotLogin() {
+  const pid = S.project.id; const box = $('#copilotlogin');
+  if (!box) return;
+  clearTimeout(copilotPoll);
+  guard(async () => {
+    const hosts = await api(`/api/projects/${pid}/copilot`);
+    const models = hosts.length ? await api(`/api/projects/${pid}/copilot/models`) : [];
+    if (!hosts.length || !$('#copilotlogin') || S.project.id !== pid) { box.innerHTML = ''; return; }
+    box.innerHTML = '<h2>Copilot (persoonlijke bots)</h2>';
+    let waiting = false;
+    for (const x of hosts) {
+      let text; let btns;
+      if (x.state === 'linked') {
+        text = 'Ingelogd: je persoonlijke bots met een copilot:-model draaien op je eigen Copilot-licentie, in je eigen computer.';
+        btns = '<button class="btn sm" data-out>Uitloggen</button>';
+      } else if (x.state === 'waiting') {
+        waiting = true;
+        text = `Ga naar <a href="${esc(x.url)}" target="_blank" rel="noopener">${esc(x.url)}</a> en voer deze code in: <b class="mono">${esc(x.code)}</b>. Daarna staat hier "Ingelogd".`;
+        btns = '';
+      } else if (x.state === 'starting') {
+        waiting = true; text = 'Inloggen wordt gestart…'; btns = '';
+      } else {
+        text = (x.state === 'failed' ? 'Inloggen is niet gelukt; probeer het opnieuw. ' : 'Niet ingelogd. ')
+          + 'Je logt in met een code op de site van GitHub; TeamBots krijgt je wachtwoord niet te zien.';
+        btns = '<button class="btn sm primary" data-in>Inloggen met code</button>';
+      }
+      const defaults = models.filter((m) => m.group === 'default'
+        && (m.model.includes('/') ? m.model.split('/')[0] : 'github.com') === x.host);
+      if (defaults.length) text += `<br><b>Standaard, nog niet ingelogd</b>: ${defaults.map((m) => esc(m.model)).join(', ')}. Dit is een vaste voorbeeldlijst, geen bevestiging dat deze modellen voor jou werken. Log in om de modellen van je abonnement op te halen.`;
+      const row = h(`<div class="li"><div class="tx">${esc(x.host)}<small>${text}</small></div><div class="li-act">${btns}</div></div>`);
+      const inBtn = row.querySelector('[data-in]');
+      if (inBtn) inBtn.onclick = guard(async () => {
+        inBtn.disabled = true;
+        await api(`/api/projects/${pid}/copilot/${encodeURIComponent(x.host)}/login`, { method: 'POST' });
+        renderCopilotLogin();
+      });
+      const outBtn = row.querySelector('[data-out]');
+      if (outBtn) outBtn.onclick = guard(async () => {
+        await api(`/api/projects/${pid}/copilot/${encodeURIComponent(x.host)}/login`, { method: 'DELETE' });
+        renderCopilotLogin();
+      });
+      box.append(row);
+    }
+    if (waiting) copilotPoll = setTimeout(() => { if ($('#copilotlogin')) renderCopilotLogin(); }, 3000);
+  })();
+}
+
 function renderGithubModels(owner) {
   const p = S.project; const box = $('#githubmodels'); const g = p.github_models;
   if (!box) return;
@@ -2539,7 +3069,7 @@ function renderScm(owner) {
       f.org.onchange = load; load();
     };
     const github = () => {
-      const next = `/?project=${p.id}&view=settings&github=1`;
+      const next = `/?project=${p.id}&view=context&tab=connectors&github=1`;
       if (!gh.linked) {
         fields.innerHTML = `<div class="none">Koppel eerst je GitHub-account. De bots werken op GitHub namens wie ze aanspreekt.</div>
           <div class="rowbtns"><a class="btn" href="${esc(gh.login)}?next=${encodeURIComponent(next)}">Koppel GitHub</a></div>`;
@@ -2618,7 +3148,7 @@ function renderGithubAccount(box) {
   guard(async () => {
     const gh = (await api('/api/scm/providers')).find((x) => x.name === 'github');
     if (!gh) return;
-    const next = `/?project=${S.project.id}&view=settings&github=1`;
+    const next = `/?project=${S.project.id}&view=context&tab=connectors&github=1`;
     const linkUrl = `${esc(gh.login)}?next=${encodeURIComponent(next)}`;
     const as = gh.account ? `Gekoppeld als <b>@${esc(gh.account)}</b>` : 'Gekoppeld';
     const row = h(`<div class="li"><div class="tx">Jouw GitHub-account<small>${gh.linked ? `${as}: bots werken op GitHub namens dit account als jij ze aanspreekt, met de rechten die het daar heeft. Verkeerd account? Log op github.com eerst in met het goede en koppel opnieuw.` : 'Niet gekoppeld: bots kunnen op GitHub niets voor jou doen.'}</small></div>
@@ -2724,10 +3254,13 @@ async function showAdmin() {
       <div class="li-act"><select class="mem" title="Geheugen van de projectcomputer">${[2, 4, 8].map((g) => `<option value="${g}" ${r.memory_gb === g ? 'selected' : ''}>${g} GB</option>`).join('')}</select>
       <label class="check" style="margin:0;align-items:center;font-size:13px" title="Beta: praten met de bots via GPT-Live"><input type="checkbox" data-v ${r.voice_beta ? 'checked' : ''}><span>Spraak (beta)</span></label>
       <button class="btn sm" data-o>Overzicht</button>
+      ${r.devcontainer && r.devcontainer.enabled ? `<button class="btn sm" data-d title="Projectcomputer uit de devcontainer.json van een repo">Devcontainer${r.devcontainer.repo ? ` <span class="tag ${r.devcontainer.status === 'failed' ? 'warn' : ''}">${esc(r.devcontainer.repo)}</span>` : ''}</button>` : ''}
       <button class="btn sm" data-m>Leden</button>
       <button class="btn sm ${r.archived ? '' : 'danger'}" data-a>${r.archived ? 'Terugzetten' : 'Archiveren'}</button></div></div>`);
     row.querySelector('[data-m]').onclick = guard(() => adminMembers(r));
     row.querySelector('[data-o]').onclick = guard(() => showOverview(r.id));
+    const dc = row.querySelector('[data-d]');
+    if (dc) dc.onclick = guard(() => adminDevcontainer(r));
     row.querySelector('[data-v]').onchange = guard(async (ev) => {
       await api(`/api/admin/projects/${r.id}`, { method: 'PATCH', body: { voice_beta: ev.target.checked } });
       r.voice_beta = ev.target.checked;
@@ -2746,6 +3279,29 @@ async function showAdmin() {
     });
     box.append(row);
   }
+}
+
+// Project computer from a repo's devcontainer.json (app/devcontainer.py, decision 034); admins only.
+const DC_STATUS = { building: 'wordt gebouwd', ok: 'gebouwd', failed: 'mislukt', '': 'nog niet gebouwd' };
+function adminDevcontainer(r) {
+  const dc = r.devcontainer;
+  const d = dialog(`Devcontainer van ${r.name}`, `<p class="muted">De projectcomputer wordt gebouwd uit <code>.devcontainer/devcontainer.json</code> op de standaardbranch van deze repo, zoals die in <code>/workspace/repos/&lt;repo&gt;</code> staat. Alleen <code>image</code> of <code>build</code> en <code>features</code> worden overgenomen; daarboven komt de vaste TeamBots-laag (alleen Debian of Ubuntu). Leeg: het standaardimage.</p>
+    <label class="field"><span>Repo</span><input name="repo" placeholder="naam van de repo" value="${esc(dc.repo || '')}"></label>
+    ${dc.repo ? `<p>Status: <b>${esc(DC_STATUS[dc.status] || dc.status)}</b>${dc.image ? `<br><small class="muted">${esc(dc.image)}</small>` : ''}</p>` : ''}
+    ${dc.error ? `<pre class="log" style="max-height:240px;overflow:auto;white-space:pre-wrap">${esc(dc.error)}</pre>` : ''}
+    ${dc.repo ? '<p><button type="button" class="btn sm" data-b>Opnieuw bouwen</button></p>' : ''}`, {
+    onOk: async (dlg) => {
+      const repo = dlg.querySelector('[name=repo]').value.trim();
+      r.devcontainer = await api(`/api/admin/projects/${r.id}/devcontainer`, { method: 'PUT', body: { repo } });
+      toast(repo ? `${r.name}: projectcomputer wordt gebouwd uit ${repo}` : `${r.name}: standaard projectcomputer`);
+      await showAdmin();
+    },
+  });
+  const b = d.querySelector('[data-b]');
+  if (b) b.onclick = guard(async () => {
+    r.devcontainer = await api(`/api/admin/projects/${r.id}/devcontainer/build`, { method: 'POST' });
+    toast(`${r.name}: bouwen gestart`); d.close();
+  });
 }
 
 // Members and owners of any project, also for an admin who is not a member; the same rules as in the project.
@@ -2822,7 +3378,7 @@ async function showOverview(pid) {
     }
     if (c.per_model.length > 1) cost.append(h(`<div class="li"><div class="tx">Per model<small>${c.per_model.map((m) => `${esc(m.model)}: ${m.unpriced_calls === m.calls ? 'prijs onbekend' : usd(m.cost_usd)}`).join(' · ')}</small></div></div>`));
     if (c.per_month.length > 1) cost.append(h(`<div class="li"><div class="tx">Per maand<small>${c.per_month.map((m) => `${esc(m.month)}: ${usd(m.cost_usd)}`).join(' · ')}</small></div></div>`));
-    cost.append(h(`<p class="muted" style="font-size:12.5px">Schatting in USD tegen de lijstprijs per model; de factuur van de AI Foundry is leidend. Coding bots: het totaal dat Claude Code per run meldt.</p>`));
+    cost.append(h(`<p class="muted" style="font-size:12.5px">Schatting in USD tegen de lijstprijs per model; de factuur van de AI Foundry is leidend. Claude Code meldt een totaal per run; OpenCode wordt per modelaanroep geteld.</p>`));
   }
   const mem = $('#ovMembers');
   for (const m of o.members) mem.append(h(`<div class="li"><span class="av">${initials(m.name || m.email)}</span><div class="tx">${esc(m.name || m.email)}${m.role === 'owner' ? ' <span class="tag">eigenaar</span>' : ''}<small>${m.handle ? '@' + esc(m.handle) + ' · ' : ''}${esc(m.email)}</small></div></div>`));
@@ -2833,7 +3389,7 @@ async function showOverview(pid) {
   }
   const parts = ['ovRepos', 'ovRuns', 'ovIssues'];
   if (!p.scm_provider) {
-    for (const id of parts) $('#' + id).textContent = 'Dit project is niet gekoppeld aan Azure DevOps of GitHub (Instellingen, Repo\'s).';
+    for (const id of parts) $('#' + id).textContent = 'Dit project is niet gekoppeld aan Azure DevOps of GitHub (Context › Connectors).';
     return;
   }
   let scm;
@@ -2852,4 +3408,94 @@ async function showOverview(pid) {
   fill('ovRepos', scm.repos, 'Geen repo\'s.', (r) => `<div class="li"><div class="tx">${extLink(r.url, esc(r.name))}<small>${r.default_branch ? 'standaard: ' + esc(r.default_branch) : ''}</small></div></div>`);
   fill('ovRuns', scm.runs, 'Nog geen pipeline-runs.', (r) => `<div class="li"><div class="tx">${extLink(r.url, esc(r.pipeline) + (r.number ? ' ' + esc(r.number) : ''))} ${runTag(r)}<small>${esc(r.branch || '')}${r.by ? ' · ' + esc(r.by) : ''}${r.started_at ? ' · ' + esc(fmtDate(r.started_at)) : ''}</small></div><div class="li-act">${extLink(r.log_url, 'Log')}</div></div>`);
   fill('ovIssues', scm.issues, 'Geen open issues.', (i) => `<div class="li"><div class="tx">${extLink(i.url, esc(i.title))}<small>${esc(i.type)} · ${esc(i.state)}${i.assigned_to ? ' · ' + esc(i.assigned_to) : ''}${i.updated_at ? ' · ' + esc(fmtDate(i.updated_at)) : ''}</small></div></div>`);
+}
+
+
+// ---------------------------------------------------------------- results page (app/deliverables.py)
+// All results of one chat, each as a card: a link opens the app, markdown is rendered, HTML (e.g. charts) runs in a
+// sandboxed iframe (the content endpoint sends CSP sandbox allow-scripts: no access to the session or the API),
+// images and .drawio (its PNG) are shown, csv becomes a table. Opened in its own tab from the chat menu.
+async function renderResults() {
+  const col = $('#col');
+  const chat = chatById(S.resultsChat);
+  if (!chat) { col.innerHTML = '<div class="empty"><p class="muted">Deze chat bestaat niet (meer).</p></div>'; return; }
+  const [st, rows] = await Promise.all([api(`/api/chats/${chat.id}/settings`), api(`/api/chats/${chat.id}/deliverables`)]);
+  if (S.view !== 'results' || S.resultsChat !== chat.id) return;
+  const last = rows.map((r) => (r.changed && r.changed.at) || r.updated_at).filter(Boolean).sort().pop();
+  col.innerHTML = `<div class="results">
+    <div class="reshead"><h1>Resultaten · # ${esc(chat.name)}</h1>
+      <div class="muted small">${rows.length} ${rows.length === 1 ? 'resultaat' : 'resultaten'}${last ? ` · laatst bijgewerkt ${esc(dateTimeOf(last))}` : ''} · <a href="/?project=${S.project.id}&chat=${chat.id}">naar de chat</a></div>
+      ${st.intent ? `<details class="intent"><summary>Intentie</summary><div class="md">${md(st.intent)}</div></details>` : ''}</div>
+    ${rows.map((r) => `<section class="rescard" data-rid="${r.id}">
+      <div class="reshd"><h2>🎯 ${esc(r.title)}</h2><span class="muted small">${esc(r.kind === 'url' ? r.url : r.path)}${r.changed ? ` · bijgewerkt door ${esc(r.changed.bot || r.changed.user || '?')} op ${esc(dateTimeOf(r.changed.at))}` : ''}</span>
+        ${r.kind === 'url' ? `<a class="btn sm primary" href="${esc(r.url)}" target="_blank" rel="noopener">Openen ↗</a>` : `<a class="btn sm" href="#" ${/\.drawio$/i.test(r.path) ? `data-drawio="/workspace/${esc(r.path)}"` : `data-wsfile="/workspace/${esc(r.path)}"`}>Openen in TeamBots</a>`}</div>
+      ${r.brief ? `<details class="brief"><summary class="muted small">Opdracht</summary><div class="small">${md(r.brief)}</div></details>` : ''}
+      <div class="resbody"><div class="spin"></div></div></section>`).join('') || `<div class="empty"><p class="muted">Deze chat heeft nog geen resultaten. Voeg er een toe via ⋯ → Instellingen, of vraag een bot.</p></div>`}
+  </div>`;
+  for (const r of rows) guard(fillResult)(col.querySelector(`[data-rid="${r.id}"] .resbody`), chat, r);
+}
+
+async function fillResult(body, chat, r) {
+  const src = `/api/chats/${chat.id}/deliverables/${r.id}/content`;
+  const p = (r.path || '').toLowerCase();
+  if (r.kind === 'url') { body.innerHTML = `<p class="muted small">Een link; open hem met de knop hierboven.</p>`; return; }
+  if (/\.(html?)$/.test(p)) {
+    body.innerHTML = `<iframe class="reshtml" sandbox="allow-scripts allow-popups allow-forms" src="${esc(src)}" title="${esc(r.title)}" loading="lazy"></iframe>`;
+    return;
+  }
+  if (/\.(png|jpe?g|gif|webp|svg|drawio)$/.test(p)) {
+    body.innerHTML = `<img class="resimg" alt="${esc(r.title)}" src="${esc(src)}">`;
+    body.querySelector('img').onerror = () => { body.innerHTML = `<p class="muted">${/\.drawio$/.test(p) ? 'Er staat nog geen PNG naast dit diagram.' : 'Het bestand bestaat (nog) niet.'}</p>`; };
+    return;
+  }
+  const res = await fetch(src, { credentials: 'same-origin', cache: 'no-store' });
+  if (res.status === 404) { body.innerHTML = '<p class="muted">Het bestand bestaat (nog) niet.</p>'; return; }
+  if (!res.ok) { body.innerHTML = `<p class="muted">Kon het bestand niet laden (HTTP ${res.status}).</p>`; return; }
+  if (!(res.headers.get('Content-Type') || '').startsWith('text/')) {
+    body.innerHTML = `<p class="muted">Geen tekstbestand; open het in TeamBots om het te downloaden.</p>`; return;
+  }
+  const text = await res.text();
+  if (/\.md$/.test(p)) body.innerHTML = `<div class="md">${md(text)}</div>`;
+  else if (/\.csv$/.test(p)) body.innerHTML = csvTable(text);
+  else body.innerHTML = `<pre class="restext">${esc(text)}</pre>`;
+}
+
+// A csv file as a table: comma or semicolon, "quoted" fields; at most 500 rows.
+function csvTable(text) {
+  const first = text.split('\n', 1)[0];
+  const sep = (first.match(/;/g) || []).length > (first.match(/,/g) || []).length ? ';' : ',';
+  const rows = []; let row = [], cell = '', q = false;
+  for (let i = 0; i < text.length && rows.length <= 500; i++) {
+    const ch = text[i];
+    if (q) { if (ch === '"' && text[i + 1] === '"') { cell += '"'; i++; } else if (ch === '"') q = false; else cell += ch; }
+    else if (ch === '"') q = true;
+    else if (ch === sep) { row.push(cell); cell = ''; }
+    else if (ch === '\n' || ch === '\r') { if (ch === '\r' && text[i + 1] === '\n') i++; row.push(cell); rows.push(row); row = []; cell = ''; }
+    else cell += ch;
+  }
+  if (cell || row.length) { row.push(cell); rows.push(row); }
+  if (!rows.length) return '<p class="muted">Leeg bestand.</p>';
+  const [head, ...rest] = rows;
+  return `<div class="restable"><table><thead><tr>${head.map((c) => `<th>${esc(c)}</th>`).join('')}</tr></thead><tbody>${rest.filter((r) => r.some((c) => c !== '')).map((r) => `<tr>${r.map((c) => `<td>${esc(c)}</td>`).join('')}</tr>`).join('')}</tbody></table></div>${rows.length > 500 ? '<p class="muted small">Alleen de eerste 500 regels.</p>' : ''}`;
+}
+
+
+// Shortcut in the chat settings: a planned task (app/schedules.py) that has a bot update the chat's results.
+const REFRESH_TEXT = 'Werk de resultaten van deze chat bij volgens de intentie en de opdracht per resultaat. Zet daarna in één regel in de notities wat er veranderde (chat_notes_append); is er niets veranderd, zeg dat dan kort.';
+function refreshResultsDialog(chat) {
+  const bots = S.bots.filter((b) => !b.deleted_at);
+  if (!bots.length) { toast('Dit project heeft nog geen bots', true); return; }
+  const when = [['0 8 * * 1-5', 'Elke werkdag om 08:00'], ['0 8 * * *', 'Elke dag om 08:00'], ['0 8 * * 1', 'Elke maandag om 08:00'], ['0 8-18 * * 1-5', 'Elk uur (werkdagen 8-18)']];
+  dialog(`Resultaten van # ${chat.name} bijwerken`, `
+    <label class="field"><span>Bot</span><select name="bot">${bots.map((b) => `<option value="${b.id}">${esc(b.name)} (@${esc(b.handle)})</option>`).join('')}</select></label>
+    <label class="field"><span>Wanneer</span><select name="cron">${when.map(([c, l]) => `<option value="${c}">${esc(l)}</option>`).join('')}</select></label>
+    <label class="field"><span>Opdracht</span><textarea name="content" rows="4">${esc(REFRESH_TEXT)}</textarea>
+      <small>Een geplande opdracht: de bot draait namens jou. Je ziet en beheert hem onder Gepland.</small></label>`, {
+    ok: 'Plannen',
+    onOk: async (d) => {
+      const v = (n) => d.querySelector(`[name=${n}]`).value;
+      await api(`/api/chats/${chat.id}/schedules`, { method: 'POST', body: { bot_id: Number(v('bot')), cron: v('cron'), content: v('content').trim() } });
+      toast('Gepland');
+    },
+  });
 }

@@ -20,6 +20,7 @@ var suffix = take(uniqueString(resourceGroup().id), 8)
 var vmName = 'vm-teambots'
 var roles = {
   acrPull: '7f951dda-4ed3-4680-a7ca-43fe172d538d'
+  acrTasksContributor: 'fb382eab-e894-4461-af04-94435c366c3f'
   kvSecretsUser: '4633458b-17de-408a-b874-0445c86b69e6'
   kvSecretsOfficer: 'b86a8fe4-44ce-4948-aee5-eccb2c155cd7'
   monitoringMetricsPublisher: '3913510d-42f4-4e42-8a64-420c390055eb'
@@ -132,6 +133,13 @@ resource vmAcrPull 'Microsoft.Authorization/roleAssignments@2022-04-01' = {
   name: guid(acr.id, vm.id, roles.acrPull)
   scope: acr
   properties: { roleDefinitionId: subscriptionResourceId('Microsoft.Authorization/roleDefinitions', roles.acrPull), principalId: vm.identity.principalId, principalType: 'ServicePrincipal' }
+}
+
+// The app builds project computers from a repo's devcontainer.json with ACR Tasks (app/devcontainer.py, decision 033)
+resource vmAcrTasks 'Microsoft.Authorization/roleAssignments@2022-04-01' = {
+  name: guid(acr.id, vm.id, roles.acrTasksContributor)
+  scope: acr
+  properties: { roleDefinitionId: subscriptionResourceId('Microsoft.Authorization/roleDefinitions', roles.acrTasksContributor), principalId: vm.identity.principalId, principalType: 'ServicePrincipal' }
 }
 
 resource vmKvSecrets 'Microsoft.Authorization/roleAssignments@2022-04-01' = {

@@ -1,4 +1,4 @@
-# Besluit 034: kennisbank per project bewaard in één repo, branch per project
+# Besluit 037: kennisbank per project bewaard in één repo, branch per project
 
 - **Status:** gebouwd (Ralf en Koen, chat over Vibe-context, 30-11)
 - **Code:** `app/knowledge.py`, aanroepen in `app/agent.py` (`_run_started`) en `app/api/skills.py`, `Project.knowledge_branch` in `app/db.py`, `TB_KNOWLEDGE_REPO` in `app/config.py` en `scripts/deploy.sh`

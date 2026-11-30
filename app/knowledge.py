@@ -1,6 +1,6 @@
 """Knowledge base sync: /workspace/knowledge of every project computer is backed up in one git repo per TeamBots
 installation (TB_KNOWLEDGE_REPO, "org/project/repo" in Azure DevOps), with a branch per project
-(Project.knowledge_branch, "project/<id>-<slug>"). Besluit 034.
+(Project.knowledge_branch, "project/<id>-<slug>"). Besluit 037.
 
 - Restore: before the first turn of a project in this process, and whenever knowledge/.git is missing (a new or
   emptied project computer), TeamBots fetches the project's branch and checks it out in /workspace/knowledge. A

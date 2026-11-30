@@ -201,4 +201,6 @@ async def save_diagram(project_id: int, path: str, body: DiagramSave, user: db.U
         png_path = path[: -len(".drawio")] + ".png"
         await get_sandbox().write_file(project_id, png_path, png)
     events.publish(project_id, {"type": "files"})
+    from .. import deliverables
+    await deliverables.observe_project(session, project_id, user.id, path=path)
     return {"path": f"/workspace/{path}", "png": png_path and f"/workspace/{png_path}", "etag": _etag(xml)}

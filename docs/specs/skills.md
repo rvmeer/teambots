@@ -1,6 +1,6 @@
 # Skills
 
-Stappenplannen voor taken die terugkomen, centraal per project en per bot te kiezen. Ontwerp: [besluit 033](../decisions/033-skills-per-bot.md).
+Stappenplannen voor taken die terugkomen, centraal per project en per bot te kiezen. Ontwerp: [besluit 036](../decisions/036-skills-per-bot.md).
 
 ## Opslag
 - `/workspace/knowledge/skills/<naam>/SKILL.md` op de projectcomputer, in de git-repo `/workspace/knowledge` (de app maakt die aan bij de eerste skill).
@@ -42,11 +42,11 @@ Stappenplannen voor taken die terugkomen, centraal per project en per bot te kie
 Elk lid van het project mag alles hierboven. Wijzigingen sturen het event `skills`.
 
 ## UI
-- **Instellingen › Skills:** lijst met naam, beschrijving en bots; *Bewerken* (beschrijving, stappen, bots met deze skill), *Historie* (commits en per commit de diff), ⋯ *Hernoemen* en *Verwijderen*, *Nieuwe skill*. Bij een conflict toont de app wie de skill veranderde en de diff, met *Toch opslaan*.
+- **Context › Skills:** lijst met naam, beschrijving en bots; *Bewerken* (beschrijving, stappen, bots met deze skill), *Historie* (commits en per commit de diff), ⋯ *Hernoemen* en *Verwijderen*, *Nieuwe skill*. Bij een conflict toont de app wie de skill veranderde en de diff, met *Toch opslaan*.
 - **Bot-dialoog:** vinkjes per skill van het project.
 
 ## Back-up van de kennisbank
-Besluit [034](../decisions/034-kennisbank-sync.md), code `app/knowledge.py`.
+Besluit [037](../decisions/037-kennisbank-sync.md), code `app/knowledge.py`.
 - **Remote:** `TB_KNOWLEDGE_REPO` = `<org>/<project>/<repo>` in Azure DevOps (productie: `ictnv/Center of Innovation/teambots-knowledge`). Leeg: geen sync.
 - **Branch per project:** `project/<id>-<slug>`, vastgelegd in `Project.knowledge_branch` bij de eerste sync. TeamBots weigert een branch die niet met `project/<eigen id>` begint.
 - **Herstel:** voor de eerste beurt van een project (per proces) en altijd als `/workspace/knowledge/.git` ontbreekt. Bestaat de branch niet, dan wordt hij aangemaakt met de inhoud van de projectcomputer.

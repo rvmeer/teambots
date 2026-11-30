@@ -25,6 +25,7 @@ def fake_docker(monkeypatch):
     monkeypatch.setenv("TB_SANDBOX_IMAGE", "acr.example/teambots-sandbox:abc")
     monkeypatch.setenv("TB_SANDBOX_NETWORK", "tb-sandbox")
     docker_backend._running.clear()
+    docker_backend._personal_running.clear()
     return calls
 
 
@@ -65,6 +66,24 @@ def test_exec_runs_inside_project_container(sandboxd, fake_docker):
     assert r.status_code == 200
     ex = [a for a in fake_docker if a[0] == "exec"][-1]
     assert ex[:2] == ["exec", "-i"] and "tb-p3" in ex and ex[-2:] == ["echo", "hi"] and "A=b" in ex
+
+
+def test_personal_computer_has_its_own_container_and_login(sandboxd, fake_docker):
+    """Personal bots (besluit 031): the owner's own container, same workspace, Copilot login in a volume per person."""
+    r = sandboxd.post("/run_personal", json={"project_id": 3, "user_id": 9, "argv": ["copilot", "-v"],
+                                             "stdin_b64": "", "env": {}, "timeout": 5})
+    assert r.status_code == 200
+    run = " ".join(next(a for a in fake_docker if a[0] == "run"))
+    for part in ["--name tb-p3-u9", "-v tb-p3:/workspace", "-v tb-u9-copilot:/home/bot/.copilot",
+                 "--label tb-personal-of=tb-p3", "--cap-drop ALL", "--network tb-sandbox"]:
+        assert part in run, part
+    assert "tb-p3-ssh" not in run  # no SSH into someone's personal computer
+    ex = [a for a in fake_docker if a[0] == "exec"][-1]
+    assert "tb-p3-u9" in ex and "tb-p3" not in ex[:-2]
+    assert sandboxd.post("/run_personal", json={"project_id": 3, "user_id": 0, "argv": ["x"]}).status_code == 422
+    fake_docker.clear()
+    sandboxd.post("/stop", json={"project_id": 3})  # stopping the project also stops its personal computers
+    assert any(a[:1] == ["ps"] and "label=tb-personal-of=tb-p3" in a for a in fake_docker)
 
 
 def test_health(sandboxd):
