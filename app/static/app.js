@@ -755,7 +755,8 @@ function renderSide() {
     if (!S.bots.length) sc.append(h(`<div class="emptyhint">Nog geen bots.</div>`));
     for (const bot of S.bots) {
       const it = h(`<div class="item"><span class="av bot" style="width:20px;height:20px;font-size:10px">${initials(bot.name)}</span>
-        <span class="grow">${esc(bot.name)} <span class="muted">@${esc(bot.handle)}</span></span></div>`);
+        <span class="grow">${esc(bot.name)} <span class="muted">@${esc(bot.handle)}${bot.personal ? ' · van jou' : ''}</span></span></div>`);
+      if (bot.personal) it.title = 'Persoonlijke bot: alleen jij ziet en spreekt hem aan, op je eigen GitHub-account';
       it.onclick = () => botDialog(bot);
       sc.append(it);
     }
@@ -1035,7 +1036,7 @@ function renderMessages() {
     }
     if (m.kind === 'step' || m.kind === 'approval' || m.kind === 'relogin' || m.kind === 'secret_request') {
       if (workTurn !== m.turn_id || !work) {
-        const wrap = h(`<div class="msg bot"><div class="who"><span class="av bot">${initials(m.author.name)}</span>${esc(m.author.name)}<time>${timeOf(m.created_at)}</time></div><div class="body"></div></div>`);
+        const wrap = h(`<div class="msg bot"><div class="who"><span class="av bot">${initials(m.author.name)}</span>${esc(m.author.name)}${ownerTag(m.author)}<time>${timeOf(m.created_at)}</time></div><div class="body"></div></div>`);
         work = h(`<details class="work"><summary><span class="tn">Stappen</span><span class="muted" data-n></span></summary><div class="steps"></div></details>`);
         wrap.querySelector('.body').append(work);
         col.append(wrap);
@@ -1144,7 +1145,7 @@ function renderMessage(m) {
   const isBot = m.author.type === 'bot';
   const mine = !isBot && m.author.id === S.me.id;
   const el = h(`<div data-mid="${m.id}" class="msg ${isBot ? 'bot' : 'user'} ${mine ? 'mine' : ''} ${m.kind === 'error' ? 'error' : ''} ${!mine && mentionsMe(m.content) ? 'tome' : ''}">
-    <div class="who"><span class="av ${isBot ? 'bot' : ''}">${initials(m.author.name)}</span>${esc(m.author.name)}${m.meta && m.meta.via && m.meta.via.client === 'spraak' ? ' <span class="muted" title="Ingesproken">🎙</span>' : ''}${m.meta && m.meta.schedule && m.meta.schedule.description ? ` <span class="muted" title="Geplande opdracht ${m.meta.schedule.id}: ${esc(m.meta.schedule.description)}">🕒 gepland</span>` : ''}<time>${timeOf(m.created_at)}</time></div>
+    <div class="who"><span class="av ${isBot ? 'bot' : ''}">${initials(m.author.name)}</span>${esc(m.author.name)}${ownerTag(m.author)}${m.meta && m.meta.via && m.meta.via.client === 'spraak' ? ' <span class="muted" title="Ingesproken">🎙</span>' : ''}${m.meta && m.meta.schedule && m.meta.schedule.description ? ` <span class="muted" title="Geplande opdracht ${m.meta.schedule.id}: ${esc(m.meta.schedule.description)}">🕒 gepland</span>` : ''}<time>${timeOf(m.created_at)}</time></div>
     <div class="body"></div></div>`);
   el.querySelector('.body').innerHTML = md(m.content);
   markAutoMention(el, m);
@@ -1501,15 +1502,22 @@ function personDialog(m) {
   });
 }
 
+// A personal bot (besluit 031) shows whose it is, so everyone sees that only that person can address it.
+const ownerTag = (a) => (a && a.owner ? ` <span class="muted" title="Persoonlijke bot: alleen ${esc(a.owner.name)} kan hem aanspreken">van ${esc(a.owner.name)}</span>` : '');
+
 async function botDialog(bot) {
   if (!S.models) { try { S.models = await api('/api/models'); } catch (e) { S.models = []; toast(e.message, true); } }
   const kind = bot ? bot.kind : 'chat';
-  const modelsFor = (k) => {
-    const list = S.models.filter((m) => k !== 'coding' || m.format === 'Anthropic').map((m) => m.name);
+  // A personal bot (besluit 031) runs on a GitHub model of your own account; a project bot on the project's Foundry.
+  const canPersonal = S.models.some((m) => m.format === 'GitHub');
+  const modelsFor = (k, personal) => {
+    const list = S.models.filter((m) => (m.format === 'GitHub') === personal && (k !== 'coding' || m.format === 'Anthropic')).map((m) => m.name);
     if (bot && bot.model && !list.includes(bot.model)) list.unshift(bot.model);
     return list;
   };
-  const options = (k) => modelsFor(k).map((m) => `<option ${bot && bot.model === m ? 'selected' : ''}>${esc(m)}</option>`).join('');
+  const opt = (m, sel) => `<option ${sel === m ? 'selected' : ''}>${esc(m)}</option>`;
+  const options = (k, personal) => modelsFor(k, personal).map((m) => opt(m, bot && bot.model)).join('');
+  const personal0 = !!(bot && bot.personal);
   const scm = S.project.scm;
   const linked = !!scm;
   const repoOn = linked && (bot ? bot.scm_enabled : true);  // on by default for a new bot in a linked project
@@ -1519,8 +1527,11 @@ async function botDialog(bot) {
       <option value="chat" ${kind === 'chat' ? 'selected' : ''}>Chatbot</option>
       <option value="coding" ${kind === 'coding' ? 'selected' : ''}>Coding-bot (Claude Code)</option></select>
       <small>Een coding-bot draait Claude Code op de projectcomputer en werkt zelfstandig in /workspace. De soort ligt vast na het aanmaken.</small></label>
-    <label class="field"><span>Model</span><select name="model">${options(kind)}</select>
-      <small>Deployments in AI Foundry tandi-openai.</small></label>
+    ${bot ? (personal0 ? '<p class="muted">Persoonlijke bot: alleen jij ziet, stelt in en spreekt hem aan; hij draait op je eigen GitHub-account. Anderen zien zijn antwoorden in de chat.</p>' : '')
+      : `<label class="check ${canPersonal ? '' : 'off'}"><input type="checkbox" name="personal" ${canPersonal ? '' : 'disabled'}><span>Persoonlijke bot
+      <small>${canPersonal ? 'Alleen voor jou, op je eigen GitHub-account en kosten. Anderen zien zijn antwoorden in de chat, maar kunnen hem niet aanspreken of instellen.' : 'Koppel eerst GitHub (Instellingen) om een persoonlijke bot met je eigen GitHub-modellen te maken.'}</small></span></label>`}
+    <label class="field"><span>Model</span><select name="model">${options(kind, personal0)}</select>
+      <small data-modelhint>${personal0 ? 'GitHub-modellen van je eigen account.' : 'Deployments in AI Foundry tandi-openai, betaald door het project.'}</small></label>
     <label class="field"><span>Instructies</span><textarea name="instructions" rows="5">${esc(bot ? bot.instructions : '')}</textarea></label>
     <label class="check"><input type="checkbox" name="auto_approve" ${bot && bot.auto_approve ? 'checked' : ''}><span>Commando's automatisch goedkeuren
       <small>Terminal-commando's en het schrijven van bestanden vragen dan geen goedkeuring. Dit geldt niet voor pushes en andere wijzigingen in de repo's: die vragen om goedkeuring van wie de bot aanspreekt.</small></span></label>
@@ -1536,7 +1547,7 @@ async function botDialog(bot) {
         instructions: dl.querySelector('[name=instructions]').value,
         auto_approve: dl.querySelector('[name=auto_approve]').checked, scm_enabled: linked ? dl.querySelector('[name=scm_enabled]').checked : undefined,  // unlinked: keep what it was
       };
-      if (!bot) body.kind = dl.querySelector('[name=kind]').value;
+      if (!bot) { body.kind = dl.querySelector('[name=kind]').value; body.personal = !!(dl.querySelector('[name=personal]') || {}).checked; }
       if (!body.model) throw new Error('Kies een model');
       if (bot) await api(`/api/bots/${bot.id}`, { method: 'PATCH', body });
       else await api(`/api/projects/${S.project.id}/bots`, { method: 'POST', body });
@@ -1547,8 +1558,16 @@ async function botDialog(bot) {
       await refreshProject();
     },
   });
-  const kindSel = d.querySelector('[name=kind]');
-  kindSel.onchange = () => { d.querySelector('[name=model]').innerHTML = options(kindSel.value); };
+  const kindSel = d.querySelector('[name=kind]'); const modelSel = d.querySelector('[name=model]');
+  const personalCb = d.querySelector('[name=personal]');
+  const refill = () => {
+    const personal = personalCb ? personalCb.checked : personal0;
+    modelSel.innerHTML = options(kindSel.value, personal);
+    d.querySelector('[data-modelhint]').textContent = personal ? 'GitHub-modellen van je eigen account.' : 'Deployments in AI Foundry tandi-openai, betaald door het project.';
+    if (personalCb) { kindSel.querySelector('[value=coding]').disabled = personal; }  // a personal coding bot comes later
+  };
+  kindSel.onchange = refill;
+  if (personalCb) personalCb.onchange = () => { if (personalCb.checked) kindSel.value = 'chat'; refill(); };
   const del = d.querySelector('[data-del]');
   if (del) del.onclick = guard(async () => {
     if (!confirm(`Bot ${bot.name} verwijderen? Zijn berichten blijven staan.`)) return;
@@ -1941,6 +1960,7 @@ function renderSettings() {
         <small>Gedeelde instructies voor alle bots in dit project. Elk lid kan dit aanpassen.</small></label>
       <button class="btn primary">Opslaan</button></form>
     <h2>Automatische @mention <span class="beta">beta</span></h2><div id="automention"></div>
+    <div id="githubmodels"></div>
     <h2>Spraak <span class="beta">beta</span></h2><p class="muted">${p.voice && p.voice.enabled
       ? 'Staat aan: met 🎙 naast 📎 in een chat praat je met een bot (GPT-Live).'
       : 'Staat uit. Een TeamBots-admin zet het per project aan via Beheer → Spraak (beta).'}${S.me.is_admin ? ' <a href="?view=admin">Naar Beheer</a>' : ''}</p>
@@ -1960,6 +1980,7 @@ function renderSettings() {
     await loadProjects(); await refreshProject(); toast('Opgeslagen');
   });
   renderAutoMention(owner);
+  renderGithubModels(owner);
   renderCoding(owner);
   guard(renderComputer)();
   guard(renderSecrets)();
@@ -1984,6 +2005,50 @@ function renderAutoMention(owner) {
     await api(`/api/projects/${p.id}`, { method: 'PATCH', body: { auto_mention: cb.checked } });
     await refreshProject(); toast(cb.checked ? 'Automatische mention staat aan' : 'Automatische mention staat uit');
   });
+}
+
+// GitHub models (besluit 030) are paid by the person who addresses the bot, or by the organisation set here; owner only.
+function renderGithubModels(owner) {
+  const p = S.project; const box = $('#githubmodels'); const g = p.github_models;
+  if (!box) return;
+  if (!g || !g.available) { box.innerHTML = ''; return; }
+  box.innerHTML = `<h2>GitHub-modellen</h2>
+    <label class="field"><span>Betalende GitHub-organisatie</span><input name="github_models_org" value="${esc(g.org)}" placeholder="leeg: ieder op eigen abonnement" ${owner ? '' : 'disabled'}>
+      <small>Bots met een GitHub-model draaien op het GitHub-account van wie ze aanspreekt. Met een organisatie gaan de aanroepen via die organisatie: zij betaalt en haar beleid bepaalt de modellen.${owner ? '' : ' Alleen een eigenaar kan dit aanpassen.'}</small></label>
+    ${owner ? '<div class="rowbtns"><button type="button" class="btn sm" data-save>Opslaan</button></div>' : ''}`;
+  renderGithubHosts(box);
+  if (!owner) return;
+  box.querySelector('[data-save]').onclick = guard(async () => {
+    const org = box.querySelector('[name=github_models_org]').value.trim();
+    await api(`/api/projects/${p.id}`, { method: 'PATCH', body: { github_models_org: org } });
+    await refreshProject(); toast(org ? `GitHub-modellen via ${org}` : 'GitHub-modellen op eigen abonnement');
+  });
+}
+
+// GHE hosts (e.g. ictgroup.ghe.com) have no GitHub App: each person pastes their own fine-grained token, per host.
+function renderGithubHosts(box) {
+  guard(async () => {
+    for (const g of await api('/api/github/hosts')) {
+      const howto = `Maak op <a href="${esc(g.token_url)}" target="_blank" rel="noopener">${esc(g.host)}</a> een fine-grained token met Account permissions → <b>Models: Read-only</b>, en plak het hier. Het wordt versleuteld bewaard; verloopt het, dan vraagt een bot om een nieuw.`;
+      const row = h(`<div class="li"><div class="tx">Jouw account op ${esc(g.host)}<small>${g.linked ? `Gekoppeld als <b>@${esc(g.account)}</b>. ` : 'Niet gekoppeld. '}${howto}</small>
+        <input type="password" name="ghe_token" autocomplete="off" placeholder="github_pat_…"></div>
+        <div class="li-act"><button class="btn sm primary" data-save>${g.linked ? 'Vervangen' : 'Koppelen'}</button>${g.linked ? '<button class="btn sm" data-off>Ontkoppel</button>' : ''}</div></div>`);
+      row.querySelector('[data-save]').onclick = guard(async () => {
+        const input = row.querySelector('input'); const token = input.value.trim();
+        if (!token) throw new Error('Plak eerst een token');
+        const r = await api(`/api/github/hosts/${encodeURIComponent(g.host)}/token`, { method: 'PUT', body: { token } });
+        input.value = '';
+        toast(r.models ? `Gekoppeld als @${r.account}` : `Gekoppeld als @${r.account}, maar GitHub Models werkt nog niet op ${g.host} (HTTP ${r.models_status})`, !r.models);
+        renderGithubModels(S.project.role === 'owner');
+      });
+      const off = row.querySelector('[data-off]');
+      if (off) off.onclick = guard(async () => {
+        await api(`/api/github/hosts/${encodeURIComponent(g.host)}/token`, { method: 'DELETE' });
+        renderGithubModels(S.project.role === 'owner');
+      });
+      box.append(row);
+    }
+  })();
 }
 
 // How many coding bots may run at the same time; owner only. Empty follows the advice for the computer's size.
