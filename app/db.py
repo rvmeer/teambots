@@ -141,6 +141,7 @@ class Chat(SQLModel, table=True):
     name: str
     created_by: Optional[int] = Field(default=None, foreign_key="user.id")  # None for chats from before this column
     archived_at: Optional[datetime] = None  # read-only and listed apart; can be brought back
+    sort: int = 0  # place in the sidebar, the same for every member; dragged into order (api/chats.py)
     deleted_at: Optional[datetime] = None
     created_at: datetime = Field(default_factory=now)
     # What the chat is for and what it must deliver (chat_notes.py); only people change it, every bot gets it.
@@ -150,6 +151,14 @@ class Chat(SQLModel, table=True):
     notes_updated_at: Optional[datetime] = None
     notes_updated_by: Optional[int] = Field(default=None, foreign_key="user.id")
     notes_updated_by_bot: Optional[int] = Field(default=None, foreign_key="bot.id")
+
+
+def next_chat_sort(session: Session, project_id: int) -> int:
+    """A new chat comes last in the sidebar, also after chats were dragged into another order."""
+    from sqlalchemy import func
+    from sqlmodel import select
+    top = session.exec(select(func.max(Chat.sort)).where(Chat.project_id == project_id)).one()
+    return (top or 0) + 1
 
 
 class Message(SQLModel, table=True):
@@ -598,7 +607,7 @@ _ADDED_COLUMNS = {"membership": {"handle": "VARCHAR NOT NULL DEFAULT ''",
                   "chat": {"deleted_at": "DATETIME", "created_by": "INTEGER", "archived_at": "DATETIME",
                            "intent": "VARCHAR NOT NULL DEFAULT ''", "notes": "VARCHAR NOT NULL DEFAULT ''",
                            "notes_updated_at": "DATETIME", "notes_updated_by": "INTEGER",
-                           "notes_updated_by_bot": "INTEGER"},
+                           "notes_updated_by_bot": "INTEGER", "sort": "INTEGER NOT NULL DEFAULT 0"},
                   "turn": {"progress": "JSON", "waiting_for": "VARCHAR NOT NULL DEFAULT ''", "task_by": "INTEGER",
                            "bot_depth": "INTEGER NOT NULL DEFAULT 0", "resumes": "INTEGER NOT NULL DEFAULT 0",
                            "bridge_key": "VARCHAR NOT NULL DEFAULT ''", "cc_offset": "INTEGER NOT NULL DEFAULT 0",

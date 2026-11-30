@@ -739,11 +739,56 @@ function renderAuth() {
 // Rebuilding the sidebar replaces #sideScroll; keep its scroll position so the list doesn't jump
 // (new badges, busy bots, or opening/closing the archive while scrolled down).
 function renderSide() {
+  // Rebuilding while a chat is being dragged would drop the dragged item; dragend renders once more.
+  if (dragChat) { dragChat.stale = true; return; }
   const prev = $('#sideScroll');
   const top = prev ? prev.scrollTop : 0;
   buildSide();
   const sc = $('#sideScroll');
   if (sc && top) sc.scrollTop = top;
+}
+
+// Open chats can be dragged into another order; the order is the same for every member (PUT .../chats/order).
+let dragChat = null;
+const CHAT_MIME = 'application/x-teambots-chat';
+function dragToOrder(it, c, sc, p) {
+  it.draggable = true;
+  it.dataset.chat = c.id;
+  const order = () => [...sc.querySelectorAll('.item[data-chat]')].map((e) => Number(e.dataset.chat));
+  it.ondragstart = (ev) => {
+    dragChat = { el: it, before: order().join(','), stale: false };
+    ev.dataTransfer.effectAllowed = 'move';
+    ev.dataTransfer.setData(CHAT_MIME, String(c.id));
+    requestAnimationFrame(() => it.classList.add('dragging'));
+  };
+  it.ondragover = (ev) => {
+    if (!dragChat) return;
+    ev.preventDefault();
+    ev.dataTransfer.dropEffect = 'move';
+    if (dragChat.el === it) return;
+    const r = it.getBoundingClientRect();
+    if (ev.clientY > r.top + r.height / 2) { if (it.nextElementSibling !== dragChat.el) it.after(dragChat.el); }
+    else if (it.previousElementSibling !== dragChat.el) it.before(dragChat.el);
+  };
+  it.ondrop = (ev) => { if (dragChat) ev.preventDefault(); };
+  it.ondragend = guard(async () => {
+    const d = dragChat;
+    dragChat = null;
+    if (!d) return;
+    d.el.classList.remove('dragging');
+    const ids = order();
+    if (ids.join(',') === d.before) { if (d.stale) renderSide(); return; }
+    const pos = new Map(ids.map((id, n) => [id, n]));
+    const at = (x) => (pos.has(x.id) ? pos.get(x.id) : ids.length);
+    p.chats.sort((a, b) => at(a) - at(b));
+    renderSide();
+    try {
+      await api(`/api/projects/${p.id}/chats/order`, { method: 'PUT', body: { ids } });
+    } catch (e) {
+      await refreshProject();
+      throw e;
+    }
+  });
 }
 
 function buildSide() {
@@ -800,7 +845,12 @@ function buildSide() {
       return it;
     };
     const archived = p.chats.filter((c) => c.archived);
-    for (const c of p.chats.filter((x) => !x.archived)) sc.append(chatItem(c));
+    const active = p.chats.filter((x) => !x.archived);
+    for (const c of active) {
+      const it = chatItem(c);
+      if (active.length > 1) dragToOrder(it, c, sc, p);
+      sc.append(it);
+    }
     if (archived.length) {
       const open = archiveOpen(p.id);
       const tog = h(`<button class="sec archtoggle ${open ? 'open' : ''}" aria-expanded="${open}" title="${open ? 'Archief inklappen' : 'Archief uitklappen'}">

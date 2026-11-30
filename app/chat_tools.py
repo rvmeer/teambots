@@ -90,7 +90,7 @@ CHAT_DEFINITIONS = [
 def _chats(session: Session, project_id: int) -> list[db.Chat]:
     return list(session.exec(select(db.Chat).where(db.Chat.project_id == project_id,
                                                    db.Chat.deleted_at == None)  # noqa: E711
-                             .order_by(db.Chat.id)).all())
+                             .order_by(db.Chat.sort, db.Chat.id)).all())
 
 
 def _find(session: Session, project_id: int, ref: str) -> db.Chat:
