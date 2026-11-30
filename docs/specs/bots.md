@@ -20,7 +20,7 @@ Met `TB_GITHUB_MODELS=1` kan een lid naast de projectbots een **persoonlijke bot
 - Alleen de eigenaar ziet hem in de lijst, stelt hem in en verwijdert hem; voor anderen geeft de API 404.
 - Alleen de eigenaar zet hem aan het werk: een `@handle` van een ander start niets, ook niet via een andere bot of een open vraag, tenzij de eigenaar die keten begon. Automatische mentions en spraak bieden hem ook alleen de eigenaar aan.
 - Iedereen ziet zijn antwoorden in de chat, met van wie hij is.
-- Projectbots kunnen geen GitHub-model kiezen. Persoonlijke coding-bots (Copilot CLI in een eigen container per persoon) zijn ontworpen maar nog niet gebouwd.
+- Projectbots kunnen geen GitHub-model kiezen. Persoonlijke bots kunnen ook de Copilot CLI van de eigenaar gebruiken, met de modellen van het eigen Copilot-abonnement (zie [coding-bots](coding-bots.md)).
 
 ### Wanneer een bot start
 

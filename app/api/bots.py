@@ -54,7 +54,7 @@ def _engine(model: str, kind: str) -> str:
     return "claude-code" if kind == "coding" else ""
 
 
-async def _check_model(model: str, kind: str, user_id: int, personal: bool) -> None:
+async def _check_model(model: str, kind: str, user_id: int, personal: bool, project_id: int) -> None:
     """A project bot runs on the project's Foundry deployments; a personal bot on a GitHub model or the Copilot CLI of
     its owner. A personal coding bot needs the Copilot CLI."""
     own = model.startswith(llm.GITHUB_PREFIX) or model.startswith(copilot.PREFIX)
@@ -64,6 +64,10 @@ async def _check_model(model: str, kind: str, user_id: int, personal: bool) -> N
                             "(op je eigen account)")
     if personal and kind == "coding" and not model.startswith(copilot.PREFIX):
         raise HTTPException(400, "Een persoonlijke coding-bot draait op de Copilot CLI: kies een copilot:-model")
+    if model.startswith(copilot.PREFIX):  # personal: the models of the person's own Copilot plan
+        if model not in await copilot.models_for(project_id, user_id):
+            raise HTTPException(400, f"Model '{model}' zit niet in jouw Copilot-abonnement")
+        return
     try:
         deployments = {m.name: m for m in await llm.models_for(user_id if personal else None)}
     except Exception as e:
@@ -105,7 +109,7 @@ async def create_bot(project_id: int, body: BotIn, user: db.User = Depends(curre
     p = access.member_project(session, user, project_id)
     handle = handle_for(body.name)
     _check_handle(session, p.id, handle)
-    await _check_model(body.model, body.kind, user.id, body.personal)
+    await _check_model(body.model, body.kind, user.id, body.personal, p.id)
     b = db.Bot(project_id=p.id, name=body.name.strip(), handle=handle, model=body.model,
                instructions=body.instructions, auto_approve=body.auto_approve,
                owner_user_id=user.id if body.personal else None,
@@ -124,7 +128,7 @@ async def patch_bot(bot_id: int, body: BotPatch, user: db.User = Depends(current
     b, p = access.member_bot(session, user, bot_id)
     data = body.model_dump(exclude_none=True)
     if "model" in data:
-        await _check_model(data["model"], b.kind, user.id, b.owner_user_id is not None)
+        await _check_model(data["model"], b.kind, user.id, b.owner_user_id is not None, p.id)
         b.engine = _engine(data["model"], b.kind)
     if "name" in data:
         handle = handle_for(data["name"])

@@ -1833,6 +1833,11 @@ const ownerTag = (a) => (a && a.owner ? ` <span class="muted" title="Persoonlijk
 
 async function botDialog(bot) {
   if (!S.models) { try { S.models = await api('/api/models'); } catch (e) { S.models = []; toast(e.message, true); } }
+  // The Copilot models come from your own login (your plan), per project because that runs in your own computer.
+  try {
+    const own = await api(`/api/projects/${S.project.id}/copilot/models`);
+    S.models = S.models.filter((m) => m.format !== 'Copilot').concat(own);
+  } catch (e) { /* keep the list without a login */ }
   const kind = bot ? bot.kind : 'chat';
   // A personal bot (besluiten 031, 033) runs on your own account: a GitHub model, or the Copilot CLI (also for coding).
   // A project bot runs on the project's Foundry; its coding bots on Claude Code.

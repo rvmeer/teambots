@@ -71,6 +71,7 @@ def fake_copilot(tmp_path, monkeypatch):
     monkeypatch.delenv("GITHUB_TOKEN", raising=False)
     from app import coding
     monkeypatch.setattr(coding, "POLL_SECONDS", 0.1)
+    copilot._account_cache.clear()
     return tmp_path / "copilot-home"
 
 
@@ -211,3 +212,39 @@ def test_events_become_steps_and_an_answer():
     assert copilot.parse("copilot:acme.ghe.com/gpt-5") == ("acme.ghe.com", "gpt-5")
     with pytest.raises(ValueError):
         copilot.home("evil host; rm -rf /")
+
+
+def test_pick_keeps_the_chat_models_of_the_plan():
+    data = [{"id": "claude-opus-5.5", "model_picker_enabled": True, "policy": {"state": "enabled"},
+             "capabilities": {"type": "chat"}},
+            {"id": "gpt-5.3-codex", "model_picker_enabled": True, "capabilities": {"type": "chat"}},
+            {"id": "gemini-x", "model_picker_enabled": True, "policy": {"state": "disabled"},
+             "capabilities": {"type": "chat"}},
+            {"id": "gpt-4", "model_picker_enabled": False, "capabilities": {"type": "chat"}},
+            {"id": "text-embedding-3-small", "model_picker_enabled": True, "capabilities": {"type": "embeddings"}},
+            {"id": "bad id; rm -rf", "model_picker_enabled": True, "capabilities": {"type": "chat"}}]
+    assert copilot.pick(data) == ["auto", "claude-opus-5.5", "gpt-5.3-codex"]
+    assert copilot.pick("nonsense") == ["auto"]
+
+
+def test_the_models_script_without_a_login(tmp_path):
+    r = subprocess.run(["python3", "-c", copilot.MODELS_SCRIPT, str(tmp_path), "github.com"], capture_output=True)
+    assert r.returncode == 3
+    (tmp_path / "config.json").write_text('// managed\n{"authTokens": {"https://acme.ghe.com:me": {"token": "x"}}}')
+    r = subprocess.run(["python3", "-c", copilot.MODELS_SCRIPT, str(tmp_path), "github.com"], capture_output=True)
+    assert r.returncode == 3  # a login at another host only
+
+
+def test_after_the_login_the_models_of_the_own_plan(login, fake_copilot, monkeypatch):
+    (a,), pid, _ = setup_project(login, "a@ict.nl")
+    names = [m["name"] for m in a.get(f"/api/projects/{pid}/copilot/models").json()]
+    assert names == copilot.models()  # not logged in: the fixed list
+    plan = [{"id": "claude-opus-5.5", "model_picker_enabled": True, "capabilities": {"type": "chat"}}]
+    monkeypatch.setattr(copilot, "MODELS_SCRIPT", f"print({json.dumps(json.dumps(plan))})")
+    assert a.get(f"/api/projects/{pid}/copilot/models").json() == [
+        {"name": "copilot:auto", "model": "auto", "format": "Copilot"},
+        {"name": "copilot:claude-opus-5.5", "model": "claude-opus-5.5", "format": "Copilot"}]
+    _personal_coder(a, pid, model="copilot:claude-opus-5.5")
+    r = a.post(f"/api/projects/{pid}/bots", json={"name": "Other", "model": "copilot:gpt-6.2-sol", "kind": "coding",
+                                                   "personal": True})
+    assert r.status_code == 400 and "Copilot-abonnement" in r.json()["detail"]

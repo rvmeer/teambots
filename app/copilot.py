@@ -8,16 +8,20 @@ person (`/home/bot/.copilot`), never in the shared project computer or in TeamBo
 The owner logs in with the CLI's own device login (`copilot login --device-code`), started from the app: TeamBots
 shows the code, the person enters it at <host>/login/device. No app registration of our own is needed (Ralf, 30-11).
 
-Models: `copilot:<model>` (github.com) or `copilot:<host>/<model>` (e.g. copilot:ictgroup.ghe.com/gpt-5). A personal
+Models: `copilot:<model>` (github.com) or `copilot:<host>/<model>` (e.g. copilot:ictgroup.ghe.com/gpt-5). Which ones
+come from the person's own login: in their computer, MODELS_SCRIPT asks the Copilot API of the host for the models of
+their plan (the token stays there); MODELS only until they log in. A personal
 coding bot runs the CLI like Claude Code (coding.py); a personal chat bot on a ghe.com host does too, with the same
 loop, because GitHub Models does not run there.
 
 Approvals: a `preToolUse` hook asks the bridge (`/copilot/permission`), which shows the usual approval card. A hook
 that times out lets the call run, so its timeout is longer than any approval wait; a hook that fails denies.
 """
+import json
 import os
 import re
 import shlex
+import time
 
 PREFIX = "copilot:"
 HOME = "/home/bot/.copilot"  # the person's login volume in their own computer; TB_COPILOT_HOME replaces it (tests)
@@ -26,8 +30,9 @@ LOGIN_TIMEOUT = 600  # seconds a device code stays usable at GitHub (15 min); ou
 _HOST = re.compile(r"^[a-z0-9-]+(\.[a-z0-9-]+)+$")
 _MODEL = re.compile(r"^[A-Za-z0-9._:-]{1,80}$")
 
-# A choice from the models Copilot CLI 1.0.117 offers (`copilot help config`, model); update together with the pin in
-# sandbox/Dockerfile. Which ones a person may use depends on their plan; "auto" lets Copilot choose.
+# Until the person logs in: a choice from the models Copilot CLI 1.0.117 offers (`copilot help config`, model); update
+# together with the pin in sandbox/Dockerfile. After the login their own plan decides (account_models); "auto" lets
+# Copilot choose.
 MODELS = ["auto", "claude-opus-5.5", "claude-sonnet-5.5", "claude-fable-5.2", "claude-haiku-5.5", "gpt-6.2-sol",
           "gpt-5.3-codex", "gemini-4-neon"]
 
@@ -44,8 +49,83 @@ def hosts() -> list[str]:
 
 
 def models() -> list[str]:
-    """The Copilot models a personal bot can choose, per configured host; [] when off."""
+    """The Copilot models a personal bot can choose without a login, per configured host; [] when off."""
     return [name(h, m) for h in hosts() for m in MODELS] if enabled() else []
+
+
+# In the person's own computer: the models of their Copilot plan at a host, from the CLI's login (config.json, plain
+# text, see LOGIN_SCRIPT). The Copilot API's endpoints differ per host (ghe.com has its own), /copilot_internal/user
+# names them. Prints the API's model entries as JSON; exit 3 when not logged in. The token never leaves the computer.
+MODELS_SCRIPT = r"""
+import json, sys, urllib.request
+home, host = sys.argv[1], sys.argv[2]
+try:
+    raw = open(home + "/config.json").read()
+except OSError:
+    sys.exit(3)
+conf = json.loads("\n".join(l for l in raw.splitlines() if not l.lstrip().startswith("//")))
+tokens = [v.get("token") for k, v in (conf.get("authTokens") or {}).items()
+          if k.lower().startswith("https://" + host.lower()) and isinstance(v, dict) and v.get("token")]
+if not tokens:
+    sys.exit(3)
+def get(url):
+    req = urllib.request.Request(url, headers={"Authorization": "Bearer " + tokens[0], "Accept": "application/json",
+                                               "Copilot-Integration-Id": "copilot-developer-cli",
+                                               "User-Agent": "teambots"})
+    with urllib.request.urlopen(req, timeout=20) as r:
+        return json.load(r)
+api = "https://api.github.com" if host == "github.com" else "https://api." + host
+user = get(api + "/copilot_internal/user")
+print(json.dumps(get(user["endpoints"]["api"].rstrip("/") + "/models").get("data", [])))
+"""
+ACCOUNT_CACHE_SECONDS = 600
+_account_cache: dict[tuple[int, str], tuple[float, list[str]]] = {}
+
+
+def pick(data: list) -> list[str]:
+    """The chat models of the API's list that the plan allows and that Copilot offers to choose; "auto" first."""
+    out = ["auto"]
+    for m in data if isinstance(data, list) else []:
+        if not isinstance(m, dict) or not isinstance(m.get("id"), str) or not _MODEL.match(m["id"]):
+            continue
+        state = (m.get("policy") or {}).get("state")
+        if (m.get("capabilities") or {}).get("type") == "chat" and m.get("model_picker_enabled") \
+                and state in (None, "enabled") and m["id"] not in out:
+            out.append(m["id"])
+    return out
+
+
+async def account_models(project_id: int, user_id: int, host: str) -> list[str] | None:
+    """The models of this person's own Copilot plan at host; None when not logged in there or the lookup failed."""
+    from .sandbox import get_sandbox
+    cached = _account_cache.get((user_id, host))
+    if cached and time.monotonic() - cached[0] < ACCOUNT_CACHE_SECONDS:
+        return cached[1]
+    try:
+        r = await get_sandbox().run_personal(project_id, user_id, ["python3", "-c", MODELS_SCRIPT, home(host), host],
+                                             None, {}, 40)
+        found = pick(json.loads(r.output.strip().splitlines()[-1])) if r.exit_code == 0 else None
+    except Exception:
+        found = None
+    if found and len(found) > 1:
+        _account_cache[(user_id, host)] = (time.monotonic(), found)
+        return found
+    return None  # not cached: a login later on should show at once
+
+
+async def models_for(project_id: int, user_id: int) -> list[str]:
+    """Per host: the models of the person's own plan when logged in there, else MODELS; [] when off."""
+    if not enabled():
+        return []
+    out = []
+    for h in hosts():
+        out += [name(h, m) for m in (await account_models(project_id, user_id, h) or MODELS)]
+    return out
+
+
+def forget(user_id: int, host: str) -> None:
+    """After a login or logout: look up the person's models again."""
+    _account_cache.pop((user_id, host), None)
 
 
 def parse(model: str) -> tuple[str, str]:
