@@ -71,6 +71,7 @@ class Project(SQLModel, table=True):
     auto_mention: bool = False  # a message without @ gets one when the router model is sure enough (router.py)
     voice_beta: bool = False  # talk to bots through GPT-Live (voice.py); set by TeamBots admins
     github_models_org: Optional[str] = None  # GitHub Models calls billed to this organisation (llm.py); owner sets it
+    knowledge_branch: str = ""  # branch of the project in TB_KNOWLEDGE_REPO (knowledge.py), fixed at the first sync
     ssh_host_key: str = ""  # public host key of the project computer's sshd (ssh_keys.py), for known_hosts
 
 
@@ -586,7 +587,8 @@ _ADDED_COLUMNS = {"membership": {"handle": "VARCHAR NOT NULL DEFAULT ''",
                   "project": {"memory_gb": "INTEGER NOT NULL DEFAULT 2", "max_parallel_coding": "INTEGER",
                               "auto_mention": "BOOLEAN NOT NULL DEFAULT 0",
                               "voice_beta": "BOOLEAN NOT NULL DEFAULT 0", "github_models_org": "VARCHAR",
-                              "ssh_host_key": "VARCHAR NOT NULL DEFAULT ''"},
+                              "ssh_host_key": "VARCHAR NOT NULL DEFAULT ''",
+                              "knowledge_branch": "VARCHAR NOT NULL DEFAULT ''"},
                   "chat": {"deleted_at": "DATETIME", "created_by": "INTEGER", "archived_at": "DATETIME"},
                   "turn": {"progress": "JSON", "waiting_for": "VARCHAR NOT NULL DEFAULT ''", "task_by": "INTEGER",
                            "bot_depth": "INTEGER NOT NULL DEFAULT 0", "resumes": "INTEGER NOT NULL DEFAULT 0",

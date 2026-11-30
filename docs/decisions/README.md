@@ -37,3 +37,4 @@ Elk besluit is een los bestand: context, besluit, gevolgen, en waar het in de co
 | [031](031-persoonlijke-bots.md) | *Achter vlag:* persoonlijke bots, alleen voor de eigenaar en op diens GitHub-account | 30-11 | Copilot-modellen |
 | [032](032-bots-wachten-niet-op-builds.md) | Bots wachten niet op builds; TeamBots wekt ze bij merge of mislukte build | 30-11 | wachten op builds |
 | [033](033-skills-per-bot.md) | Skills centraal per project, per bot te kiezen | 30-11 | skills support |
+| [034](034-kennisbank-sync.md) | Kennisbank per project bewaard in één repo, branch per project | 30-11 | Vibe-context |

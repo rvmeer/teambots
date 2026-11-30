@@ -28,6 +28,9 @@ MAX_STEPS = int(os.environ.get("TB_MAX_STEPS", "40"))
 # Days the content of model calls and tool calls (prompts, arguments, output) is kept for tracing (trace.py).
 TRACE_DAYS = int(os.environ.get("TB_TRACE_DAYS", "7"))
 DEVOPS_ORG = os.environ.get("TB_DEVOPS_ORG", "ictnv")
+# Backup of every project's /workspace/knowledge: "<org>/<project>/<repo>" in Azure DevOps, a branch per project
+# (knowledge.py, besluit 034). Empty: no sync.
+KNOWLEDGE_REPO = os.environ.get("TB_KNOWLEDGE_REPO", "").strip()
 TIMEZONE = os.environ.get("TB_TIMEZONE", "Europe/Amsterdam")
 # Planned tasks (schedules.py): at least this many minutes between two runs, and at most this many active per project.
 SCHEDULE_MIN_MINUTES = int(os.environ.get("TB_SCHEDULE_MIN_MINUTES", "15"))
