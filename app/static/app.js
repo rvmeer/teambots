@@ -47,7 +47,7 @@ async function api(path, opts = {}) {
   try { data = await r.json(); } catch (e) { data = null; }
   if (!r.ok) {
     const msg = data && data.detail ? (typeof data.detail === 'string' ? data.detail : JSON.stringify(data.detail)) : `HTTP ${r.status}`;
-    const err = new Error(msg); err.status = r.status; throw err;
+    const err = new Error(msg); err.status = r.status; err.detail = data && data.detail; throw err;
   }
   return data;
 }
@@ -420,6 +420,8 @@ function onEvent(e) {
     if (c && c.unread) { c.unread = 0; renderSide(); syncUnread(); }
   } else if (['bots', 'chats', 'project', 'members'].includes(e.type)) {
     guard(refreshProject)();
+  } else if (e.type === 'skills' && S.view === 'settings' && !document.querySelector('dialog.skilldlg')) {
+    guard(renderSkills)();
   } else if (e.type === 'secrets' && S.view === 'settings' && !document.querySelector('#secrets form')) {
     guard(renderSecrets)();
   } else if (e.type === 'mcp_servers' && S.view === 'settings' && !document.querySelector('#mcpservers form')) {
@@ -1484,6 +1486,8 @@ async function botDialog(bot) {
       <small>${linked ? `De bot werkt in ${esc(scm.org)} / ${esc(scm.project)} (${esc(scm.label || scm.provider)}), altijd namens wie hem aanspreekt.` : 'Dit project heeft geen repo-koppeling (Instellingen).'}</small></span></label>
     ${bot ? `<label class="check"><input type="checkbox" name="push_auto" ${bot.my_push_auto ? 'checked' : ''}><span>Mijn pushes naar feature-branches automatisch toestaan
       <small>Alleen voor jou: pusht deze bot in jouw opdracht naar een feature-branch, dan vraagt hij niet om je goedkeuring. Pushes naar main en master en andere wijzigingen in de repo's vragen wel om goedkeuring.</small></span></label>` : ''}
+    <div class="field"><span>Skills</span><div class="skillpick" data-skills><small>Laden…</small></div>
+      <small>Stappenplannen van dit project (Instellingen › Skills). De bot ziet van zijn skills de naam en beschrijving en laadt de stappen als hij ze nodig heeft.</small></div>
     ${bot ? '<div class="rowbtns"><button type="button" class="btn sm danger" data-del>Bot verwijderen</button></div>' : ''}`, {
     ok: bot ? 'Opslaan' : 'Aanmaken',
     onOk: async (dl) => {
@@ -1494,8 +1498,11 @@ async function botDialog(bot) {
       };
       if (!bot) body.kind = dl.querySelector('[name=kind]').value;
       if (!body.model) throw new Error('Kies een model');
-      if (bot) await api(`/api/bots/${bot.id}`, { method: 'PATCH', body });
-      else await api(`/api/projects/${S.project.id}/bots`, { method: 'POST', body });
+      const saved = bot ? await api(`/api/bots/${bot.id}`, { method: 'PATCH', body })
+        : await api(`/api/projects/${S.project.id}/bots`, { method: 'POST', body });
+      const picked = dl.querySelector('[data-skills]').dataset.loaded
+        ? [...dl.querySelectorAll('[data-skills] input:checked')].map((i) => i.value) : null;
+      if (picked && (bot || picked.length)) await api(`/api/bots/${saved.id}/skills`, { method: 'PUT', body: { skills: picked } });
       const pushAuto = dl.querySelector('[name=push_auto]');
       if (bot && pushAuto && pushAuto.checked !== !!bot.my_push_auto) {
         await api(`/api/bots/${bot.id}/push-auto`, { method: 'PUT', body: { enabled: pushAuto.checked } });
@@ -1503,6 +1510,7 @@ async function botDialog(bot) {
       await refreshProject();
     },
   });
+  guard(fillSkillPick)(d.querySelector('[data-skills]'), bot);
   const kindSel = d.querySelector('[name=kind]');
   kindSel.onchange = () => { d.querySelector('[name=model]').innerHTML = options(kindSel.value); };
   const del = d.querySelector('[data-del]');
@@ -1510,6 +1518,16 @@ async function botDialog(bot) {
     if (!confirm(`Bot ${bot.name} verwijderen? Zijn berichten blijven staan.`)) return;
     await api(`/api/bots/${bot.id}`, { method: 'DELETE' }); d.close(); await refreshProject();
   });
+}
+
+// The checkboxes in the bot dialog: every skill of the project, ticked when the bot has it. A new bot starts without.
+async function fillSkillPick(box, bot) {
+  const [all, mine] = await Promise.all([api(`/api/projects/${S.project.id}/skills`),
+    bot ? api(`/api/bots/${bot.id}/skills`) : Promise.resolve({ skills: [] })]);
+  box.innerHTML = all.length ? all.map((s) => `<label class="check"><input type="checkbox" value="${esc(s.name)}" ${mine.skills.includes(s.name) ? 'checked' : ''}>
+    <span><code>${esc(s.name)}</code><small>${esc(s.description || '(geen beschrijving)')}</small></span></label>`).join('')
+    : '<div class="none">Dit project heeft nog geen skills.</div>';
+  box.dataset.loaded = '1';
 }
 
 // ---------------------------------------------------------------- draw.io
@@ -1896,6 +1914,7 @@ function renderSettings() {
       <label class="field"><span>AGENTS.md</span><textarea name="agents_md" rows="10" class="mono">${esc(p.agents_md)}</textarea>
         <small>Gedeelde instructies voor alle bots in dit project. Elk lid kan dit aanpassen.</small></label>
       <button class="btn primary">Opslaan</button></form>
+    <h2>Skills</h2><div id="skills"></div>
     <h2>Automatische @mention <span class="beta">beta</span></h2><div id="automention"></div>
     <h2>Coding-runs</h2><div id="coding"></div>
     <h2>Projectcomputer</h2><div id="computer"></div>
@@ -1912,6 +1931,7 @@ function renderSettings() {
     await api(`/api/projects/${p.id}`, { method: 'PATCH', body: { name: f.name.value, description: f.description.value, agents_md: f.agents_md.value } });
     await loadProjects(); await refreshProject(); toast('Opgeslagen');
   });
+  guard(renderSkills)();
   renderAutoMention(owner);
   renderCoding(owner);
   guard(renderComputer)();
@@ -1921,6 +1941,106 @@ function renderSettings() {
   renderScm(owner);
   guard(renderMembers)(owner);
   if (owner) { guard(renderInvites)(); $('#newInvite').onclick = guard(async () => { await api(`/api/projects/${p.id}/invites`, { method: 'POST' }); await renderInvites(); }); }
+}
+
+// Skills of the project (app/api/skills.py): /workspace/knowledge/skills/<name>/SKILL.md, one git commit per change.
+// Every member may create, change and delete them; which bots have a skill is chosen here or in the bot's dialog.
+async function renderSkills() {
+  const p = S.project;
+  const list = await api(`/api/projects/${p.id}/skills`);
+  const box = $('#skills'); if (!box || S.project !== p) return;
+  box.replaceChildren(h(`<small class="muted secnote">Stappenplannen voor taken die terugkomen, centraal voor het hele project in /workspace/knowledge/skills (git: elke wijziging is te zien en terug te draaien). Een bot gebruikt alleen de skills die hij heeft, en kan zelf skills maken en bijwerken. Met @skill:naam in een bericht geef je een skill direct mee.</small>`));
+  if (!list.length) box.append(h('<div class="none">Nog geen skills.</div>'));
+  for (const sk of list) {
+    const who = sk.bots.length ? sk.bots.map((b) => '@' + esc(b.handle)).join(', ') : 'geen bot';
+    const row = h(`<div class="li"><div class="tx"><code>${esc(sk.name)}</code>${sk.valid ? '' : ' <span class="beta">frontmatter onvolledig</span>'} <small>${esc(sk.description || '')}<br>${who}</small></div>
+      <div class="li-act"><button class="btn sm" data-e>Bewerken</button><button class="btn sm" data-h>Historie</button><button class="btn sm" data-m title="Meer">⋯</button></div></div>`);
+    row.querySelector('[data-e]').onclick = guard(() => skillDialog(sk.name));
+    row.querySelector('[data-h]').onclick = guard(() => skillHistory(sk.name));
+    row.querySelector('[data-m]').onclick = (ev) => { ev.stopPropagation(); popMenu(ev.currentTarget, [
+      ['Hernoemen', guard(() => renameSkillDialog(sk))],
+      ['Verwijderen', guard(async () => {
+        if (!confirm(`Skill ${sk.name} verwijderen? Hij verdwijnt bij alle bots; de historie blijft in git.`)) return;
+        await api(`/api/projects/${p.id}/skills/${encodeURIComponent(sk.name)}?base_version=${sk.version}`, { method: 'DELETE' });
+        toast('Verwijderd'); await renderSkills();
+      })]]); };
+    box.append(row);
+  }
+  const add = h('<div class="rowbtns"><button class="btn" type="button">Nieuwe skill</button></div>');
+  add.firstElementChild.onclick = guard(() => skillDialog(null));
+  box.append(add);
+}
+
+async function skillDialog(name) {
+  const p = S.project;
+  const sk = name ? await api(`/api/projects/${p.id}/skills/${encodeURIComponent(name)}`) : null;
+  const has = new Set((sk ? sk.bots : []).map((b) => b.id));
+  const bots = S.bots || [];
+  const d = dialog(sk ? `Skill ${sk.name}` : 'Nieuwe skill', `
+    ${sk ? '' : '<label class="field"><span>Naam</span><input name="name" required pattern="[a-z0-9][a-z0-9\\-]{0,62}" placeholder="deploy-teambots" autocapitalize="off" spellcheck="false"><small>Kleine letters, cijfers en -. Wordt skills/&lt;naam&gt;/SKILL.md.</small></label>'}
+    <label class="field"><span>Beschrijving</span><input name="description" required maxlength="300" value="${esc(sk ? sk.description : '')}"><small>Eén regel: wat de skill doet en wanneer een bot hem gebruikt. Dit ziet de bot altijd.</small></label>
+    <label class="field"><span>Stappen</span><textarea name="body" rows="14" class="mono">${esc(sk ? sk.body : '')}</textarea><small>Markdown. De bot laadt dit pas als hij de skill nodig heeft.</small></label>
+    <div class="field"><span>Bots met deze skill</span>${bots.length ? bots.map((b) => `<label class="check"><input type="checkbox" value="${b.id}" ${has.has(b.id) ? 'checked' : ''}><span>${esc(b.name)} <small>@${esc(b.handle)}</small></span></label>`).join('') : '<div class="none">Dit project heeft nog geen bots.</div>'}</div>`, {
+    ok: sk ? 'Opslaan' : 'Aanmaken',
+    onOk: async (dl) => {
+      const description = dl.querySelector('[name=description]').value; const body = dl.querySelector('[name=body]').value;
+      const picked = new Set([...dl.querySelectorAll('.field input[type=checkbox]:checked')].map((i) => Number(i.value)));
+      let skillName = name;
+      if (!sk) {
+        skillName = dl.querySelector('[name=name]').value.trim();
+        await api(`/api/projects/${p.id}/skills`, { method: 'POST', body: { name: skillName, description, body, bots: [...picked] } });
+      } else {
+        await saveSkill(sk, description, body);
+        for (const b of bots) {
+          if (picked.has(b.id) === has.has(b.id)) continue;
+          const cur = (await api(`/api/bots/${b.id}/skills`)).skills.filter((n) => n !== skillName);
+          await api(`/api/bots/${b.id}/skills`, { method: 'PUT', body: { skills: picked.has(b.id) ? [...cur, skillName] : cur } });
+        }
+      }
+      toast('Opgeslagen'); await renderSkills();
+    },
+  });
+  d.classList.add('skilldlg');
+}
+
+// Saving checks the version the editor started from; changed in the meantime: show who and what, and let the person
+// choose to overwrite it anyway.
+async function saveSkill(sk, description, body, force = false) {
+  const p = S.project;
+  try {
+    await api(`/api/projects/${p.id}/skills/${encodeURIComponent(sk.name)}`, { method: 'PUT', body: { description, body, base_version: sk.version, force } });
+  } catch (e) {
+    if (e.status !== 409 || !e.detail || typeof e.detail !== 'object') throw e;
+    const c = e.detail;
+    await new Promise((resolve, reject) => {
+      const cd = dialog('Skill is intussen gewijzigd', `<p>Gewijzigd door <b>${esc(c.author || 'iemand anders')}</b>${c.date ? ` (${esc(new Date(c.date).toLocaleString('nl-NL'))})` : ''}. Opslaan overschrijft die wijziging.</p>
+        <pre class="skilldiff">${esc(c.diff || '')}</pre>`, { ok: 'Toch opslaan', danger: true, onOk: async () => { await saveSkill(sk, description, body, true); resolve(); } });
+      cd.addEventListener('close', () => reject(new Error('Niet opgeslagen: de skill is intussen gewijzigd')));
+    });
+  }
+}
+
+function renameSkillDialog(sk) {
+  const p = S.project;
+  dialog(`Skill ${sk.name} hernoemen`, `<label class="field"><span>Nieuwe naam</span><input name="new_name" required pattern="[a-z0-9][a-z0-9\\-]{0,62}" value="${esc(sk.name)}" autocapitalize="off" spellcheck="false"><small>Bots met deze skill houden hem.</small></label>`, {
+    onOk: async (dl) => {
+      await api(`/api/projects/${p.id}/skills/${encodeURIComponent(sk.name)}/rename`, { method: 'POST', body: { new_name: dl.querySelector('[name=new_name]').value.trim(), base_version: sk.version } });
+      toast('Hernoemd'); await renderSkills();
+    },
+  });
+}
+
+async function skillHistory(name) {
+  const p = S.project;
+  const commits = await api(`/api/projects/${p.id}/skills/${encodeURIComponent(name)}/history`);
+  const d = dialog(`Historie van ${name}`, `<div class="skillhist">${commits.length ? commits.map((c) => `<div class="li"><div class="tx">${esc(c.message)}<small>${esc(c.author)} · ${esc(new Date(c.date).toLocaleString('nl-NL'))} · <code>${esc(c.sha)}</code></small></div>
+    <div class="li-act"><button type="button" class="btn sm" data-sha="${esc(c.sha)}">Wijziging</button></div></div>`).join('') : '<div class="none">Nog geen historie.</div>'}</div><pre class="skilldiff" hidden></pre>
+    <small class="muted">Terugdraaien: vraag een bot om <code>git -C /workspace/knowledge revert &lt;commit&gt;</code>, of bewerk de skill.</small>`);
+  const pre = d.querySelector('.skilldiff');
+  d.querySelectorAll('[data-sha]').forEach((b) => { b.onclick = guard(async () => {
+    const c = await api(`/api/projects/${p.id}/skills/${encodeURIComponent(name)}/history/${b.dataset.sha}`);
+    pre.textContent = c.diff || '(geen wijziging in dit bestand)'; pre.hidden = false;
+  }); });
 }
 
 // A message without @ gets one when the router model is sure enough; owner only, as each message costs a model call.

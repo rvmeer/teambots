@@ -117,7 +117,7 @@ turn it on only when someone has to log in or watch, and off afterwards.
 and write a short line of text when you move to the next part."""
 
 
-def _system(session: Session, ctx: tools.TurnContext, workspace: str) -> str:
+def _system(session: Session, ctx: tools.TurnContext, workspace: str, skills_section: str = "") -> str:
     members = people.team(session, ctx.project.id)
     owner = ctx.task_owner or ctx.requester
     handle = next((m.handle for u, m in members if u.id == owner.id), "")
@@ -133,6 +133,9 @@ def _system(session: Session, ctx: tools.TurnContext, workspace: str) -> str:
         parts.append("## Your instructions\n" + ctx.bot.instructions.strip())
     if ctx.project.agents_md.strip():
         parts.append("## Project instructions (AGENTS.md)\n" + ctx.project.agents_md.strip())
+    if skills_section:
+        parts.append(skills_section.replace("use_skill", "the teambots MCP tool use_skill")
+                     .replace("with skill_manage", "with the teambots MCP tool skill_manage"))
     from . import workitems
     items = workitems.prompt(session, ctx.bot, ctx.project, ctx.chat.id)
     if items:
@@ -342,7 +345,7 @@ async def run(session: Session, ctx: tools.TurnContext, cancel: asyncio.Event) -
     try:
         if not reattach:
             await _sh(ctx, f"rm -rf {d} && mkdir -p {d} && chmod 700 {d}")
-            system = _system(session, ctx, workspace)
+            system = _system(session, ctx, workspace, await agent.skills_prompt(session, ctx))
             if ctx.turn.resumes:  # resumed, but its claude was gone: a new run that knows what was done
                 system += "\n\n" + agent.resume_note(session, ctx.turn)
             for name, data in (("prompt.txt", _prompt(session, ctx, fresh=resume is None)), ("system.txt", system),

@@ -14,6 +14,7 @@ Wat TeamBots doet, per feature: gedrag, regels en waar het in de code zit. Ontwe
 | [projectoverzicht.md](projectoverzicht.md) | Overzicht per project: kosten, gebruikers, bots, repo's, deployments, issues |
 | [api-v1.md](api-v1.md) | Read-only API voor assistenten |
 | [mcp.md](mcp.md) | MCP-server op `/mcp`, API-keys, OAuth, `chat_post`, beveiliging |
+| [skills.md](skills.md) | Skills: stappenplannen per project, per bot te kiezen, `use_skill`/`skill_manage`, `@skill:` |
 | [mcp-client.md](mcp-client.md) | Externe MCP-servers voor bots (Instellingen > MCP-servers) |
 | [spraak.md](spraak.md) | Spraak (beta): praten met een bot via GPT-Live |
 | [app-en-ui.md](app-en-ui.md) | PWA, bezig-bolletje, deploy-overlay, workspace-links, Bestanden-pagina, Scherm en projectcomputer, URL's |

@@ -139,12 +139,14 @@ async def _approval(session: Session, ctx: tools.TurnContext, t: _Turn, name: st
 
 def _definitions(ctx: tools.TurnContext) -> list[dict]:
     """The app's own tools a coding agent gets besides approve: the project's browser and screen, reading other
-    chats, DevOps when enabled, and the project's MCP servers that the person who acts may use (mcp_client.py)."""
+    chats, the bot's skills (use_skill, skill_manage), DevOps when enabled, and the project's MCP servers that the
+    person who acts may use (mcp_client.py)."""
     from . import mcp_client
     from .browser import BROWSER_DEFINITIONS
     from .chat_tools import CHAT_DEFINITIONS
     from .scm.tools import scm_definitions
-    return (BROWSER_DEFINITIONS + CHAT_DEFINITIONS + scm_definitions(ctx.bot, ctx.project)
+    from .skills import SKILL_DEFINITIONS
+    return (BROWSER_DEFINITIONS + CHAT_DEFINITIONS + SKILL_DEFINITIONS + scm_definitions(ctx.bot, ctx.project)
             + mcp_client.definitions(ctx.project.id, ctx.requester.id))
 
 

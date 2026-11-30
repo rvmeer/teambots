@@ -76,7 +76,8 @@ BASE_TOOLS = [
 APPROVAL = {"run_command": "default", "write_file": "default", "read_file": "never", "list_files": "never",
             "view_image": "never", "list_chats": "never", "read_chat": "never",
             "post_chat": "never", "request_secret": "never",
-            "schedule_create": "always", "schedule_list": "never", "schedule_delete": "default"}
+            "schedule_create": "always", "schedule_list": "never", "schedule_delete": "default",
+            "use_skill": "never", "skill_manage": "default"}
 
 
 def definitions(bot: db.Bot, project: db.Project, requester_id: Optional[int] = None) -> list[dict]:
@@ -85,7 +86,8 @@ def definitions(bot: db.Bot, project: db.Project, requester_id: Optional[int] = 
     from .browser import BROWSER_DEFINITIONS
     from .chat_tools import CHAT_DEFINITIONS
     from .scm.tools import scm_definitions
-    return (BASE_TOOLS + BROWSER_DEFINITIONS + CHAT_DEFINITIONS + scm_definitions(bot, project)
+    from .skills import SKILL_DEFINITIONS
+    return (BASE_TOOLS + BROWSER_DEFINITIONS + CHAT_DEFINITIONS + SKILL_DEFINITIONS + scm_definitions(bot, project)
             + mcp_client.definitions(project.id, requester_id))
 
 
@@ -177,6 +179,10 @@ async def _execute(ctx: TurnContext, name: str, args: dict) -> str | ToolImage:
             return await mcp_client.execute(ctx, name, args)
         from .browser import execute_browser
         result = await execute_browser(ctx, name, args)
+        if result is not None:
+            return result
+        from .skills import execute_skill
+        result = await execute_skill(ctx, name, args)
         if result is not None:
             return result
         from .chat_tools import execute_chat

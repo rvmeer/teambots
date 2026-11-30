@@ -11,7 +11,7 @@ from fastapi.staticfiles import StaticFiles
 
 from . import agent, auth, config, db, github_auth, telemetry
 from .api import (admin, bots, chats, discovery, docs, events, files, mcp_servers, models, overview, project_secrets,
-                  projects, schedules, scm, screen, ssh_keys, tree, v1, voice)
+                  projects, schedules, scm, screen, skills, ssh_keys, tree, v1, voice)
 from .mcp import keys as mcp_keys, oauth as mcp_oauth, server as mcp_server
 
 STATIC = Path(__file__).parent / "static"
@@ -108,7 +108,7 @@ def create_app() -> FastAPI:
     app.include_router(auth.router)
     app.include_router(github_auth.router)
     for module in (projects, project_secrets, mcp_servers, ssh_keys, admin, events, models, bots, chats, schedules,
-                   files, docs, scm, tree, screen, v1, voice, overview):
+                   files, docs, scm, tree, screen, v1, voice, overview, skills):
         app.include_router(module.router)
     app.include_router(v1.pages)
     app.include_router(mcp_keys.router)

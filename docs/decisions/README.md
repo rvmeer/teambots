@@ -32,3 +32,4 @@ Elk besluit is een los bestand: context, besluit, gevolgen, en waar het in de co
 | [026](026-chats-en-werkitems.md) | Chats gekoppeld aan werkitems, status volgt de PR's | 28-11 | #62 |
 | [027](027-mcp-client.md) | Bots gebruiken externe MCP-servers (MCP-client) | 29-11 | MCP-servers voor bots |
 | [028](028-vscode-via-ssh.md) | VS Code op de projectcomputer via SSH (route B, deel 1 gebouwd) | 29-11 | VS Code / remote |
+| [029](029-skills-per-bot.md) | Skills centraal per project, per bot te kiezen | 30-11 | skills support |

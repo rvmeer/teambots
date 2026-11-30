@@ -13,6 +13,7 @@ Naam/`@handle`, instructies, model, "Commando's automatisch goedkeuren", "Repo's
 | `run_command` | Shell in de eigen tmux-sessie (per bot per chat) | default |
 | `read_file`, `list_files`, `view_image` | Lezen in `/workspace` | never |
 | `write_file` | Schrijven in `/workspace` | default |
+| `use_skill`, `skill_manage` | Eigen skills laden; skills maken, aanpassen, verwijderen ([skills.md](skills.md)) | use never, manage default |
 | `list_chats`, `read_chat` | Andere chats van het project lezen (alleen tekst) | never |
 | `post_chat` | Bericht in een andere chat, met "bot, namens X, vanuit #chat" | never |
 | `request_secret` | Om een geheim vragen met een kaart in de chat ([024](../decisions/024-projectgeheimen.md)) | never |
