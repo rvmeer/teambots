@@ -20,6 +20,12 @@ if a[:1] == ["login"]:
     print(f"To authenticate, visit https://{host}/login/device and enter code ABCD-1234", flush=True)
     print("Waiting for authorization...", flush=True)
     time.sleep(1)
+    # Like the real CLI without a system keychain: asks to store the token in plain text, only on a terminal.
+    if not (sys.stdin.isatty() and input("Store token in plaintext config file? (y/N) ").strip() == "y"):
+        print("Login succeeded, but the token was not saved. Install a system keychain or rerun login and accept "
+              "plaintext storage.", flush=True)
+        sys.exit(1)
+    open(f"{home}/config.json", "w").write("{}")
     sys.exit(0)
 if a[:1] == ["logout"]:
     sys.exit(0)

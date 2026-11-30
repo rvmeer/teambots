@@ -191,23 +191,31 @@ class Events:
 
 # Device login in the person's own computer: runs `copilot login --device-code` in the background and writes its
 # output to a file the app reads for the code. argv: host home, GH_HOST value ("" for github.com), state dir.
+# The computer has no system keychain, so after the code is entered the CLI asks "Store token in plaintext config
+# file? (y/N)" and only reads the answer from a terminal: the login runs in a pseudo-terminal with "y" already typed.
+# The token then lands in $COPILOT_HOME/config.json, in the person's own login volume (besluit 033).
 LOGIN_SCRIPT = r"""set -u
 home=$1; host=$2; st=$3
 mkdir -p "$home" "$st" && chmod 700 "$st"
 [ -s "$st/pid" ] && kill -0 "$(cat "$st/pid")" 2>/dev/null && exit 0
 rm -f "$st/out" "$st/exit"
+printf 'y\n' > "$st/answer"
 python3 -c 'import subprocess, sys; print(subprocess.Popen(["sh", "-c", sys.argv[1]], start_new_session=True,
     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).pid)' \
   "env -u GH_TOKEN -u GITHUB_TOKEN -u COPILOT_GITHUB_TOKEN COPILOT_HOME='$home' ${host:+GH_HOST='$host'} \
-   COPILOT_AUTO_UPDATE=false timeout __TIMEOUT__ copilot login --device-code > '$st/out' 2>&1 < /dev/null; \
+   COPILOT_AUTO_UPDATE=false timeout __TIMEOUT__ python3 -c 'import os, pty, sys; \
+   sys.exit(os.waitstatus_to_exitcode(pty.spawn(sys.argv[1:])))' copilot login --device-code > '$st/out' 2>&1 \
+   < '$st/answer'; \
    rc=\$?; [ \$rc = 0 ] && touch '$home/.teambots-linked'; echo \$rc > '$st/exit'" > "$st/pid"
 """.replace("__TIMEOUT__", str(LOGIN_TIMEOUT))
 
+_TERMINAL = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]|\r")
 _CODE = re.compile(r"(https://\S+/login/device)\S*.*?\b([A-Z0-9]{4}-[A-Z0-9]{4})\b", re.S)
 
 
 def login_state(out: str, exit_code: str | None, logged_in: bool) -> dict:
     """What the app shows: logged in, waiting for the code to be entered (with url and code), or failed."""
+    out = _TERMINAL.sub("", out or "")  # the login runs in a pseudo-terminal: drop its escape codes and \r
     if logged_in:
         return {"state": "linked"}
     found = _CODE.search(out or "")
