@@ -1610,7 +1610,10 @@ function pickVoiceBot(anchor, text) {
   const named = S.bots.find((b) => new RegExp(`(^|\\s)@${b.handle}\\b`, 'i').test(text || ''));
   if (named || S.bots.length === 1) { startVoice(named || S.bots[0]); return; }
   if (!S.bots.length) { toast('Er is nog geen bot in dit project', true); return; }
-  const menu = h(`<div class="mmenu"></div>`);
+  const menu = h(`<div class="mmenu"><div class="voice-pick-help">
+    <b>Met welke bot wil je praten?</b>
+    <p>Je kiest de bot die je vragen en opdrachten oppakt, niet het spraakmodel. GPT-Live verzorgt het luisteren en spreken; de gekozen bot gebruikt zijn eigen model en tools.</p>
+    </div></div>`);
   for (const b of S.bots) {
     const r = h(`<button type="button" class="mrow"><span class="av bot" style="width:22px;height:22px;font-size:10px">${initials(b.name)}</span><b>@${esc(b.handle)}</b><span class="md">${esc(b.name)}</span></button>`);
     r.onmousedown = (ev) => { ev.preventDefault(); menu.remove(); startVoice(b); };

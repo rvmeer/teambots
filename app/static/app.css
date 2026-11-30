@@ -402,6 +402,8 @@ dialog.dlg.screen .screenview > div:not(.screenmsg) { flex:1; }
 dialog.dlg.screen .screenmsg { margin:auto; max-width:460px; padding:24px; text-align:center; line-height:1.5; }
 .screendot { width:8px; height:8px; border-radius:50%; background:#22c55e; flex:none; }
 /* Voice (beta): the bar above the composer while talking to a bot */
+.voice-pick-help { padding:8px 10px; font-size:13px; line-height:1.5; border-bottom:1px solid var(--line); margin-bottom:4px; }
+.voice-pick-help p { margin:4px 0 0; color:var(--muted); }
 #voicebar { display:flex; align-items:center; gap:8px; padding:8px 12px; margin-bottom:8px; border:1px solid var(--line); border-radius:12px; background:var(--s2); font-size:13px; }
 #voicebar .dot { width:8px; height:8px; border-radius:99px; background:var(--bad); animation:vpulse 1.2s ease-in-out infinite; }
 #voicebar .cap { overflow:hidden; white-space:nowrap; text-overflow:ellipsis; min-width:0; }

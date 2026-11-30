@@ -20,7 +20,7 @@ Praten met een bot in een chat, als een telefoongesprek. Een spraakmodel (GPT-Li
 
 ### Een gesprek
 
-1. **Bot kiezen.** 🎙 kiest de bot die in de getypte tekst met `@` genoemd staat, anders de enige bot van het project, anders een bot uit een lijstje.
+1. **Bot kiezen.** 🎙 kiest de bot die in de getypte tekst met `@` genoemd staat, anders de enige bot van het project, anders een bot uit een lijstje. Boven dat lijstje staat waarom: je kiest de bot die je vragen en opdrachten oppakt, niet het spraakmodel. GPT-Live verzorgt het luisteren en spreken; de gekozen bot gebruikt zijn eigen model en tools.
 2. **Verbinden.** De browser vraagt om de microfoon (met de echo-onderdrukking, ruisonderdrukking en volumeregeling van de browser) en opent `ws /api/chats/{chat}/voice/ws?bot={id}`. Boven de composer staat een balk met de bot, de status (*verbinden…*, *luistert*, *<bot> is bezig…*), ondertitels van wat je zei en wat GPT-Live zegt, en **Ophangen**.
 3. **De app** start een sessie bij GPT-Live met instructies: spreek Nederlands tenzij de gebruiker een andere taal spreekt, houd het kort, doe zelf alleen begroeten, doorvragen en bevestigen, delegeer elke vraag of opdracht, vat het resultaat samen zonder opmaak, lijstjes of code, en verzin geen inhoudelijke antwoorden. Stem: `TB_VOICE_VOICE`.
 4. **Luisteren en praten.** De browser stuurt PCM16 mono 24 kHz in blokken van 0,1 s; de app zet ze door. GPT-Live doet de beurtwisseling zelf en stuurt continu audio terug, ook stilte. De browser speelt die af en laat de buffer nooit meer dan 1 s achterlopen.
