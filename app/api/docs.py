@@ -271,7 +271,8 @@ def _doc_chat(session: Session, project_id: int, path: str, user: db.User, name:
     chat = session.get(db.Chat, link.chat_id) if link else None
     if _alive(chat):
         return chat
-    chat = db.Chat(project_id=project_id, name=name or f"📄 {path}", created_by=user.id)
+    chat = db.Chat(project_id=project_id, name=name or f"📄 {path}", created_by=user.id,
+                   sort=db.next_chat_sort(session, project_id))
     session.add(chat)
     session.commit()
     session.refresh(chat)

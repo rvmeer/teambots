@@ -26,6 +26,10 @@ class ChatPatch(BaseModel):
     notes: str | None = None
 
 
+class ChatOrderIn(BaseModel):
+    ids: list[int]  # the chats in their new order; chats left out keep their place behind these
+
+
 class MessageIn(BaseModel):
     content: str
 
@@ -104,7 +108,8 @@ def chat_out(session: Session, c: db.Chat, user: db.User, unread: int = 0, live:
 
 def chats_out(session: Session, p: db.Project, user: db.User) -> list[dict]:
     rows = session.exec(select(db.Chat).where(db.Chat.project_id == p.id,
-                                     db.Chat.deleted_at == None).order_by(db.Chat.id)).all()  # noqa: E711
+                                     db.Chat.deleted_at == None)  # noqa: E711
+                       .order_by(db.Chat.sort, db.Chat.id)).all()
     ids = [c.id for c in rows]
     unread, live = unread_mentions(session, user, ids), live_turns(session, ids)
     owner = access.is_owner(session, user, p.id)
@@ -120,13 +125,31 @@ def list_chats(project_id: int, user: db.User = Depends(current_user), session: 
     return chats_out(session, p, user)
 
 
+@router.put("/projects/{project_id}/chats/order")
+def order_chats(project_id: int, body: ChatOrderIn, user: db.User = Depends(current_user),
+                session: Session = Depends(db.get_session)):
+    """Every member may drag the chats into another order; the sidebar is the same for everyone."""
+    p = access.member_project(session, user, project_id)
+    rows = session.exec(select(db.Chat).where(db.Chat.project_id == p.id, db.Chat.deleted_at == None)  # noqa: E711
+                        .order_by(db.Chat.sort, db.Chat.id)).all()
+    by_id = {c.id: c for c in rows}
+    picked = list(dict.fromkeys(i for i in body.ids if i in by_id))
+    rest = [c.id for c in rows if c.id not in set(picked)]
+    for n, cid in enumerate(picked + rest, start=1):
+        by_id[cid].sort = n
+        session.add(by_id[cid])
+    session.commit()
+    events.publish(p.id, {"type": "chats"})
+    return chats_out(session, p, user)
+
+
 @router.post("/projects/{project_id}/chats")
 def create_chat(project_id: int, body: ChatIn, user: db.User = Depends(current_user),
                 session: Session = Depends(db.get_session)):
     p = access.member_project(session, user, project_id)
     if not body.name.strip():
         raise HTTPException(400, "Naam is verplicht")
-    c = db.Chat(project_id=p.id, name=body.name.strip(), created_by=user.id)
+    c = db.Chat(project_id=p.id, name=body.name.strip(), created_by=user.id, sort=db.next_chat_sort(session, p.id))
     session.add(c)
     session.commit()
     session.refresh(c)
@@ -288,7 +311,7 @@ async def work_item_chat(project_id: int, body: WorkItemIn, user: db.User = Depe
     except ValueError as e:
         raise HTTPException(400, str(e))
     c = db.Chat(project_id=p.id, name=f"{workitems.label(p.scm_provider, ref)} {item['title']}"[:80].strip(),
-                created_by=user.id)
+                created_by=user.id, sort=db.next_chat_sort(session, p.id))
     session.add(c)
     session.commit()
     session.refresh(c)
