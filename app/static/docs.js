@@ -362,7 +362,13 @@ document.addEventListener('click', (ev) => {
   const a = ev.target.closest && ev.target.closest('a.doclink');
   if (!a) return;
   ev.preventDefault();
-  guard(() => openDoc(a.dataset.doc, a.dataset.line ? +a.dataset.line : null))();
+  // A bot names files relative to its repo (docs/plan.md) while they sit in the chat's worktree: let the server find it.
+  guard(async () => {
+    const q = new URLSearchParams({ path: a.dataset.doc });
+    if (S.view === 'chat' && S.chatId) q.set('chat_id', S.chatId);
+    const r = await api(`/api/projects/${S.project.id}/doc/resolve?${q}`);
+    await openDoc(r.path, a.dataset.line ? +a.dataset.line : null);
+  })();
 });
 
 // ---------------------------------------------------------------- remarks for colleagues and bots
