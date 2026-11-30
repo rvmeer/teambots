@@ -1271,7 +1271,7 @@ async function startVoice(bot) {
   node.port.onmessage = (ev) => {
     const pcm = new Int16Array(ev.data); let peak = 0;
     for (let i = 0; i < pcm.length; i += 8) peak = Math.max(peak, Math.abs(pcm[i]));
-    V.chunks += 1; if (peak > 1500) V.loudAt = Date.now();
+    V.chunks += 1; V.level = Math.max(peak, (V.level || 0) * 0.7); if (peak > 1500) V.loudAt = Date.now();
     if (ws.readyState === 1) ws.send(ev.data);
   };
   V.timer = setInterval(renderVoiceBar, 1000);
@@ -1284,6 +1284,11 @@ async function startVoice(bot) {
     else if (e.type === 'working') V.status = `${bot.name} is bezig…`;
     else if (e.type === 'answered') V.status = 'luistert';
     else if (e.type === 'error') toast(e.message || 'Fout bij spraak', true);
+    else if (e.type === 'hangup') { // hung up by voice: let the goodbye finish playing, then close as the button does
+      V.status = 'opgehangen'; const ctx = V.ctx; const left = ctx ? Math.max(0, V.next - ctx.currentTime) : 0;
+      if (V.ws === ws) V.ws = null;
+      setTimeout(() => { V.ws = ws; stopVoice(); toast('Opgehangen'); }, Math.min(left, 5) * 1000);
+    }
     renderVoiceBar();
   };
   ws.onclose = (ev) => {
@@ -1327,11 +1332,16 @@ function renderVoiceBar() {
   if (!bar) { bar = h(`<div id="voicebar"></div>`); dock.prepend(bar); }
   // What goes wrong is said in the bar: no sound from the microphone, or GPT-Live heard something but stays quiet.
   const now = Date.now(); let hint = '';
+  const track = V.stream && V.stream.getAudioTracks ? V.stream.getAudioTracks()[0] : null;
+  // Microphone level, so you see whether your voice arrives: 0-5 bars on a log scale of the peak.
+  const bars = Math.max(0, Math.min(5, Math.round(Math.log10(Math.max(1, V.level || 0)) * 2 - 3)));
+  const meter = `<span class="muted" title="${esc(track ? track.label : '')}">🎤${'▮'.repeat(bars)}${'▯'.repeat(5 - bars)}</span>`;
   if (V.ctx && V.ctx.state !== 'running') hint = 'geluid staat uit in de browser, klik op deze balk';
   else if (V.status === 'luistert' && !V.chunks && now - V.started > 3000) hint = 'microfoon levert niets';
-  else if (V.status === 'luistert' && now - V.started > 6000 && now - V.loudAt > 6000 && !V.heard) hint = 'geen geluid van je microfoon; kies de goede microfoon via het slotje in de adresbalk';
+  else if (track && (track.muted || track.readyState !== 'live')) hint = `microfoon staat uit of op stil (${track.label || 'onbekend'})`;
+  else if (V.status === 'luistert' && now - V.started > 6000 && now - V.loudAt > 6000 && !V.heard) hint = `geen geluid van ${track && track.label ? track.label : 'je microfoon'}; kies een andere via het slotje in de adresbalk`;
   else if (V.heardAt && now - V.heardAt > 10000) hint = 'geen antwoord ontvangen';
-  bar.innerHTML = `<span class="dot"></span><b>🎙 ${esc(V.bot.name)}</b> <span class="muted">${esc(V.status)} · beta</span>${hint ? ` <span class="tag warn">${esc(hint)}</span>` : ''}
+  bar.innerHTML = `<span class="dot"></span><b>🎙 ${esc(V.bot.name)}</b> <span class="muted">${esc(V.status)} · beta</span> ${meter}${hint ? ` <span class="tag warn">${esc(hint)}</span>` : ''}
     <span class="grow cap">${V.said ? `<span class="muted">${esc(V.bot.name)}:</span> ${esc(V.said)}` : V.heard ? `<span class="muted">Jij:</span> ${esc(V.heard)}` : ''}</span>
     <button class="btn sm danger">Ophangen</button>`;
   bar.querySelector('button').onclick = stopVoice;

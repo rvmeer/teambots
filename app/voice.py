@@ -16,6 +16,7 @@ import base64
 import json
 import logging
 import os
+import re
 from typing import Optional
 
 from sqlmodel import Session, select
@@ -28,6 +29,14 @@ MODEL = os.environ.get("TB_VOICE_MODEL", "gpt-live-1")
 ENDPOINT = (os.environ.get("TB_VOICE_ENDPOINT") or config.FOUNDRY_ENDPOINT).rstrip("/")
 VOICE = os.environ.get("TB_VOICE_VOICE", "marin")
 TRANSCRIPT_SETTLE = 0.8   # seconds: the last words of the person arrive just after the delegation event
+TRANSCRIPT_MAX = 4.0     # seconds to wait at most for that transcript
+# Hanging up by voice. GPT-Live takes no function tools with client delegation, so the app listens itself: a short
+# last sentence like "hang maar op" ends the call, after GPT-Live has said goodbye.
+HANGUP = re.compile(r"\b(hang (maar |nu |jij |je )?(maar )?op|ophangen|(stop|beëindig|beeindig) (het|dit|ons) gesprek|"
+                    r"gesprek (beëindigen|beeindigen|stoppen)|hang up|end the call)\b", re.I)
+HANGUP_MAX_WORDS = 8     # a longer sentence that mentions hanging up is about it, not a request
+HANGUP_QUIET = 1.2       # seconds without new words before the last sentence counts as finished
+HANGUP_DELAY = 3.0       # seconds for the goodbye before the line closes
 TURN_POLL = 0.5
 TURN_TIMEOUT = 15 * 60
 QUIET_EVENTS = {"session.usage.updated", "session.updated", "session.commentary.appended"}
@@ -58,7 +67,15 @@ def instructions(bot: db.Bot, project: db.Project) -> str:
             "de telefoon. Zelf doe je alleen begroeten, doorvragen en kort bevestigen. Delegeer elke vraag, opdracht "
             "of iets dat je moet opzoeken of uitvoeren; zeg dan kort dat je ermee bezig bent. Als het resultaat "
             "binnenkomt, vat je het samen in gesproken taal: geen opmaak, geen lijstjes, geen code voorlezen. "
-            "Verzin zelf geen antwoorden op inhoudelijke vragen.")
+            "Verzin zelf geen antwoorden op inhoudelijke vragen. Wil de gebruiker ophangen of het gesprek stoppen, "
+            "zeg dan alleen kort gedag; de app hangt daarna zelf op.")
+
+
+def wants_hangup(heard: str) -> bool:
+    """The last sentence the person said asks to end the call ("hang maar op", "stop het gesprek")."""
+    sentences = [x.strip() for x in re.split(r"[.?!]+", heard or "") if x.strip()]
+    last = sentences[-1] if sentences else ""
+    return bool(last) and len(last.split()) <= HANGUP_MAX_WORDS and bool(HANGUP.search(last))
 
 
 def spoken(text: str) -> str:
@@ -105,6 +122,9 @@ class Relay:
         # For the log line at the end: how many events of each type came from GPT-Live, and how much audio went in.
         self.counts: dict[str, int] = {}
         self.audio_in = 0
+        self.done = asyncio.Event()  # set when the call ends from this side (hanging up by voice)
+        self.hanging_up = False
+        self._quiet: Optional[asyncio.Task] = None
 
     async def send_browser(self, event: dict) -> None:
         try:
@@ -139,6 +159,9 @@ class Relay:
             elif t == "session.input_transcript.delta":
                 self.heard += ev.get("delta", "")
                 await self.send_browser({"type": "heard", "delta": ev.get("delta", "")})
+                if self._quiet:
+                    self._quiet.cancel()
+                self._quiet = asyncio.create_task(self.check_hangup())
             elif t == "session.output_transcript.delta":
                 await self.send_browser({"type": "said", "delta": ev.get("delta", "")})
             elif t == "session.started":
@@ -155,11 +178,40 @@ class Relay:
             elif self.counts[t] == 1 and t not in QUIET_EVENTS:
                 log.info("voice: unhandled GPT-Live event %s: %s", t, json.dumps(ev)[:500])
 
+    async def check_hangup(self) -> None:
+        await asyncio.sleep(HANGUP_QUIET)
+        if wants_hangup(self.heard):
+            await self.hangup()
+
+    async def hangup(self, delegation_id: Optional[str] = None) -> None:
+        """Say goodbye, then end the call as the Ophangen button does."""
+        if self.hanging_up:
+            return
+        self.hanging_up, self.heard = True, ""
+        log.info("voice: hung up by voice (chat %s)", self.chat_id)
+        await self.up.send(json.dumps({"type": "session.commentary.append", "delegation_id": delegation_id,
+                                       "content": "Tot ziens!"}))
+        await asyncio.sleep(HANGUP_DELAY)
+        await self.send_browser({"type": "hangup"})
+        self.done.set()
+
     async def delegate(self, delegation_id: str) -> None:
+        # The transcript of what the person said trails the delegation event: wait until it stops growing.
         await asyncio.sleep(TRANSCRIPT_SETTLE)
+        waited, last = TRANSCRIPT_SETTLE, None
+        while waited < TRANSCRIPT_MAX and (not self.heard.strip() or self.heard != last):
+            last = self.heard
+            await asyncio.sleep(TRANSCRIPT_SETTLE / 2)
+            waited += TRANSCRIPT_SETTLE / 2
+        if self.hanging_up or wants_hangup(self.heard):
+            await self.hangup(delegation_id)
+            return
         text, self.heard = self.heard.strip(), ""
-        if not text:
-            text = "(niet verstaan)"
+        if not text:  # no transcript at all: ask again instead of giving the bot an empty task
+            log.info("voice: delegation without a transcript (chat %s)", self.chat_id)
+            await self.up.send(json.dumps({"type": "session.commentary.append", "delegation_id": delegation_id,
+                                           "content": "Ik heb de vraag niet goed verstaan. Kun je hem herhalen?"}))
+            return
         with Session(db.get_engine()) as session:
             project, bot = session.get(db.Project, self.project_id), session.get(db.Bot, self.bot_id)
             user = session.get(db.User, self.user_id)
@@ -173,11 +225,14 @@ class Relay:
 
     async def run(self) -> None:
         a, b = asyncio.create_task(self.from_browser()), asyncio.create_task(self.from_upstream())
+        c = asyncio.create_task(self.done.wait())
         try:
-            await asyncio.wait([a, b], return_when=asyncio.FIRST_COMPLETED)
+            await asyncio.wait([a, b, c], return_when=asyncio.FIRST_COMPLETED)
         finally:
-            for t in (a, b):
+            for t in (a, b, c):
                 t.cancel()
+            if self._quiet:
+                self._quiet.cancel()
             try:
                 await self.up.send(json.dumps({"type": "session.close"}))
             except Exception:
