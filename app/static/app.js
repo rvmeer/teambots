@@ -838,7 +838,7 @@ function renderTop() {
   const titles = { chat: chat ? `# ${chat.name}${chat.archived ? ' (gearchiveerd)' : ''}` : '', files: 'Bestanden', docs: 'Documenten', settings: 'Instellingen', admin: 'Beheer', overview: 'Overzicht', empty: '' };
   top.innerHTML = `<button class="ib" id="menuBtn" title="Menu">☰</button>
     <span class="title">${esc(titles[S.view] || '')}</span>
-    ${S.view === 'chat' && chat ? workItemChips(chat) : ''}
+    ${S.view === 'chat' && chat ? deliverableChip(chat) + workItemChips(chat) : ''}
     <span class="sub grow">${S.view === 'overview' ? esc(S.overviewName || '') : S.project && S.view !== 'admin' ? esc(S.project.name) : ''}</span>
     ${S.view === 'chat' && chat ? '<button class="ib" id="chatMenu" title="Chat-opties">⋯</button>' : ''}`;
   $('#menuBtn').onclick = () => ($('#app').classList.contains('sideopen') ? closeSide() : openSide());
@@ -852,6 +852,41 @@ const prText = (x) => `PR ${x.id} ${PR_STATUS[x.status] || x.status}`;
 function workItemChips(chat) {
   return (chat.work_items || []).map((w) => `<a class="tag wi ${w.done ? 'ok' : ''} ${w.error ? 'warn' : ''}" href="${esc(w.url)}" target="_blank" rel="noopener"
     title="${esc(`${w.label} ${w.title}\nStatus: ${w.state}${w.prs.length ? `\n${w.prs.map(prText).join(', ')}` : ''}${w.error ? `\nBijwerken mislukt: ${w.error}` : ''}`)}">${esc(w.label)} · ${esc(w.state)}</a>`).join('');
+}
+
+// The chat's result (app/deliverables.py): one file the chat delivers and keeps up to date. The pin opens it like a
+// link in the chat would: .drawio in the editor, .md in Documenten, anything else in Bestanden.
+function deliverableChip(chat) {
+  const d = chat.deliverable;
+  if (!d) return '';
+  const p = `/workspace/${d.path}`;
+  const open = /\.drawio$/i.test(d.path) ? `data-drawio="${esc(p)}"` : `data-wsfile="${esc(p)}"`;
+  const tip = `${d.title}\n${p}${d.repo ? ` (repo ${d.repo}, bijwerken via PR)` : ''}${d.brief ? `\n\n${d.brief}` : ''}`;
+  return `<a href="#" class="tag res" ${open} title="${esc(tip)}">🎯 ${esc(d.title)}</a>`;
+}
+
+function deliverableDialog(chat) {
+  const d = chat.deliverable || { title: '', path: '', brief: '' };
+  const dis = chat.archived ? 'disabled' : '';
+  const dl = dialog(`Resultaat van # ${chat.name}`, `
+    <p class="muted">Wat deze chat oplevert en bijhoudt, zoals een kostenoverzicht, documentatie of een diagram. Het staat bovenaan de chat en elke bot hier krijgt de opdracht mee. Niet elke chat heeft er een nodig.</p>
+    <label class="field"><span>Titel</span><input name="title" maxlength="120" value="${esc(d.title)}" placeholder="Kostenoverzicht Azure" ${dis}></label>
+    <label class="field"><span>Bestand in /workspace</span><input name="path" value="${esc(d.path)}" placeholder="reports/kosten.md of repos/teambots/docs/x.md" ${dis}></label>
+    <label class="field"><span>Opdracht</span><textarea name="brief" rows="4" maxlength="2000" placeholder="Wat moet erin en waar komen de gegevens vandaan" ${dis}>${esc(d.brief)}</textarea></label>
+    <p class="muted">Een bestand onder <code>repos/&lt;repo&gt;/</code> werken de bots bij via een pull request.</p>
+    ${chat.deliverable && !chat.archived ? '<button type="button" class="btn sm" data-clear>Resultaat weghalen</button>' : ''}`, {
+    ok: chat.deliverable ? 'Opslaan' : 'Instellen',
+    onOk: chat.archived ? null : async (el) => {
+      const v = (n) => el.querySelector(`[name=${n}]`).value.trim();
+      await api(`/api/chats/${chat.id}/deliverable`, { method: 'PUT', body: { title: v('title'), path: v('path'), brief: v('brief') } });
+      await refreshProject();
+    },
+  });
+  const clear = dl && dl.querySelector('[data-clear]');
+  if (clear) clear.onclick = guard(async () => {
+    await api(`/api/chats/${chat.id}/deliverable`, { method: 'DELETE' });
+    dl.close(); await refreshProject();
+  });
 }
 
 function workItemsDialog(chat) {
@@ -878,6 +913,7 @@ function workItemsDialog(chat) {
 function chatMenu(anchor, chat) {
   popMenu(anchor, [
     ['Hernoemen', () => renameChatDialog(chat)],
+    ['Resultaat…', () => deliverableDialog(chat)],
     ...(S.project.scm ? [[S.project.scm.provider === 'github' ? 'Issues…' : 'Werkitems…', () => workItemsDialog(chat)]] : []),
     ['Gepland', () => guard(schedulesDialog)(chat)],
     chat.archived ? ['Terughalen', () => unarchiveChat(chat)] : ['Archiveren', () => archiveChatDialog(chat)],
@@ -1272,16 +1308,16 @@ async function startVoice(bot) {
   // "suspended" (autoplay rules), and then the microphone is never read and nothing is played.
   const ctx = new AudioContext();
   try {
-    V.stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
+    V.stream = await navigator.mediaDevices.getUserMedia({ audio: micConstraints(localStorage.getItem('tb-mic')) });
   } catch (e) { ctx.close(); toast('Geen toegang tot de microfoon', true); return; }
   V.ctx = ctx;
   await ctx.resume();
   await ctx.audioWorklet.addModule(URL.createObjectURL(new Blob([MIC_WORKLET], { type: 'text/javascript' })));
-  const src = ctx.createMediaStreamSource(V.stream);
+  const src = ctx.createMediaStreamSource(V.stream); V.src = src;
   const node = new AudioWorkletNode(ctx, 'tb-mic');
   // A node that leads nowhere may not be processed; a muted path to the speakers keeps the worklet running.
   const mute = ctx.createGain(); mute.gain.value = 0;
-  src.connect(node); node.connect(mute); mute.connect(ctx.destination);
+  src.connect(node); node.connect(mute); mute.connect(ctx.destination); V.node = node;
   Object.assign(V, { bot, chatId: S.chatId, next: 0, status: 'verbinden…', heard: '', said: '', started: Date.now(), loudAt: 0, heardAt: 0, chunks: 0 });
   const ws = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/api/chats/${S.chatId}/voice/ws?bot=${bot.id}`);
   ws.binaryType = 'arraybuffer';
@@ -1313,6 +1349,37 @@ async function startVoice(bot) {
     if (V.ws === ws) { if (ev.code === 1008) toast('Spraak staat niet aan voor dit project', true); stopVoice(); }
   };
   renderVoiceUi();
+}
+
+const micConstraints = (deviceId) => ({ echoCancellation: true, noiseSuppression: true, autoGainControl: true,
+  ...(deviceId ? { deviceId: { exact: deviceId } } : {}) });
+
+// Another microphone during the call: a new stream into the same worklet; the choice is remembered for next time.
+async function switchMic(deviceId) {
+  let stream;
+  try { stream = await navigator.mediaDevices.getUserMedia({ audio: micConstraints(deviceId) }); } catch (e) { toast('Die microfoon lukt niet', true); return; }
+  if (!V.ctx) { stream.getTracks().forEach((t) => t.stop()); return; }
+  const src = V.ctx.createMediaStreamSource(stream);
+  if (V.src) V.src.disconnect();
+  src.connect(V.node);
+  if (V.stream) V.stream.getTracks().forEach((t) => t.stop());
+  Object.assign(V, { stream, src, level: 0, loudAt: 0, started: Date.now() });
+  localStorage.setItem('tb-mic', deviceId);
+  renderVoiceBar();
+}
+
+async function pickMic(anchor) {
+  const devices = (await navigator.mediaDevices.enumerateDevices()).filter((d) => d.kind === 'audioinput' && d.deviceId !== 'default' && d.deviceId !== 'communications');
+  const current = V.stream && V.stream.getAudioTracks()[0] && V.stream.getAudioTracks()[0].getSettings().deviceId;
+  const menu = h(`<div class="mmenu micmenu"></div>`);
+  for (const d of devices) {
+    const r = h(`<button type="button" class="mrow ${d.deviceId === current ? 'sel' : ''}">🎤 <span class="md">${esc(d.label || 'Microfoon')}</span></button>`);
+    r.onmousedown = (ev) => { ev.preventDefault(); menu.remove(); switchMic(d.deviceId); };
+    menu.append(r);
+  }
+  if (!devices.length) menu.append(h(`<div class="mrow">Geen microfoons gevonden</div>`));
+  anchor.closest('#dock').append(menu);
+  setTimeout(() => document.addEventListener('mousedown', () => menu.remove(), { once: true }), 0);
 }
 
 function playVoice(buf) {
@@ -1353,7 +1420,7 @@ function renderVoiceBar() {
   const track = V.stream && V.stream.getAudioTracks ? V.stream.getAudioTracks()[0] : null;
   // Microphone level, so you see whether your voice arrives: 0-5 bars on a log scale of the peak.
   const bars = Math.max(0, Math.min(5, Math.round(Math.log10(Math.max(1, V.level || 0)) * 2 - 3)));
-  const meter = `<span class="muted" title="${esc(track ? track.label : '')}">🎤${'▮'.repeat(bars)}${'▯'.repeat(5 - bars)}</span>`;
+  const meter = `<button type="button" class="micsel" title="${esc(track ? track.label : '')} · klik om een andere microfoon te kiezen">🎤${'▮'.repeat(bars)}${'▯'.repeat(5 - bars)} ▾</button>`;
   if (V.ctx && V.ctx.state !== 'running') hint = 'geluid staat uit in de browser, klik op deze balk';
   else if (V.status === 'luistert' && !V.chunks && now - V.started > 3000) hint = 'microfoon levert niets';
   else if (track && (track.muted || track.readyState !== 'live')) hint = `microfoon staat uit of op stil (${track.label || 'onbekend'})`;
@@ -1362,7 +1429,8 @@ function renderVoiceBar() {
   bar.innerHTML = `<span class="dot"></span><b>🎙 ${esc(V.bot.name)}</b> <span class="muted">${esc(V.status)} · beta</span> ${meter}${hint ? ` <span class="tag warn">${esc(hint)}</span>` : ''}
     <span class="grow cap">${V.said ? `<span class="muted">${esc(V.bot.name)}:</span> ${esc(V.said)}` : V.heard ? `<span class="muted">Jij:</span> ${esc(V.heard)}` : ''}</span>
     <button class="btn sm danger">Ophangen</button>`;
-  bar.querySelector('button').onclick = stopVoice;
+  bar.querySelector('.btn').onclick = stopVoice;
+  bar.querySelector('.micsel').onclick = (ev) => { ev.stopPropagation(); pickMic(bar); };
   bar.onclick = () => { if (V.ctx && V.ctx.state !== 'running') V.ctx.resume(); };
 }
 
