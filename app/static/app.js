@@ -139,6 +139,47 @@ function popMenu(anchor, items) {
   setTimeout(() => document.addEventListener('click', () => el.remove(), { once: true }), 0);
 }
 
+// @-autocomplete in a textarea: typing @ lists the bots and the other people of the project; arrows, Enter or Tab
+// pick one. The menu opens above the textarea inside host (position:relative). key(ev) returns true when it took
+// the key, so the caller's own Enter/Escape handling is skipped while the menu is open.
+function mentionAuto(ta, host, after = () => {}) {
+  let menu = null; let sel = 0; let matches = [];
+  const close = () => { if (menu) menu.remove(); menu = null; };
+  const at = () => { const m = /(^|\s)@([a-z0-9-]*)$/i.exec(ta.value.slice(0, ta.selectionStart)); return m ? m[2].toLowerCase() : null; };
+  const pick = (b) => {
+    const pos = ta.selectionStart; const before = ta.value.slice(0, pos).replace(/@([a-z0-9-]*)$/i, `@${b.handle} `);
+    ta.value = before + ta.value.slice(pos); ta.selectionStart = ta.selectionEnd = before.length; close();
+    after(); ta.focus();
+  };
+  const show = () => {
+    const q = at(); close();
+    if (q === null) return;
+    const people = (S.members || []).filter((m) => m.handle && (!S.me || m.user_id !== S.me.id)).map((m) => ({ handle: m.handle, name: m.name || m.email, person: true }));
+    const bots = (S.bots || []).filter((b) => !b.deleted_at);
+    matches = [...bots, ...people].filter((b) => b.handle.startsWith(q) || b.name.toLowerCase().includes(q));
+    if (!matches.length) return;
+    sel = Math.min(sel, matches.length - 1);
+    menu = h(`<div class="mmenu"></div>`);
+    matches.forEach((b, i) => {
+      const r = h(`<button type="button" class="mrow ${i === sel ? 'sel' : ''}"><span class="av ${b.person ? '' : 'bot'}" style="width:22px;height:22px;font-size:10px">${initials(b.name)}</span><b>@${esc(b.handle)}</b><span class="md">${esc(b.name)} · ${b.person ? 'persoon' : esc(b.model || 'bot')}</span></button>`);
+      r.onmousedown = (ev) => { ev.preventDefault(); pick(b); };
+      menu.append(r);
+    });
+    host.append(menu);
+  };
+  ta.addEventListener('blur', () => setTimeout(close, 100));
+  return {
+    input: () => { sel = 0; show(); },
+    key: (ev) => {
+      if (!menu) return false;
+      if (['ArrowDown', 'ArrowUp'].includes(ev.key)) { ev.preventDefault(); sel = (sel + (ev.key === 'ArrowDown' ? 1 : -1) + matches.length) % matches.length; show(); return true; }
+      if (ev.key === 'Enter' || ev.key === 'Tab') { ev.preventDefault(); pick(matches[sel]); return true; }
+      if (ev.key === 'Escape') { ev.preventDefault(); close(); return true; }
+      return false;
+    },
+  };
+}
+
 function setTheme(t) {
   if (t) document.documentElement.dataset.theme = t; else delete document.documentElement.dataset.theme;
   try { t ? localStorage.setItem('tb_theme', t) : localStorage.removeItem('tb_theme'); } catch (e) {}
@@ -146,16 +187,22 @@ function setTheme(t) {
 
 // Markdown for chat messages: fenced code, headings, lists, tables, quotes, rules, paragraphs;
 // inline code, bold, italics, strikethrough, links, images and draw.io diagrams from /workspace and @mentions.
-function md(text) {
-  const parts = String(text || '').replace(/\r\n?/g, '\n').split(/```([^\n`]*)\n?([\s\S]*?)(?:```|$)/g);
-  let out = '';
-  for (let i = 0; i < parts.length; i++) {
-    if (i % 3 === 1) continue;
-    if (i % 3 === 2) { out += `<pre><code>${esc(parts[i].replace(/\n$/, ''))}</code></pre>`; continue; }
-    out += mdBlocks(parts[i]);
+// With { lines: true } every block carries the source lines it came from (data-ls/data-le), so a selection in the
+// preview of a document can be turned back into lines.
+function md(text, opts = {}) {
+  const src = String(text || '').replace(/\r\n?/g, '\n');
+  const FENCE = /```([^\n`]*)\n?([\s\S]*?)(?:```|$)/g;
+  const lineAt = (pos) => (opts.lines ? src.slice(0, pos).split('\n').length : null);
+  let out = '', last = 0, m;
+  while ((m = FENCE.exec(src)) !== null) {
+    if (m[0] === '') { FENCE.lastIndex++; continue; }
+    out += mdBlocks(src.slice(last, m.index), lineAt(last));
+    out += `<pre${mdLn(lineAt(m.index), lineAt(m.index + m[0].length - 1))}><code>${esc(m[2].replace(/\n$/, ''))}</code></pre>`;
+    last = m.index + m[0].length;
   }
-  return out;
+  return out + mdBlocks(src.slice(last), lineAt(last));
 }
+const mdLn = (a, b) => (a === null || a === undefined ? '' : ` data-ls="${a}" data-le="${b}"`);
 const MD_LIST = /^(\s*)([-*+]|\d{1,9}[.)])\s+(.*)$/;
 const MD_TSEP = /^\s*\|?\s*:?-+:?\s*(\|\s*:?-+:?\s*)*\|?\s*$/;
 function mdRow(line) {
@@ -171,8 +218,9 @@ function mdRow(line) {
   }
   return cells.map((c) => c.trim());
 }
-function mdBlocks(src) {
+function mdBlocks(src, base = null) {
   const L = src.split('\n');
+  const ln = (a, b) => (base === null ? '' : mdLn(base + a, base + b));
   let out = '', i = 0;
   const isStart = (k) => {
     const l = L[k];
@@ -185,55 +233,56 @@ function mdBlocks(src) {
     if (/^\s*$/.test(l)) { i++; continue; }
     if ((m = l.match(/^(#{1,6})\s+(.*?)\s*#*\s*$/))) {
       const n = Math.min(m[1].length + 2, 6);  // # -> h3: headings stay modest inside a chat
-      out += `<h${n}>${inline(m[2])}</h${n}>`; i++; continue;
+      out += `<h${n}${ln(i, i)}>${inline(m[2])}</h${n}>`; i++; continue;
     }
-    if (/^\s*([-*_])(\s*\1){2,}\s*$/.test(l)) { out += '<hr>'; i++; continue; }
+    if (/^\s*([-*_])(\s*\1){2,}\s*$/.test(l)) { out += `<hr${ln(i, i)}>`; i++; continue; }
     if (l.includes('|') && i + 1 < L.length && MD_TSEP.test(L[i + 1]) && L[i + 1].includes('-')) {
       const head = mdRow(l);
       const align = mdRow(L[i + 1]).map((c) => (/^:-+:$/.test(c) ? 'center' : /-:$/.test(c) ? 'right' : ''));
       const td = (tag, c, k) => `<${tag}${align[k] ? ` style="text-align:${align[k]}"` : ''}>${inline(c)}</${tag}>`;
-      let t = `<thead><tr>${head.map((c, k) => td('th', c, k)).join('')}</tr></thead><tbody>`;
+      const t0 = i;
+      let t = `<thead><tr${ln(i, i + 1)}>${head.map((c, k) => td('th', c, k)).join('')}</tr></thead><tbody>`;
       i += 2;
       while (i < L.length && L[i].includes('|') && !/^\s*$/.test(L[i])) {
         const r = mdRow(L[i]);
-        t += `<tr>${head.map((_, k) => td('td', r[k] || '', k)).join('')}</tr>`;
+        t += `<tr${ln(i, i)}>${head.map((_, k) => td('td', r[k] || '', k)).join('')}</tr>`;
         i++;
       }
-      out += `<div class="tablewrap"><table>${t}</tbody></table></div>`; continue;
+      out += `<div class="tablewrap"${ln(t0, i - 1)}><table>${t}</tbody></table></div>`; continue;
     }
     if (/^\s*>/.test(l)) {
-      const q = [];
+      const q = []; const q0 = i;
       while (i < L.length && /^\s*>/.test(L[i])) q.push(L[i++].replace(/^\s*>\s?/, ''));
-      out += `<blockquote>${mdBlocks(q.join('\n'))}</blockquote>`; continue;
+      out += `<blockquote${ln(q0, i - 1)}>${mdBlocks(q.join('\n'), base === null ? null : base + q0)}</blockquote>`; continue;
     }
     if (MD_LIST.test(l)) {
       const items = [];
       while (i < L.length) {
         const lm = L[i].match(MD_LIST);
-        if (lm) { items.push({ ind: lm[1].replace(/\t/g, '    ').length, ord: /\d/.test(lm[2]), start: parseInt(lm[2], 10), text: lm[3] }); i++; continue; }
+        if (lm) { items.push({ ind: lm[1].replace(/\t/g, '    ').length, ord: /\d/.test(lm[2]), start: parseInt(lm[2], 10), text: lm[3], ls: i, le: i }); i++; continue; }
         if (/^\s*$/.test(L[i])) {  // a blank line ends the list unless the next line continues it
           if (i + 1 < L.length && (MD_LIST.test(L[i + 1]) || /^\s{2,}\S/.test(L[i + 1]))) { i++; continue; }
           break;
         }
-        if (/^\s+\S/.test(L[i]) || !isStart(i)) { items[items.length - 1].text += '\n' + L[i].trim(); i++; continue; }
+        if (/^\s+\S/.test(L[i]) || !isStart(i)) { const it = items[items.length - 1]; it.text += '\n' + L[i].trim(); it.le = i; i++; continue; }
         break;
       }
-      for (let k = 0; k < items.length;) { const r = mdList(items, k); out += r.html; k = r.k; }
+      for (let k = 0; k < items.length;) { const r = mdList(items, k, ln); out += r.html; k = r.k; }
       continue;
     }
-    const p = [];
+    const p = []; const p0 = i;
     while (i < L.length && (p.length === 0 || !isStart(i))) p.push(L[i++]);
-    out += `<p>${inline(p.join('\n'))}</p>`;
+    out += `<p${ln(p0, i - 1)}>${inline(p.join('\n'))}</p>`;
   }
   return out;
 }
-function mdList(items, k) {
+function mdList(items, k, ln = () => '') {
   const first = items[k], base = first.ind, ord = first.ord;
   let html = '';
   while (k < items.length && items[k].ind >= base) {
-    if (items[k].ind > base) { const sub = mdList(items, k); html = html.replace(/<\/li>$/, sub.html + '</li>'); k = sub.k; continue; }
+    if (items[k].ind > base) { const sub = mdList(items, k, ln); html = html.replace(/<\/li>$/, sub.html + '</li>'); k = sub.k; continue; }
     if (items[k].ord !== ord) break;
-    html += `<li>${inline(items[k].text)}</li>`; k++;
+    html += `<li${ln(items[k].ls, items[k].le)}>${inline(items[k].text)}</li>`; k++;
   }
   const start = ord ? first.start : 1;
   const tag = ord ? `ol${start !== 1 ? ` start="${start}"` : ''}` : 'ul';
@@ -930,13 +979,66 @@ function workItemsDialog(chat) {
 
 function chatMenu(anchor, chat) {
   popMenu(anchor, [
-    ['Hernoemen', () => renameChatDialog(chat)],
-    ['Resultaat…', () => deliverableDialog(chat)],
-    ...(S.project.scm ? [[S.project.scm.provider === 'github' ? 'Issues…' : 'Werkitems…', () => workItemsDialog(chat)]] : []),
-    ['Gepland', () => guard(schedulesDialog)(chat)],
+    ...(chat.deliverable ? [['Resultaten ↗', () => openResults(chat)]] : []),
+    ['Instellingen…', () => guard(chatSettingsDialog)(chat)],
     chat.archived ? ['Terughalen', () => unarchiveChat(chat)] : ['Archiveren', () => archiveChatDialog(chat)],
-    ...(chat.can_delete ? [['Verwijderen', () => deleteChatDialog(chat)]] : []),
   ]);
+}
+
+// The chat's result in a new tab: markdown in the document editor, any other file in Bestanden. (Step 3 of
+// docs/plans/chat-instellingen.md replaces this with a results page for all results of the chat.)
+function openResults(chat) {
+  const p = chat.deliverable.path;
+  const q = new URLSearchParams({ project: S.project.id });
+  if (/\.md$/i.test(p)) { q.set('view', 'docs'); q.set('doc', p); } else {
+    q.set('view', 'files'); q.set('path', p.includes('/') ? p.slice(0, p.lastIndexOf('/')) : '.'); q.set('open', p);
+  }
+  window.open(`/?${q}`, '_blank', 'noopener');
+}
+
+const dateTimeOf = (iso) => { if (!iso) return '–'; try { return new Date(iso.endsWith('Z') || iso.includes('+') ? iso : iso + 'Z').toLocaleString('nl-NL', { day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' }); } catch (e) { return iso; } };
+
+// Chat settings (app/chat_notes.py): name and intent (people only), notes (people and bots), info, and the
+// result, work items, planned tasks and delete that used to be separate menu items.
+async function chatSettingsDialog(chat) {
+  const st = await api(`/api/chats/${chat.id}/settings`);
+  const dis = chat.archived ? 'disabled' : '';
+  const scm = S.project.scm;
+  const res = chat.deliverable;
+  const items = chat.work_items || [];
+  const sched = await api(`/api/projects/${S.project.id}/schedules?chat_id=${chat.id}`).catch(() => []);
+  const d = dialog(`Instellingen van # ${chat.name}`, `
+    <h3>Algemeen</h3>
+    <label class="field"><span>Naam</span><input name="name" required value="${esc(st.name)}" ${dis}></label>
+    <label class="field"><span>Intentie</span><textarea name="intent" rows="4" maxlength="${st.intent_max}" placeholder="Waar is deze chat voor en wat moet hij opleveren? Bijv. een actueel kostenoverzicht van Azure, wekelijks bijgewerkt." ${dis}>${esc(st.intent)}</textarea>
+      <small>Elke bot in deze chat houdt hier rekening mee. Alleen mensen kunnen de intentie wijzigen.</small></label>
+    <h3>Notities</h3>
+    <label class="field"><textarea name="notes" rows="5" maxlength="${st.notes_max}" placeholder="Bijv. opgeloste PR's, besluiten of een samenvatting" ${dis}>${esc(st.notes)}</textarea>
+      <small>Mensen en bots vullen dit aan; bots voegen zelf regels toe, bijvoorbeeld na een merge.${st.notes_updated_at ? ` Laatst gewijzigd ${esc(dateTimeOf(st.notes_updated_at))} door ${esc(st.notes_updated_by || '?')}.` : ''}</small></label>
+    <h3>Info</h3>
+    <div class="kv muted small">
+      <div>Aangemaakt door <b>${esc(st.created_by || 'onbekend')}</b> op ${esc(dateTimeOf(st.created_at))}</div>
+      <div>Laatste bericht: ${st.last_message_at ? `${esc(dateTimeOf(st.last_message_at))} door <b>${esc(st.last_message_by || '?')}</b>` : 'nog geen'} · ${st.messages} berichten</div>
+    </div>
+    <h3>Resultaat</h3>
+    <div class="setrow"><span class="muted small">${res ? `🎯 ${esc(res.title)} · <code>${esc(res.path)}</code>` : 'Nog geen resultaat.'}</span><button type="button" class="btn sm" data-open="result">${res ? 'Wijzigen…' : 'Instellen…'}</button></div>
+    ${scm ? `<h3>${scm.provider === 'github' ? 'Issues' : 'Werkitems'}</h3>
+    <div class="setrow"><span class="muted small">${items.length ? items.map((w) => `<a href="${esc(w.url)}" target="_blank" rel="noopener">${esc(w.label)}</a> ${esc(w.title)}`).join('<br>') : 'Niets gekoppeld.'}</span><button type="button" class="btn sm" data-open="items">Beheren…</button></div>` : ''}
+    <h3>Gepland</h3>
+    <div class="setrow"><span class="muted small">${sched.length ? sched.map((x) => `@${esc(x.bot ? x.bot.handle : '?')} · ${esc(x.cron ? x.description : `eenmalig ${x.run_at}`)}${x.enabled ? '' : ' (uit)'}`).join('<br>') : 'Niets gepland.'}</span><button type="button" class="btn sm" data-open="sched">Beheren…</button></div>
+    ${chat.can_delete ? `<h3>Gevarenzone</h3><div class="setrow"><span class="muted small">Verwijder deze gearchiveerde chat definitief.</span><button type="button" class="btn sm danger" data-open="delete">Verwijderen…</button></div>` : ''}`, {
+    onOk: chat.archived ? null : async (el) => {
+      const v = (n) => el.querySelector(`[name=${n}]`).value;
+      const body = { name: v('name') };
+      if (v('intent').trim() !== st.intent) body.intent = v('intent');
+      if (v('notes').trim() !== st.notes) body.notes = v('notes');
+      await api(`/api/chats/${chat.id}`, { method: 'PATCH', body });
+      await refreshProject();
+      toast('Opgeslagen');
+    },
+  });
+  const sub = { result: () => deliverableDialog(chat), items: () => workItemsDialog(chat), sched: () => guard(schedulesDialog)(chat), delete: () => deleteChatDialog(chat) };
+  for (const b of d.querySelectorAll('[data-open]')) b.onclick = () => { d.close(); sub[b.dataset.open](); };
 }
 
 // ---------------------------------------------------------------- planned tasks (app/schedules.py)
@@ -1044,12 +1146,6 @@ function deleteChatDialog(chat) {
   dialog('Chat verwijderen', `<p>Chat <b># ${esc(chat.name)}</b> verwijderen? De chat verdwijnt voor iedereen in het project; lopende bot-beurten worden gestopt.</p>`, {
     ok: 'Verwijderen', danger: true,
     onOk: async () => { await api(`/api/chats/${chat.id}`, { method: 'DELETE' }); await refreshProject(); },
-  });
-}
-
-function renameChatDialog(chat) {
-  dialog('Chat hernoemen', `<label class="field"><span>Naam</span><input name="name" required value="${esc(chat.name)}"></label>`, {
-    onOk: async (d) => { await api(`/api/chats/${chat.id}`, { method: 'PATCH', body: { name: d.querySelector('[name=name]').value } }); await refreshProject(); },
   });
 }
 
@@ -1471,7 +1567,6 @@ function renderComposer() {
   renderRunning();
   const ta = el.querySelector('textarea'); const send = el.querySelector('.send'); const file = el.querySelector('input[type=file]');
   const chatId = S.chatId;
-  let menu = null; let sel = 0; let matches = [];
   // Attached images show as thumbnails above the text; their ![..](/workspace/..) refs go after the text on send.
   const IMG_REF = /!\[([^\]]*)\]\((\/workspace\/[^)\s]+)\)/g;
   const catt = el.querySelector('.catt');
@@ -1486,27 +1581,7 @@ function renderComposer() {
     catt.innerHTML = atts.map((r, i) => `<span class="th">${r.replace(IMG_REF, (_, alt, path) => wsImage(_, esc(alt), path))}<button type="button" class="x" data-i="${i}" title="Weghalen">×</button></span>`).join('');
     catt.querySelectorAll('.x').forEach((b) => { b.onclick = () => { atts.splice(+b.dataset.i, 1); renderAtts(); grow(); ta.focus(); }; });
   };
-  const closeMenu = () => { if (menu) menu.remove(); menu = null; };
-  const mentionAt = () => { const m = /(^|\s)@([a-z0-9-]*)$/i.exec(ta.value.slice(0, ta.selectionStart)); return m ? m[2].toLowerCase() : null; };
-  const showMenu = () => {
-    const q = mentionAt(); closeMenu();
-    if (q === null) return;
-    const people = (S.members || []).filter((m) => m.user_id !== S.me.id).map((m) => ({ handle: m.handle, name: m.name || m.email, person: true, description: m.description }));
-    matches = [...S.bots, ...people].filter((b) => b.handle.startsWith(q) || b.name.toLowerCase().includes(q));
-    if (!matches.length) return;
-    sel = Math.min(sel, matches.length - 1);
-    menu = h(`<div class="mmenu"></div>`);
-    matches.forEach((b, i) => {
-      const r = h(`<button type="button" class="mrow ${i === sel ? 'sel' : ''}"><span class="av ${b.person ? '' : 'bot'}" style="width:22px;height:22px;font-size:10px">${initials(b.name)}</span><b>@${esc(b.handle)}</b><span class="md">${esc(b.name)} · ${b.person ? 'persoon' : esc(b.model)}</span></button>`);
-      r.onmousedown = (ev) => { ev.preventDefault(); pick(b); };
-      menu.append(r);
-    });
-    el.append(menu);
-  };
-  const pick = (b) => {
-    const pos = ta.selectionStart; const before = ta.value.slice(0, pos).replace(/@([a-z0-9-]*)$/i, `@${b.handle} `);
-    ta.value = before + ta.value.slice(pos); ta.selectionStart = ta.selectionEnd = before.length; closeMenu(); grow(); ta.focus();
-  };
+  const ac = mentionAuto(ta, el, grow);
   // Typing a space or punctuation right after an emoticon like ;-) turns it into its emoji, as in chat apps.
   // Not inside `code`; Ctrl+Z undoes it where the browser supports execCommand.
   const emojify = (ev) => {
@@ -1519,14 +1594,11 @@ function renderComposer() {
     if (!document.execCommand || !document.execCommand('insertText', false, emoji)) ta.setRangeText(emoji, end - m[2].length, end, 'end');
     ta.selectionStart = ta.selectionEnd = end - m[2].length + emoji.length + 1;
   };
-  ta.oninput = (ev) => { emojify(ev); grow(); sel = 0; showMenu(); };
+  ta.oninput = (ev) => { emojify(ev); grow(); ac.input(); };
   ta.onkeydown = (ev) => {
-    if (menu && ['ArrowDown', 'ArrowUp'].includes(ev.key)) { ev.preventDefault(); sel = (sel + (ev.key === 'ArrowDown' ? 1 : -1) + matches.length) % matches.length; showMenu(); return; }
-    if (menu && (ev.key === 'Enter' || ev.key === 'Tab')) { ev.preventDefault(); pick(matches[sel]); return; }
-    if (menu && ev.key === 'Escape') { closeMenu(); return; }
+    if (ac.key(ev)) return;
     if (ev.key === 'Enter' && !ev.shiftKey && !ev.isComposing) { ev.preventDefault(); el.requestSubmit(); }
   };
-  ta.onblur = () => setTimeout(closeMenu, 100);
   el.onsubmit = guard(async (ev) => {
     ev.preventDefault();
     const text = full(); if (!text) return;

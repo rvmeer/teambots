@@ -239,7 +239,8 @@ def _start_turn(session: Session, project: db.Project, bot: db.Bot, message: db.
     return turn
 
 
-start_turn = _start_turn  # for voice.py
+start_turn = _start_turn  # for voice.py and the remarks in documents (api/docs.py)
+may_start = _may_start
 
 
 def question_cutoff():
@@ -364,7 +365,10 @@ def _system_prompt(session: Session, bot: db.Bot, project: db.Project, requester
         items = workitems.prompt(session, bot, project, chat_id)
         if items:
             parts.append(items)
-        from . import deliverables
+        from . import chat_notes, deliverables
+        chat = session.get(db.Chat, chat_id)
+        if chat is not None:
+            parts.append(chat_notes.prompt(chat))
         parts.append(deliverables.prompt(session, chat_id))
     now = datetime.now(ZoneInfo(config.TIMEZONE))
     parts.append(f"Current date and time: {now:%A %d %B %Y %H:%M} ({config.TIMEZONE}).")

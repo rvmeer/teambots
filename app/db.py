@@ -143,6 +143,13 @@ class Chat(SQLModel, table=True):
     archived_at: Optional[datetime] = None  # read-only and listed apart; can be brought back
     deleted_at: Optional[datetime] = None
     created_at: datetime = Field(default_factory=now)
+    # What the chat is for and what it must deliver (chat_notes.py); only people change it, every bot gets it.
+    intent: str = ""
+    # Running notes of people and bots, e.g. merged PRs or a summary; bots append without approval.
+    notes: str = ""
+    notes_updated_at: Optional[datetime] = None
+    notes_updated_by: Optional[int] = Field(default=None, foreign_key="user.id")
+    notes_updated_by_bot: Optional[int] = Field(default=None, foreign_key="bot.id")
 
 
 class Message(SQLModel, table=True):
@@ -370,7 +377,9 @@ class PushAllow(SQLModel, table=True):
 class DocComment(SQLModel, table=True):
     """A remark on lines of a .md file in the editor. The first row of a thread has thread_id None and holds the
     anchor (lines and the quoted text, so it can follow the text when the file changes) and the status; replies
-    point to it. A row that asked a bot carries the bot, its turn and the snapshot taken just before."""
+    point to it. A row that asked a bot carries the bot, its turn and the snapshot taken just before; a row with a
+    bot but no snapshot yet waits for an earlier bot in the same thread (several bots work one after another). Such
+    a row has no body when it belongs to the remark above it that named more than one bot."""
     id: Optional[int] = Field(default=None, primary_key=True)
     project_id: int = Field(foreign_key="project.id", index=True)
     path: str = Field(index=True)
@@ -378,6 +387,7 @@ class DocComment(SQLModel, table=True):
     line_start: int = 0
     line_end: int = 0
     quote: str = ""
+    excerpt: str = ""  # the text selected in the preview, within the quoted lines (first row of a thread only)
     body: str = ""
     author_user_id: int = Field(foreign_key="user.id")
     bot_id: Optional[int] = Field(default=None, foreign_key="bot.id")
@@ -580,7 +590,10 @@ _ADDED_COLUMNS = {"membership": {"handle": "VARCHAR NOT NULL DEFAULT ''",
                               "auto_mention": "BOOLEAN NOT NULL DEFAULT 0",
                               "voice_beta": "BOOLEAN NOT NULL DEFAULT 0", "github_models_org": "VARCHAR",
                               "ssh_host_key": "VARCHAR NOT NULL DEFAULT ''"},
-                  "chat": {"deleted_at": "DATETIME", "created_by": "INTEGER", "archived_at": "DATETIME"},
+                  "chat": {"deleted_at": "DATETIME", "created_by": "INTEGER", "archived_at": "DATETIME",
+                           "intent": "VARCHAR NOT NULL DEFAULT ''", "notes": "VARCHAR NOT NULL DEFAULT ''",
+                           "notes_updated_at": "DATETIME", "notes_updated_by": "INTEGER",
+                           "notes_updated_by_bot": "INTEGER"},
                   "turn": {"progress": "JSON", "waiting_for": "VARCHAR NOT NULL DEFAULT ''", "task_by": "INTEGER",
                            "bot_depth": "INTEGER NOT NULL DEFAULT 0", "resumes": "INTEGER NOT NULL DEFAULT 0",
                            "bridge_key": "VARCHAR NOT NULL DEFAULT ''", "cc_offset": "INTEGER NOT NULL DEFAULT 0",
@@ -590,6 +603,7 @@ _ADDED_COLUMNS = {"membership": {"handle": "VARCHAR NOT NULL DEFAULT ''",
                            "otel_trace_id": "VARCHAR NOT NULL DEFAULT ''", "error": "VARCHAR NOT NULL DEFAULT ''"},
                   "usertoken": {"account": "VARCHAR NOT NULL DEFAULT ''", "host": "VARCHAR NOT NULL DEFAULT ''"},
                   "mcpaudit": {"oauth_grant_id": "INTEGER"},
+                  "doccomment": {"excerpt": "VARCHAR NOT NULL DEFAULT ''"},
                   "chatdeliverable": {"sha256": "VARCHAR NOT NULL DEFAULT ''", "changed_at": "DATETIME",
                                       "changed_by": "INTEGER", "changed_by_bot": "INTEGER"}}
 
