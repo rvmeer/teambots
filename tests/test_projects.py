@@ -99,6 +99,14 @@ def test_owner_demotes_and_removes_another_owner(login):
     assert a.get(f"/api/projects/{pid}").status_code == 404
 
 
+
+def test_removed_owner_comes_back_as_member(login):
+    a, b, pid, ids = _two_members(login)
+    _owner(a, pid, ids["b@ict.nl"], True)
+    assert a.delete(f"/api/projects/{pid}/members/{ids['b@ict.nl']}").status_code == 200
+    b.post(f"/api/invites/{_invite(a, pid)['code']}/accept")
+    assert b.get(f"/api/projects/{pid}").json()["role"] == "member"
+
 def test_last_owner_cannot_be_demoted_removed_or_leave(login):
     a, b, pid, ids = _two_members(login)
     assert _owner(a, pid, ids["a@ict.nl"], False).status_code == 409
