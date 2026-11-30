@@ -134,10 +134,21 @@ class Bot(SQLModel, table=True):
     scm_enabled: bool = False
     kind: str = "chat"  # "chat": TeamBots' own tool loop; "coding": a coding agent (engine) in the project computer
     engine: str = ""    # for kind "coding": "claude-code", "opencode", or personal "copilot"
+    # Bots from before skills existed get every skill of the project once (skills.migrate); a new bot starts without.
+    skills_pending_all: bool = False
     # A personal bot: only this person sees, sets and addresses it, and it runs on their own GitHub account
     # (GitHub models, besluit 031). None: a project bot, for everyone and paid by the project.
     owner_user_id: Optional[int] = Field(default=None, foreign_key="user.id")
     deleted_at: Optional[datetime] = None
+    created_at: datetime = Field(default_factory=now)
+
+
+class BotSkill(SQLModel, table=True):
+    """A bot has a skill of its project: knowledge/skills/<skill_name>/SKILL.md on the project computer (skills.py).
+    Several bots can have the same skill."""
+    id: Optional[int] = Field(default=None, primary_key=True)
+    bot_id: int = Field(foreign_key="bot.id", index=True)
+    skill_name: str
     created_at: datetime = Field(default_factory=now)
 
 
@@ -605,6 +616,8 @@ def get_engine():
 _ADDED_COLUMNS = {"membership": {"handle": "VARCHAR NOT NULL DEFAULT ''",
                                  "description": "VARCHAR NOT NULL DEFAULT ''"},
                   "bot": {"kind": "VARCHAR NOT NULL DEFAULT 'chat'", "engine": "VARCHAR NOT NULL DEFAULT ''",
+                          # existing bots get 1: they receive all skills once (skills.migrate)
+                          "skills_pending_all": "BOOLEAN NOT NULL DEFAULT 1",
                           "owner_user_id": "INTEGER"},
                   "project": {"memory_gb": "INTEGER NOT NULL DEFAULT 2", "max_parallel_coding": "INTEGER",
                               "auto_mention": "BOOLEAN NOT NULL DEFAULT 0",
