@@ -179,6 +179,45 @@ def script(host: str, workspace: str, model: str, d: str, resume: str | None, ex
             + f" > {d}/out.jsonl 2> {d}/err.log\n")
 
 
+# The GitHub policy of ictgroup.ghe.com only loads MCP servers from its own registry, so the CLI drops the teambots
+# server of --additional-mcp-config ("blocked by policy"). A local call to the bridge is allowed (Ralf, 30-11): the
+# bot calls the same tools with this client, $TB_TURN_DIR/tb_mcp.py, which reads the URL and token from mcp.json.
+MCP_CLIENT = r"""import json, os, sys, urllib.request
+d = os.environ.get("TB_TURN_DIR") or os.path.dirname(os.path.abspath(__file__))
+conf = json.load(open(d + "/mcp.json"))["mcpServers"]["teambots"]
+def rpc(method, params):
+    body = json.dumps({"jsonrpc": "2.0", "id": 1, "method": method, "params": params}).encode()
+    req = urllib.request.Request(conf["url"], body, {"Content-Type": "application/json", **conf["headers"]})
+    with urllib.request.urlopen(req, timeout=7200) as r:
+        out = json.load(r)
+    if "error" in out:
+        sys.exit("error: " + str(out["error"].get("message")))
+    return out["result"]
+a = sys.argv[1:]
+if a[:1] == ["list"]:
+    for t in rpc("tools/list", {})["tools"]:
+        print(f"{t['name']}: {t['description']}")
+elif a[:1] == ["schema"] and len(a) == 2:
+    t = [t for t in rpc("tools/list", {})["tools"] if t["name"] == a[1]]
+    sys.exit(f"unknown tool {a[1]}") if not t else print(json.dumps(t[0]["inputSchema"], indent=1))
+elif a[:1] == ["call"] and len(a) in (2, 3):
+    args = json.loads(sys.stdin.read() if a[2:] == ["-"] else (a[2] if len(a) == 3 else "{}"))
+    res = rpc("tools/call", {"name": a[1], "arguments": args})
+    for c in res.get("content", []):
+        print(c.get("text", "") if c.get("type") == "text" else f"[{c.get('type')} {c.get('mimeType', '')}]")
+    sys.exit(1 if res.get("isError") else 0)
+else:
+    sys.exit("usage: tb_mcp.py list | schema <tool> | call <tool> ['<json arguments>' | -]")
+"""
+
+TOOLS_NOTE = """## The teambots tools (Copilot)
+Every mention of the teambots MCP tools below (scm_*, list_chats, read_chat, post_chat, request_secret, browser_*, \
+drawio_render, ...) means: call them directly at the TeamBots bridge with the shell, they are not loaded as tools \
+in your session. `python3 "$TB_TURN_DIR/tb_mcp.py" list` shows them, `... schema <tool>` its arguments, and \
+`python3 "$TB_TURN_DIR/tb_mcp.py" call <tool> '<json arguments>'` (or `call <tool> -` with the JSON on stdin) runs \
+one. This is the only way to use them; never look for another route to the bridge or print its token."""
+
+
 def hooks(timeout_seconds: int) -> dict:
     """Installed in $COPILOT_HOME/hooks for every run; it acts only inside a TeamBots run (TB_TURN_DIR set)."""
     return {"version": 1, "hooks": {"preToolUse": [

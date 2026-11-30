@@ -51,7 +51,8 @@ info = {"prompt": prompt, "resume": opt("--resume"), "model": opt("--model"), "h
         "gh_host": os.environ.get("GH_HOST"), "allow_all": "--allow-all-tools" in a,
         "mcp_url": mcp["url"], "mcp_auth": mcp["headers"]["Authorization"].startswith("Bearer tbt_"),
         "hook": json.load(open(f"{home}/hooks/teambots.json"))["hooks"]["preToolUse"][0],
-        "turn_dir": os.environ.get("TB_TURN_DIR"), "sid": sid, "chat": os.environ.get("TB_CHAT_ID"),
+        "turn_dir": os.environ.get("TB_TURN_DIR"),
+        "tb_mcp": os.path.exists(os.environ["TB_TURN_DIR"] + "/tb_mcp.py"), "sid": sid, "chat": os.environ.get("TB_CHAT_ID"),
         "token_env": [k for k in os.environ if k in ("GH_TOKEN", "GITHUB_TOKEN", "COPILOT_GITHUB_TOKEN")]}
 out({"type": "assistant.message", "data": {"messageId": "m2", "content": "KLAAR " + json.dumps(info)}})
 out({"type": "result", "sessionId": sid, "exitCode": 0, "usage": {"premiumRequests": 1}})
@@ -117,6 +118,7 @@ def test_login_with_a_device_code_then_the_bot_runs_on_copilot(login, fake_copil
     a.post(f"/api/chats/{chat}/messages", json={"content": "@coder maak een README"})
     info = _result(wait_for(lambda: len(bot_texts(a, chat)) == 2 and bot_texts(a, chat))[1])
     assert "maak een README" in info["prompt"] and "Team" in info["prompt"]  # system text leads the prompt
+    assert info["tb_mcp"] and "tb_mcp.py\" call" in info["prompt"]  # the bridge's tools by a direct call
     assert info["model"] == "gpt-6.2-sol" and info["resume"] is None and info["allow_all"]
     assert info["home"] == f"{fake_copilot}/github.com" and info["gh_host"] is None and info["token_env"] == []
     assert info["mcp_url"].endswith(":8091/mcp") and info["mcp_auth"] and info["chat"] == str(chat)
@@ -248,3 +250,41 @@ def test_after_the_login_the_models_of_the_own_plan(login, fake_copilot, monkeyp
     r = a.post(f"/api/projects/{pid}/bots", json={"name": "Other", "model": "copilot:gpt-6.2-sol", "kind": "coding",
                                                    "personal": True})
     assert r.status_code == 400 and "Copilot-abonnement" in r.json()["detail"]
+
+
+def test_the_mcp_client_calls_the_bridge_directly(tmp_path):
+    import http.server
+    import threading
+    seen = []
+
+    class Bridge(http.server.BaseHTTPRequestHandler):
+        def do_POST(self):
+            msg = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            seen.append((self.headers["Authorization"], msg["method"], msg.get("params")))
+            result = ({"tools": [{"name": "post_chat", "description": "post", "inputSchema": {"type": "object"}}]}
+                      if msg["method"] == "tools/list" else
+                      {"content": [{"type": "text", "text": "geplaatst"}], "isError": msg["params"]["name"] != "post_chat"})
+            body = json.dumps({"jsonrpc": "2.0", "id": msg["id"], "result": result}).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *a):
+            pass
+
+    srv = http.server.HTTPServer(("127.0.0.1", 0), Bridge)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    (tmp_path / "mcp.json").write_text(json.dumps({"mcpServers": {"teambots": {
+        "url": f"http://127.0.0.1:{srv.server_port}/mcp", "headers": {"Authorization": "Bearer tbt_x"}}}}))
+    (tmp_path / "tb_mcp.py").write_text(copilot.MCP_CLIENT)
+    run = lambda *a, **kw: subprocess.run(["python3", str(tmp_path / "tb_mcp.py"), *a], capture_output=True,  # noqa
+                                          text=True, env={**os.environ, "TB_TURN_DIR": str(tmp_path)}, **kw)
+    assert run("list").stdout.strip() == "post_chat: post"
+    r = run("call", "post_chat", '{"chat_id": 5, "content": "hoi"}')
+    assert (r.returncode, r.stdout.strip()) == (0, "geplaatst")
+    assert run("call", "post_chat", "-", input='{"content": "x"}').returncode == 0
+    assert run("call", "other").returncode == 1
+    assert run("nonsense").returncode != 0
+    srv.shutdown()
+    assert seen[1] == ("Bearer tbt_x", "tools/call", {"name": "post_chat", "arguments": {"chat_id": 5, "content": "hoi"}})

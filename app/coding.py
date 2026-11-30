@@ -152,6 +152,8 @@ def _system(session: Session, ctx: tools.TurnContext, workspace: str) -> str:
              "## Team (people in this project)\n" + "\n".join(
                  f"- {u.name or u.email} (@{m.handle})" + (f": {m.description}" if m.description else "")
                  for u, m in members)]
+    if ctx.bot.engine == "copilot":
+        parts.insert(1, copilot.TOOLS_NOTE)
     if ctx.task_owner is not None:
         parts.append(people.continuation_note(members, ctx.requester, ctx.task_owner))
     if ctx.bot.instructions.strip():
@@ -327,7 +329,7 @@ def _copilot_setup(ctx: tools.TurnContext, d: str, workspace: str, token: str, r
                                        "headers": {"Authorization": f"Bearer {token}"}}}}
     files = [("mcp.json", json.dumps(mcp)), ("hooks.json", json.dumps(copilot.hooks(MAX_MINUTES * 60 + 120))),
              ("permission.py", copilot.PERMISSION_HOOK), ("max_wait", str(MAX_WAIT_SECONDS)),
-             ("bridge_url", BRIDGE_URL), ("run.sh", script)]
+             ("bridge_url", BRIDGE_URL), ("tb_mcp.py", copilot.MCP_CLIENT), ("run.sh", script)]
     return script, files
 
 
