@@ -3,6 +3,7 @@
 ## Model
 - Een project heeft één **repo-koppeling**; de bot alleen "Repo's gebruiken" ([002](../decisions/002-scm-provider-bij-project.md)).
 - `ScmProvider` (`app/scm/base.py`) bevat per provider: REST-API, git-URL, auth-header, web-URL en teksten voor de bot. Tools, git-worker en goedkeuringen zijn gedeeld.
+- Projectinstellingen → Leden toont per lid of de gekoppelde repo met diens eigen token bereikbaar is (`GET /api/projects/{id}/scm/members-check`): *geen repo-toegang* met reden, of *repo-toegang onbekend* als TeamBots geen geldig token heeft (opnieuw inloggen of GitHub koppelen).
 
 ## Azure DevOps
 - Organisatie standaard `ictnv` (`TB_DEVOPS_ORG`); koppeling = één DevOps-project.

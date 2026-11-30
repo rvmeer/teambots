@@ -10,7 +10,7 @@ back unchanged after a tool call.
 TB_LLM_BASE_URL with TB_LLM_API_KEY points at another server (tests, local demos) using an api-key.
 TB_MODELS (comma-separated) replaces the deployment list.
 
-GitHub Models (TB_GITHUB_MODELS=1, besluit 025): models named `github:<publisher>/<model>` (github.com) or
+GitHub Models (TB_GITHUB_MODELS=1, besluit 029): models named `github:<publisher>/<model>` (github.com) or
 `github:<host>/<publisher>/<model>` (a GHE host from TB_GITHUB_HOSTS) run on the GitHub token of the person who
 addressed the bot, so their own Copilot/GitHub Models plan decides access and pays; with the project's
 `github_models_org` that organisation pays. They only show up for people who linked that host, and only with the
@@ -26,7 +26,7 @@ from functools import lru_cache
 
 import httpx
 
-from . import config, telemetry
+from . import config, telemetry, usage
 
 API_VERSION = "2024-10-21"
 ANTHROPIC_VERSION = "2023-06-01"
@@ -161,7 +161,7 @@ async def _chat_completions(base: str, model: str, messages: list[dict], tools: 
     url = f"{base}/openai/deployments/{quote(model, safe='')}/chat/completions?api-version={API_VERSION}"
     r = await _post(model, url, body, headers)
     data = r.json()
-    telemetry.record_usage(model, data.get("usage"))
+    usage.record(model, data.get("usage"))
     return data["choices"][0]["message"]
 
 
@@ -219,7 +219,7 @@ async def _chat_anthropic(base: str, model: str, messages: list[dict], tools: li
     headers = await _auth_headers("x-api-key") | {"anthropic-version": ANTHROPIC_VERSION}
     r = await _post(model, f"{base}/anthropic/v1/messages", body, headers)
     data = r.json()
-    telemetry.record_usage(model, data.get("usage"))
+    usage.record(model, data.get("usage"))
     blocks = data["content"]
     text = "\n\n".join(b["text"] for b in blocks if b["type"] == "text")
     calls = [{"id": b["id"], "type": "function", "function": {"name": b["name"], "arguments": json.dumps(b["input"])}}
@@ -260,7 +260,7 @@ async def _chat_responses(base: str, model: str, messages: list[dict], tools: li
                           "parameters": t["function"].get("parameters") or {"type": "object"}} for t in tools]
     r = await _post(model, f"{base}/openai/v1/responses", body, await _auth_headers("api-key"))
     data = r.json()
-    telemetry.record_usage(model, data.get("usage"))
+    usage.record(model, data.get("usage"))
     output = data.get("output") or []
     text = "\n\n".join(c.get("text", "") for o in output if o.get("type") == "message"
                         for c in o.get("content") or [] if c.get("type") == "output_text")

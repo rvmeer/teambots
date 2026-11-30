@@ -8,7 +8,8 @@ from sqlmodel import Session, select
 
 from . import db
 
-CHAT_TOOLS = {"list_chats", "read_chat", "post_chat", "request_secret"}
+CHAT_TOOLS = {"list_chats", "read_chat", "post_chat", "request_secret", "schedule_create", "schedule_list",
+              "schedule_delete"}
 POST_LIMIT = 20_000  # characters per posted message
 DEFAULT_MESSAGES = 40
 MAX_MESSAGES = 200
@@ -45,6 +46,22 @@ CHAT_DEFINITIONS = [
          "keys": {"type": "array", "items": {"type": "string"}, "description": "variable names, e.g. GMAIL_USER"},
          "reason": {"type": "string", "description": "one line: what you need it for"}},
         ["name", "keys"]),
+    _fn("schedule_create", "Plan a task: at the planned moments the text is posted in a chat as the person you work "
+        "for, with @handle of the bot in front, and that bot starts as if they had typed it. Give cron (5 fields: "
+        "minute hour day month weekday, 0 = Sunday, e.g. '0 8 * * 1-5' for weekdays at 08:00) for a recurring task, "
+        "or run_at (ISO 8601, e.g. 2026-11-30T09:00) for a one-off; times are local (Europe/Amsterdam unless "
+        "timezone is given). At most once per 15 minutes. The person you work for approves it. Write the text as a "
+        "complete instruction: the bot gets only that text and the chat history.",
+        {"text": {"type": "string", "description": "the instruction for the bot"},
+         "cron": {"type": "string"}, "run_at": {"type": "string"},
+         "timezone": {"type": "string", "description": "IANA zone, default Europe/Amsterdam"},
+         "bot": {"type": "string", "description": "handle of the bot that does it, default you"},
+         "chat": {"type": "string", "description": "chat id or name, default this chat"}},
+        ["text"]),
+    _fn("schedule_list", "List the planned tasks of this project (id, chat, bot, when, next runs, who created it, "
+        "on or paused).", {"chat": {"type": "string", "description": "only this chat (id or name)"}}, []),
+    _fn("schedule_delete", "Delete a planned task by id. Only its creator or a project owner may.",
+        {"id": {"type": "integer"}}, ["id"]),
 ]
 
 
@@ -154,6 +171,44 @@ def request_secret(session: Session, ctx, args: dict) -> str:
             "waarde in de chat te plakken.")
 
 
+def _schedule_line(session: Session, s) -> str:
+    from . import schedules
+    o = schedules.schedule_out(session, s)
+    state = "aan" if s.enabled else ("uit" + (f" ({s.note})" if s.note else ""))
+    nxt = ", ".join(o["upcoming"]) or "geen"
+    return (f"[{s.id}] chat #{s.chat_id}, @{o['bot']['handle'] if o['bot'] else '?'}, {o['description']}, {state}, "
+            f"volgende: {nxt}, gemaakt door {o['creator']}: {s.content[:200]}")
+
+
+def _schedule_tool(session: Session, ctx, name: str, args: dict) -> str:
+    from . import access, schedules
+    if name == "schedule_list":
+        chat_id = _find(session, ctx.project.id, args["chat"]).id if args.get("chat") else None
+        rows = schedules.visible(session, ctx.project.id, chat_id)
+        return "\n".join(_schedule_line(session, s) for s in rows) or "Geen geplande opdrachten."
+    if name == "schedule_delete":
+        s = session.get(db.Schedule, int(args.get("id") or 0))
+        if s is None or s.deleted_at is not None or s.project_id != ctx.project.id:
+            raise ValueError("geplande opdracht niet gevonden")
+        if ctx.requester.id != s.created_by and not access.is_owner(session, ctx.requester, ctx.project.id):
+            raise ValueError("alleen wie de opdracht maakte of een eigenaar van het project mag hem verwijderen")
+        schedules.delete(session, s)
+        return f"geplande opdracht {s.id} verwijderd"
+    chat = _find(session, ctx.project.id, args["chat"]) if args.get("chat") else session.get(db.Chat, ctx.chat.id)
+    handle = str(args.get("bot") or "").strip().lstrip("@").lower()
+    bot = ctx.bot
+    if handle:
+        bots = session.exec(select(db.Bot).where(db.Bot.project_id == ctx.project.id,
+                                                 db.Bot.deleted_at == None)).all()  # noqa: E711
+        bot = next((b for b in bots if b.handle.lower() == handle), None)
+        if bot is None:
+            raise ValueError(f"geen bot @{handle} in dit project")
+    s = schedules.create(session, session.get(db.Project, ctx.project.id), chat, session.get(db.Bot, bot.id),
+                         session.get(db.User, ctx.requester.id), str(args.get("text") or ""), args.get("cron"),
+                         args.get("run_at"), args.get("timezone"))
+    return "gepland: " + _schedule_line(session, s)
+
+
 def execute_chat(ctx, name: str, args: dict) -> str | None:
     if name not in CHAT_TOOLS:
         return None
@@ -164,4 +219,6 @@ def execute_chat(ctx, name: str, args: dict) -> str | None:
             return post_chat(session, ctx, args)
         if name == "request_secret":
             return request_secret(session, ctx, args)
+        if name.startswith("schedule_"):
+            return _schedule_tool(session, ctx, name, args)
         return read_chat(session, ctx.project.id, args)

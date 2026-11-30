@@ -71,6 +71,7 @@ class Project(SQLModel, table=True):
     auto_mention: bool = False  # a message without @ gets one when the router model is sure enough (router.py)
     voice_beta: bool = False  # talk to bots through GPT-Live (voice.py); set by TeamBots admins
     github_models_org: Optional[str] = None  # GitHub Models calls billed to this organisation (llm.py); owner sets it
+    ssh_host_key: str = ""  # public host key of the project computer's sshd (ssh_keys.py), for known_hosts
 
 
 class ProjectSecret(SQLModel, table=True):
@@ -83,6 +84,18 @@ class ProjectSecret(SQLModel, table=True):
     values_enc: str = ""  # Fernet(JSON {key: value}), secrets.encrypt
     updated_by: Optional[int] = Field(default=None, foreign_key="user.id")
     updated_at: datetime = Field(default_factory=now)
+
+
+class SshKey(SQLModel, table=True):
+    """A member's public SSH key for the project computer (VS Code Remote-SSH, ssh_keys.py). Only keys of current
+    members go into its authorized_keys."""
+    id: Optional[int] = Field(default=None, primary_key=True)
+    project_id: int = Field(foreign_key="project.id", index=True)
+    user_id: int = Field(foreign_key="user.id", index=True)
+    key: str  # "<type> <base64>", without comment or options
+    label: str = ""
+    fingerprint: str = ""  # SHA256:..., as ssh-keygen -l shows it
+    created_at: datetime = Field(default_factory=now)
 
 
 class Membership(SQLModel, table=True):
@@ -116,7 +129,7 @@ class Bot(SQLModel, table=True):
     kind: str = "chat"  # "chat": TeamBots' own tool loop; "coding": a coding agent (engine) in the project computer
     engine: str = ""    # for kind "coding": "claude-code"
     # A personal bot: only this person sees, sets and addresses it, and it runs on their own GitHub account
-    # (GitHub models, besluit 026). None: a project bot, for everyone and paid by the project.
+    # (GitHub models, besluit 030). None: a project bot, for everyone and paid by the project.
     owner_user_id: Optional[int] = Field(default=None, foreign_key="user.id")
     deleted_at: Optional[datetime] = None
     created_at: datetime = Field(default_factory=now)
@@ -299,6 +312,44 @@ class McpAudit(SQLModel, table=True):
     duration_ms: int = 0
 
 
+class McpServer(SQLModel, table=True):
+    """An external MCP server the project's bots may use (app/mcp_client.py, besluit 027). It runs in the project
+    computer: stdio as a process started per call, http by a request from there. `tools` is the cached tools/list
+    with per tool the team's choice: enabled and access ("read" needs no approval, "write" does)."""
+    id: Optional[int] = Field(default=None, primary_key=True)
+    project_id: int = Field(foreign_key="project.id", index=True)
+    name: str
+    transport: str = "stdio"  # "stdio" | "http"
+    argv: list = Field(default_factory=list, sa_column=Column(JSON))  # stdio: the command and its arguments
+    url: str = ""  # http: the streamable HTTP endpoint
+    headers: dict = Field(default_factory=dict, sa_column=Column(JSON))  # http: values may hold ${KEY} of the secret
+    secret: str = ""  # name of a ProjectSecret; its keys become the env of a stdio server and ${KEY} in headers
+    owner_id: int = Field(foreign_key="user.id")  # who added it
+    owner_only: bool = True  # the tools exist only in turns where the owner is the one who acts
+    enabled: bool = True
+    tools: list = Field(default_factory=list, sa_column=Column(JSON))
+    tools_at: Optional[datetime] = None
+    error: str = ""  # of the last tools/list
+    created_at: datetime = Field(default_factory=now)
+    updated_at: datetime = Field(default_factory=now)
+
+
+class McpCall(SQLModel, table=True):
+    """One row per call of a bot to an external MCP server: who, which tool, how it ended. No arguments or output."""
+    id: Optional[int] = Field(default=None, primary_key=True)
+    created_at: datetime = Field(default_factory=now, index=True)
+    project_id: int = Field(index=True)
+    server_id: Optional[int] = None
+    server: str = ""
+    tool: str = ""
+    bot_id: Optional[int] = None
+    turn_id: Optional[int] = None
+    user_id: Optional[int] = None
+    outcome: str = ""  # ok | error | unavailable
+    detail: str = ""
+    duration_ms: int = 0
+
+
 class PushAllow(SQLModel, table=True):
     """A person lets this bot push to feature branches under their name without asking each time. Pushes to
     protected branches (scm.tools.PROTECTED_BRANCHES) still ask."""
@@ -347,6 +398,62 @@ class DocChat(SQLModel, table=True):
     chat_id: int = Field(foreign_key="chat.id")
 
 
+class ChatWorkItem(SQLModel, table=True):
+    """A chat linked to an Azure DevOps work item or GitHub issue; its status follows the PRs (workitems.py)."""
+    id: Optional[int] = Field(default=None, primary_key=True)
+    project_id: int = Field(foreign_key="project.id", index=True)
+    chat_id: int = Field(foreign_key="chat.id", index=True)
+    provider: str  # Project.scm_provider when linked
+    ref: str = Field(index=True)  # "123" (Azure DevOps) or "<repo>#12" (GitHub)
+    title: str = ""
+    state: str = ""
+    url: str = ""
+    linked_by: int = Field(foreign_key="user.id")  # whose token reads and updates the item
+    prs: list = Field(default_factory=list, sa_column=Column(JSON))  # [{id, repo, title, status, url}]
+    sync_error: str = ""
+    synced_at: Optional[datetime] = None
+    done_at: Optional[datetime] = None  # done, closed or removed: no longer followed
+    created_at: datetime = Field(default_factory=now)
+
+
+class Schedule(SQLModel, table=True):
+    """A planned task (schedules.py): at the planned moment the app posts `content` in the chat as the person who
+    created it, with @handle of the bot in front, and the bot starts as if that person had typed it."""
+    id: Optional[int] = Field(default=None, primary_key=True)
+    project_id: int = Field(foreign_key="project.id", index=True)
+    chat_id: int = Field(foreign_key="chat.id", index=True)
+    bot_id: int = Field(foreign_key="bot.id")
+    created_by: int = Field(foreign_key="user.id")  # acts in every run: approvals, DevOps and git
+    cron: str = ""                    # 5 fields (minute hour day month weekday); empty for a one-off task
+    run_at: Optional[datetime] = None  # one-off task: when (UTC)
+    timezone: str = ""                # the cron is read in this zone; empty: config.TIMEZONE
+    content: str = ""
+    enabled: bool = True
+    next_run_at: Optional[datetime] = Field(default=None, index=True)  # UTC; None when there is no next run
+    last_run_at: Optional[datetime] = None
+    last_turn_id: Optional[int] = None
+    failures: int = 0                 # runs in a row that ended in an error
+    note: str = ""                    # why the last planned moment did not run, or why the task was paused
+    created_at: datetime = Field(default_factory=now)
+    deleted_at: Optional[datetime] = None
+
+
+class Usage(SQLModel, table=True):
+    """Model tokens and their estimated cost (USD), one row per model call or coding run (usage.py).
+    Since the project overview; older use is only in Application Insights."""
+    id: Optional[int] = Field(default=None, primary_key=True)
+    project_id: int = Field(foreign_key="project.id", index=True)
+    bot_id: Optional[int] = Field(default=None, foreign_key="bot.id")
+    turn_id: Optional[int] = Field(default=None, foreign_key="turn.id")
+    model: str = ""
+    input_tokens: int = 0  # cached ones included
+    output_tokens: int = 0
+    cache_read_tokens: int = 0
+    cache_write_tokens: int = 0
+    cost_usd: Optional[float] = None  # None: no price known for this model
+    created_at: datetime = Field(default_factory=now, index=True)
+
+
 _engine = None
 
 
@@ -373,7 +480,8 @@ _ADDED_COLUMNS = {"membership": {"handle": "VARCHAR NOT NULL DEFAULT ''",
                           "owner_user_id": "INTEGER"},
                   "project": {"memory_gb": "INTEGER NOT NULL DEFAULT 2", "max_parallel_coding": "INTEGER",
                               "auto_mention": "BOOLEAN NOT NULL DEFAULT 0",
-                              "voice_beta": "BOOLEAN NOT NULL DEFAULT 0", "github_models_org": "VARCHAR"},
+                              "voice_beta": "BOOLEAN NOT NULL DEFAULT 0", "github_models_org": "VARCHAR",
+                              "ssh_host_key": "VARCHAR NOT NULL DEFAULT ''"},
                   "chat": {"deleted_at": "DATETIME", "created_by": "INTEGER", "archived_at": "DATETIME"},
                   "turn": {"progress": "JSON", "waiting_for": "VARCHAR NOT NULL DEFAULT ''", "task_by": "INTEGER",
                            "bot_depth": "INTEGER NOT NULL DEFAULT 0", "resumes": "INTEGER NOT NULL DEFAULT 0",

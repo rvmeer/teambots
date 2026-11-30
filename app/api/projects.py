@@ -6,7 +6,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 from sqlmodel import Session, select
 
-from .. import access, coding, config, db, events, llm, people
+from .. import access, coding, config, db, events, llm, people, ssh_keys
 from .. import router as mention_router
 from ..auth import current_user
 from .chats import chats_out, unread_mentions
@@ -172,11 +172,14 @@ def patch_member(project_id: int, user_id: int, body: MemberPatch, user: db.User
 
 
 @router.delete("/projects/{project_id}/members/{user_id}")
-def remove_member(project_id: int, user_id: int, user: db.User = Depends(current_user),
-                  session: Session = Depends(db.get_session)):
-    """An owner removes any member, other owners and themselves included, as long as one owner stays."""
+async def remove_member(project_id: int, user_id: int, user: db.User = Depends(current_user),
+                        session: Session = Depends(db.get_session)):
+    """An owner removes any member, other owners and themselves included, as long as one owner stays. Their SSH
+    keys leave the project computer (and open SSH sessions close)."""
     p = access.owner_project(session, user, project_id)
     access.remove_member(session, p, user_id)
+    if session.exec(select(db.SshKey.id).where(db.SshKey.project_id == p.id, db.SshKey.user_id == user_id)).first():
+        await ssh_keys.sync_quietly(session, p)
     events.publish(p.id, {"type": "members"})
     return {"ok": True}
 

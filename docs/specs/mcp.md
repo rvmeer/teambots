@@ -40,7 +40,7 @@ TeamBots is de authorization server, alleen voor `/mcp`. Wie je bent komt uit de
 |---|---|
 | `/.well-known/oauth-protected-resource/mcp` (RFC 9728) | `/mcp` zonder geldig token geeft 401 met een verwijzing hierheen |
 | `/.well-known/oauth-authorization-server` (RFC 8414) | lijst van de endpoints |
-| `POST /oauth/register` (RFC 7591) | alleen publieke clients; redirect-URI https op een host uit `TB_OAUTH_REDIRECT_ALLOWLIST` (standaard `grok.com,x.ai,localhost`). Nooit goedgekeurde clients verdwijnen na 24 uur. 10 per IP per minuut |
+| `POST /oauth/register` (RFC 7591) | alleen publieke clients; redirect-URI https op een host uit `TB_OAUTH_REDIRECT_ALLOWLIST` (standaard `grok.com,x.ai,localhost`); voor localhost/127.0.0.1 mag ook http. Nooit goedgekeurde clients verdwijnen na 24 uur. 10 per IP per minuut |
 | `GET`/`POST /oauth/authorize` | authorization code, alleen PKCE S256, exacte redirect-URI. Toestemmingspagina (door de server gemaakt) toont client, terugkeer-host en scope; het formulier is 10 minuten geldig |
 | `POST /oauth/token` | code → access token `tbo_…` (1 uur) + refresh token `tbr_…` (30 dagen). Refresh roteert beide; een oud refresh token of hergebruikte code trekt de hele grant in. 30 per IP per minuut |
 | `POST /oauth/revoke` (RFC 7009) | token intrekken |

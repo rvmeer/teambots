@@ -3,9 +3,18 @@
 ## Nu
 - **Eén projectcomputer per project** (`tb-p<id>`) met volume `/workspace` (`repos/`, `work/`, `uploads/`), gebruiker `bot`, `cap-drop ALL`, `no-new-privileges`, pids-limiet 1024. Geheugen 2/4/8 GB (gekozen door admins), CPU's gaan mee. Stopt na `TB_IDLE_MINUTES` (120) zonder gebruik.
 - **sandboxd** is het enige proces met de Docker-socket; de app praat ermee via een Unix-socket.
-- **Netwerk `tb-sandbox` (172.30/16)**, afgeschermd met iptables (`deploy/sandbox-net.sh`): geen verkeer tussen projectcomputers, geen Azure-metadata (managed identity), geen toegang tot `tb-app`, de VNet of de VM — behalve de bridge (tcp/8091). Internet mag wel (pakketten, docs).
-- **git-worker**: per git-actie een `docker run --rm` met het token via stdin; het DevOps/GitHub-token komt nooit in de projectcomputer.
+- **Netwerk `tb-sandbox` (172.30/16)**, afgeschermd met iptables (`deploy/sandbox-net.sh`): geen verkeer tussen projectcomputers, geen Azure-metadata (managed identity), geen Azure WireServer (168.63.129.16, behalve DNS), geen toegang tot `tb-app` (172.31/16), de VNet (10.60/16) of de VM — behalve de bridge (tcp/8091). Internet mag wel (pakketten, docs).
+- **git-worker**: per git-actie een `docker run --rm` met het token via stdin (gebruiker 1000, `cap-drop ALL`, 1 GB, 1 CPU, pids 256), alleen naar `https://`-URL's in `TB_SCM_URL_PREFIXES`; het DevOps/GitHub-token komt nooit in de projectcomputer.
 - **Worktrees**: `tb-worktree <repo> [branch]` geeft elke chat een eigen werkmap en branch.
+- **Browser en scherm**: Chromium (Playwright) en een scherm (Xvfb + x11vnc, standaard uit). VNC luistert alleen in de container; de app bereikt het via sandboxd (`/vnc/{id}`, `docker exec`) en toont het met noVNC.
+- **Projectgeheimen** in `/workspace/.secrets/<naam>.env` (map 700, bestand 600), zie [024](../decisions/024-projectgeheimen.md).
+- **SSH voor mensen (VS Code)**, zie [028](../decisions/028-vscode-via-ssh.md):
+  - sshd draait als `bot` op poort 2222, maar alleen als sandboxd `TB_SSH_LISTEN` heeft.
+  - De sleutels van de leden en de host key staan in volume `tb-p<id>-ssh`, read-only gemount op `/etc/tb-ssh`.
+  - `~/.vscode-server` staat op volume `tb-p<id>-vscode`.
+  - Een open SSH-sessie telt als gebruik voor de idle-stop.
+  - Bereikbaar wordt het pas via Tailscale (pod).
+- **Nieuw image**: na een nieuw sandbox-image stopt de app de computer zodra geen bot bezig is; bij het volgende gebruik start hij op het nieuwe image.
 - `TB_SANDBOX=local` draait alles als gewone processen met tmux (alleen ontwikkeling).
 
 ## Doelbeeld: project-pod ([besluit 001](../decisions/001-project-pod.md))

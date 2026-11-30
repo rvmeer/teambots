@@ -422,6 +422,10 @@ function onEvent(e) {
     guard(refreshProject)();
   } else if (e.type === 'secrets' && S.view === 'settings' && !document.querySelector('#secrets form')) {
     guard(renderSecrets)();
+  } else if (e.type === 'mcp_servers' && S.view === 'settings' && !document.querySelector('#mcpservers form')) {
+    guard(renderMcpServers)(S.project?.role === 'owner');
+  } else if (e.type === 'ssh_keys' && S.view === 'settings' && !document.querySelector('#sshkeys form')) {
+    guard(renderSshKeys)(S.project?.role === 'owner');
   } else if (e.type === 'screen') {
     if (S.screenOn !== !!e.on) { S.screenOn = !!e.on; renderSide(); }
     if (S.screenView) S.screenView(!!e.on);
@@ -510,6 +514,7 @@ const here = () => location.pathname + location.search;
 function urlOf() {
   const q = new URLSearchParams();
   if (S.view === 'admin') q.set('view', 'admin');
+  else if (S.view === 'overview') { q.set('project', S.overviewId); q.set('view', 'overview'); }
   else if (S.project) {
     q.set('project', S.project.id);
     if (S.view === 'chat' && S.chatId) q.set('chat', S.chatId);
@@ -526,8 +531,8 @@ function urlOf() {
 
 function pageTitle() {
   const chat = S.view === 'chat' && S.project && chatById(S.chatId);
-  const what = chat ? `# ${chat.name}` : { files: 'Bestanden', docs: D.cur ? D.cur.split('/').pop() : 'Documenten', settings: 'Instellingen', admin: 'Beheer' }[S.view];
-  return [what, S.view !== 'admin' && S.project && S.project.name, 'TeamBots'].filter(Boolean).join(' · ');
+  const what = chat ? `# ${chat.name}` : { files: 'Bestanden', docs: D.cur ? D.cur.split('/').pop() : 'Documenten', settings: 'Instellingen', admin: 'Beheer', overview: 'Overzicht' }[S.view];
+  return [what, S.view === 'overview' ? S.overviewName : S.view !== 'admin' && S.project && S.project.name, 'TeamBots'].filter(Boolean).join(' · ');
 }
 
 function syncUrl() {
@@ -576,6 +581,7 @@ async function applyUrl(qs) {
   try {
     const view = qs.get('view');
     if (view === 'admin' && S.me.is_admin) { await showAdmin(); return; }
+    if (view === 'overview' && Number(qs.get('project'))) { await showOverview(Number(qs.get('project'))); return; }
     const known = (id) => id && S.projects.some((p) => p.id === id);
     let pid = Number(qs.get('project')) || null;
     if (pid && !known(pid)) { toast('Dit project bestaat niet (meer) of je bent er geen lid van', true); pid = null; }
@@ -752,6 +758,11 @@ function renderSide() {
     const screen = h(`<div class="item"><span class="lead">▣</span><span class="grow">Scherm</span>${S.screenOn ? '<span class="screendot" title="Het scherm staat aan"></span>' : ''}</div>`);
     screen.onclick = () => { closeSide(true); openScreen(); };
     sc.append(docs, files, screen, settings);
+    if (S.project.role === 'owner') {
+      const ov = h(`<div class="item ${S.view === 'overview' && S.overviewId === S.project.id ? 'on' : ''}"><span class="lead">∑</span><span class="grow">Overzicht</span></div>`);
+      ov.onclick = guard(() => { closeSide(true); return showOverview(S.project.id); });
+      sc.append(ov);
+    }
   }
   if (S.me.is_admin) {
     const adm = h(`<div class="item ${S.view === 'admin' ? 'on' : ''}" style="margin-top:14px"><span class="lead">★</span><span class="grow">Beheer</span></div>`);
@@ -786,22 +797,138 @@ function closeSide(navigating = false) {
 function renderTop() {
   const top = $('#top');
   const chat = S.project && S.project.chats.find((c) => c.id === S.chatId);
-  const titles = { chat: chat ? `# ${chat.name}${chat.archived ? ' (gearchiveerd)' : ''}` : '', files: 'Bestanden', docs: 'Documenten', settings: 'Instellingen', admin: 'Beheer', empty: '' };
+  const titles = { chat: chat ? `# ${chat.name}${chat.archived ? ' (gearchiveerd)' : ''}` : '', files: 'Bestanden', docs: 'Documenten', settings: 'Instellingen', admin: 'Beheer', overview: 'Overzicht', empty: '' };
   top.innerHTML = `<button class="ib" id="menuBtn" title="Menu">☰</button>
     <span class="title">${esc(titles[S.view] || '')}</span>
-    <span class="sub grow">${S.project && S.view !== 'admin' ? esc(S.project.name) : ''}</span>
+    ${S.view === 'chat' && chat ? workItemChips(chat) : ''}
+    <span class="sub grow">${S.view === 'overview' ? esc(S.overviewName || '') : S.project && S.view !== 'admin' ? esc(S.project.name) : ''}</span>
     ${S.view === 'chat' && chat ? '<button class="ib" id="chatMenu" title="Chat-opties">⋯</button>' : ''}`;
   $('#menuBtn').onclick = () => ($('#app').classList.contains('sideopen') ? closeSide() : openSide());
   const cm = $('#chatMenu');
   if (cm) cm.onclick = (ev) => { ev.stopPropagation(); chatMenu(cm, chat); };
 }
 
+// A chat's linked work items or issues: state at a glance, a click opens the item.
+const PR_STATUS = { active: 'open', completed: 'gemerged', abandoned: 'afgebroken' };
+const prText = (x) => `PR ${x.id} ${PR_STATUS[x.status] || x.status}`;
+function workItemChips(chat) {
+  return (chat.work_items || []).map((w) => `<a class="tag wi ${w.done ? 'ok' : ''} ${w.error ? 'warn' : ''}" href="${esc(w.url)}" target="_blank" rel="noopener"
+    title="${esc(`${w.label} ${w.title}\nStatus: ${w.state}${w.prs.length ? `\n${w.prs.map(prText).join(', ')}` : ''}${w.error ? `\nBijwerken mislukt: ${w.error}` : ''}`)}">${esc(w.label)} · ${esc(w.state)}</a>`).join('');
+}
+
+function workItemsDialog(chat) {
+  const scm = S.project.scm;
+  const hint = scm.provider === 'github' ? 'repo#12 of de link naar het issue' : 'AB#123, 123 of de link naar het werkitem';
+  const list = (chat.work_items || []).map((w) => `<div class="li"><div class="tx"><a href="${esc(w.url)}" target="_blank" rel="noopener">${esc(w.label)}</a> ${esc(w.title)}<small>${esc(w.state)}${w.prs.length ? ' · ' + esc(w.prs.map(prText).join(', ')) : ''}${w.error ? ` · <span class="warn">${esc(w.error)}</span>` : ''}</small></div><button type="button" class="btn sm" data-unlink="${w.id}">Ontkoppelen</button></div>`).join('');
+  const d = dialog(`Werkitems van # ${chat.name}`, `${list ? `<div class="list">${list}</div>` : ''}
+    <label class="field"><span>Koppel ${scm.provider === 'github' ? 'een issue' : 'een werkitem'}</span><input name="ref" placeholder="${esc(hint)}" ${chat.archived ? 'disabled' : ''}></label>
+    <p class="muted">De status volgt de pull requests: in behandeling zodra een PR ernaar verwijst${scm.provider === 'github' ? ' (<code>Closes #12</code>)' : ' (<code>AB#123</code>)'}, klaar na de merge. Niet elke chat heeft een item nodig.</p>`, {
+    ok: 'Koppelen',
+    onOk: chat.archived ? null : async (dl) => {
+      const ref = dl.querySelector('[name=ref]').value.trim();
+      if (!ref) return;
+      await api(`/api/chats/${chat.id}/work-items`, { method: 'POST', body: { ref } });
+      await refreshProject();
+    },
+  });
+  if (d) d.querySelectorAll('[data-unlink]').forEach((b) => { b.onclick = guard(async () => {
+    await api(`/api/chats/${chat.id}/work-items/${b.dataset.unlink}`, { method: 'DELETE' });
+    b.closest('.li').remove(); await refreshProject();
+  }); });
+}
+
 function chatMenu(anchor, chat) {
   popMenu(anchor, [
     ['Hernoemen', () => renameChatDialog(chat)],
+    ...(S.project.scm ? [[S.project.scm.provider === 'github' ? 'Issues…' : 'Werkitems…', () => workItemsDialog(chat)]] : []),
+    ['Gepland', () => guard(schedulesDialog)(chat)],
     chat.archived ? ['Terughalen', () => unarchiveChat(chat)] : ['Archiveren', () => archiveChatDialog(chat)],
     ...(chat.can_delete ? [['Verwijderen', () => deleteChatDialog(chat)]] : []),
   ]);
+}
+
+// ---------------------------------------------------------------- planned tasks (app/schedules.py)
+// Per chat: what is planned, switch on/off, run now, delete; and a form to plan a new task. A run is a message
+// from whoever planned it, with @bot in front.
+const SCHEDULE_PRESETS = [
+  ['werkdagen', 'Elke werkdag', (h, m) => `${m} ${h} * * 1-5`],
+  ['dagelijks', 'Elke dag', (h, m) => `${m} ${h} * * *`],
+  ['maandag', 'Elke maandag', (h, m) => `${m} ${h} * * 1`],
+  ['vrijdag', 'Elke vrijdag', (h, m) => `${m} ${h} * * 5`],
+  ['uur', 'Elk uur (werkdagen 8-18)', (h, m) => `${m} 8-18 * * 1-5`],
+  ['eenmalig', 'Eenmalig', null],
+  ['cron', 'Eigen cron', null],
+];
+
+async function schedulesDialog(chat) {
+  const rows = await api(`/api/projects/${S.project.id}/schedules?chat_id=${chat.id}`);
+  const bots = S.bots.filter((b) => !b.deleted_at);
+  const item = (s) => `<div class="sched ${s.enabled ? '' : 'off'}" data-sid="${s.id}">
+      <div><b>@${esc(s.bot ? s.bot.handle : '?')}</b> · ${esc(s.cron ? s.description : `eenmalig ${s.run_at}`)}${s.enabled ? '' : ' · <i>uit</i>'}</div>
+      <div class="muted small">${esc(s.content.length > 160 ? s.content.slice(0, 160) + '…' : s.content)}</div>
+      <div class="muted small">door ${esc(s.creator)}${s.enabled && s.upcoming.length ? ` · volgende: ${esc(s.upcoming.join(', '))}` : ''}${s.last_run_at ? ` · laatst: ${timeOf(s.last_run_at)} (${esc(s.last_status || '?')})` : ''}${s.note ? ` · ${esc(s.note)}` : ''}</div>
+      <div class="sched-act">
+        ${s.can_edit || (s.can_manage && s.enabled) ? `<button type="button" class="btn" data-a="toggle">${s.enabled ? 'Uitzetten' : 'Aanzetten'}</button>` : ''}
+        ${s.can_edit ? '<button type="button" class="btn" data-a="run">Nu draaien</button>' : ''}
+        ${s.can_manage ? '<button type="button" class="btn danger" data-a="del">Verwijderen</button>' : ''}
+      </div></div>`;
+  const now = new Date(Date.now() + 3600e3);
+  const local = new Date(now.getTime() - now.getTimezoneOffset() * 60e3).toISOString().slice(0, 16);
+  const d = dialog(`Gepland in # ${chat.name}`, `
+    <div class="schedlist">${rows.map(item).join('') || '<p class="muted">Nog niets gepland in deze chat.</p>'}</div>
+    ${chat.archived ? '' : `<h3>Nieuwe opdracht</h3>
+    <label class="field"><span>Bot</span><select name="bot">${bots.map((b) => `<option value="${b.id}">${esc(b.name)} (@${esc(b.handle)})</option>`).join('')}</select></label>
+    <label class="field"><span>Opdracht</span><textarea name="content" rows="3" placeholder="Bijv. vat de pull requests van gisteren samen"></textarea>
+      <small>De bot krijgt alleen deze tekst en de chat; schrijf hem als volledige opdracht. Hij draait namens jou.</small></label>
+    <label class="field"><span>Wanneer</span><select name="preset">${SCHEDULE_PRESETS.map(([k, l]) => `<option value="${k}">${esc(l)}</option>`).join('')}</select></label>
+    <label class="field" data-w="time"><span>Tijd</span><input type="time" name="time" value="08:00"></label>
+    <label class="field" data-w="once" hidden><span>Moment</span><input type="datetime-local" name="run_at" value="${local}"></label>
+    <label class="field" data-w="cron" hidden><span>Cron (minuut uur dag maand weekdag, 0 = zondag)</span><input name="cron" placeholder="0 8 * * 1-5"></label>
+    <p class="muted small" data-preview></p>`}`, chat.archived || !bots.length ? {} : {
+    ok: 'Plannen',
+    onOk: async (dl) => {
+      const v = (n) => dl.querySelector(`[name=${n}]`).value;
+      const body = { bot_id: Number(v('bot')), content: v('content') };
+      const when = schedWhen(dl);
+      if (when.run_at) body.run_at = when.run_at; else body.cron = when.cron;
+      await api(`/api/chats/${chat.id}/schedules`, { method: 'POST', body });
+      toast('Gepland');
+    },
+  });
+  for (const b of d.querySelectorAll('.sched button')) {
+    b.onclick = guard(async () => {
+      const id = Number(b.closest('.sched').dataset.sid); const s = rows.find((x) => x.id === id);
+      if (b.dataset.a === 'toggle') await api(`/api/schedules/${id}`, { method: 'PATCH', body: { enabled: !s.enabled } });
+      if (b.dataset.a === 'run') { await api(`/api/schedules/${id}/run`, { method: 'POST' }); toast('Gestart'); }
+      if (b.dataset.a === 'del') { if (!confirm('Deze geplande opdracht verwijderen?')) return; await api(`/api/schedules/${id}`, { method: 'DELETE' }); }
+      d.close(); await schedulesDialog(chat);
+    });
+  }
+  const preset = d.querySelector('[name=preset]');
+  if (!preset) return;
+  const update = async () => {
+    const k = preset.value;
+    d.querySelector('[data-w=time]').hidden = k === 'eenmalig' || k === 'cron';
+    d.querySelector('[data-w=once]').hidden = k !== 'eenmalig';
+    d.querySelector('[data-w=cron]').hidden = k !== 'cron';
+    const out = d.querySelector('[data-preview]'); const w = schedWhen(d);
+    if (!w.cron) { out.textContent = ''; return; }
+    try {
+      const r = await api(`/api/schedules/preview?cron=${encodeURIComponent(w.cron)}`);
+      out.textContent = `Volgende keren: ${r.upcoming.join(', ')} (${r.timezone})`;
+    } catch (e) { out.textContent = e.message; }
+  };
+  for (const n of ['preset', 'time', 'cron']) d.querySelector(`[name=${n}]`).addEventListener('change', update);
+  d.querySelector('[name=cron]').addEventListener('input', update);
+  update();
+}
+
+function schedWhen(d) {
+  const k = d.querySelector('[name=preset]').value;
+  if (k === 'eenmalig') return { run_at: d.querySelector('[name=run_at]').value };
+  if (k === 'cron') return { cron: d.querySelector('[name=cron]').value.trim() };
+  const [hh, mm] = (d.querySelector('[name=time]').value || '08:00').split(':').map(Number);
+  return { cron: SCHEDULE_PRESETS.find(([x]) => x === k)[2](hh, mm) };
 }
 
 function archiveChatDialog(chat) {
@@ -837,7 +964,7 @@ function renderView() {
   if (S.view === 'docs') return; // filled by showDocs (docs.js)
   if (S.view === 'chat') { renderMessages(); renderComposer(); return; }
   if (S.view === 'files') return; // filled by showFiles
-  if (S.view === 'admin') return; // filled by showAdmin
+  if (S.view === 'admin' || S.view === 'overview') return; // filled by showAdmin / showOverview
   if (S.view === 'settings') { renderSettings(); return; }
   col.innerHTML = `<div class="empty"><img class="logo" src="/static/icon.svg" alt="" style="width:52px;height:52px">
     <h1>${S.projects.length ? 'Kies een project' : 'Welkom bij TeamBots'}</h1>
@@ -876,6 +1003,13 @@ function renderMessages() {
   const live = new Set(S.turns.filter(isLive).map((t) => t.id));
   let work = null; let workTurn = null;
   for (const m of S.messages) {
+    if (m.kind === 'notice') {
+      work = null; workTurn = null;
+      const n = h(`<div class="notice"><span class="muted">${timeOf(m.created_at)}</span> <span class="tx"></span></div>`);
+      n.querySelector('.tx').innerHTML = md(m.content);
+      col.append(n);
+      continue;
+    }
     if (m.kind === 'step' || m.kind === 'approval' || m.kind === 'relogin' || m.kind === 'secret_request') {
       if (workTurn !== m.turn_id || !work) {
         const wrap = h(`<div class="msg bot"><div class="who"><span class="av bot">${initials(m.author.name)}</span>${esc(m.author.name)}${ownerTag(m.author)}<time>${timeOf(m.created_at)}</time></div><div class="body"></div></div>`);
@@ -915,6 +1049,10 @@ function renderStep(m) {
   const [inp, outp] = el.querySelectorAll('pre');
   inp.textContent = JSON.stringify(m.meta.args, null, 2);
   outp.textContent = out;
+  // Claude Code writes an image a tool returned (screenshot, rendered diagram) as `[Image: source: /workspace/…png]`:
+  // show those images under the output.
+  const imgs = [...out.matchAll(/\[Image: source: (\/workspace\/[^\]\n]+?\.(?:png|jpe?g|gif|webp))\]/gi)];
+  if (imgs.length) outp.insertAdjacentHTML('afterend', imgs.map(([, p]) => wsImage('', 'afbeelding', esc(p))).join(''));
   // renderMessages rebuilds the chat on every new step: keep unfolded steps open and where they were scrolled.
   const kept = S.stepOpen[m.id];
   if (kept) {
@@ -983,7 +1121,7 @@ function renderMessage(m) {
   const isBot = m.author.type === 'bot';
   const mine = !isBot && m.author.id === S.me.id;
   const el = h(`<div data-mid="${m.id}" class="msg ${isBot ? 'bot' : 'user'} ${mine ? 'mine' : ''} ${m.kind === 'error' ? 'error' : ''} ${!mine && mentionsMe(m.content) ? 'tome' : ''}">
-    <div class="who"><span class="av ${isBot ? 'bot' : ''}">${initials(m.author.name)}</span>${esc(m.author.name)}${ownerTag(m.author)}${m.meta && m.meta.via && m.meta.via.client === 'spraak' ? ' <span class="muted" title="Ingesproken">🎙</span>' : ''}<time>${timeOf(m.created_at)}</time></div>
+    <div class="who"><span class="av ${isBot ? 'bot' : ''}">${initials(m.author.name)}</span>${esc(m.author.name)}${ownerTag(m.author)}${m.meta && m.meta.via && m.meta.via.client === 'spraak' ? ' <span class="muted" title="Ingesproken">🎙</span>' : ''}${m.meta && m.meta.schedule && m.meta.schedule.description ? ` <span class="muted" title="Geplande opdracht ${m.meta.schedule.id}: ${esc(m.meta.schedule.description)}">🕒 gepland</span>` : ''}<time>${timeOf(m.created_at)}</time></div>
     <div class="body"></div></div>`);
   el.querySelector('.body').innerHTML = md(m.content);
   markAutoMention(el, m);
@@ -999,7 +1137,7 @@ function mentionPicker(m) {
     return b ? b.name : p ? (p.name || p.email) : o.handle;
   };
   const box = h(`<div class="askbox pick"><span class="t">Je noemde niemand, dus niemand reageert. Bedoelde je:</span>
-    ${opts.map((o) => `<button class="btn sm ${o === opts[0] ? 'primary' : ''}" data-h="${esc(o.handle)}" title="${Math.round(o.confidence * 100)}% volgens het model">@${esc(o.handle)} <small>${esc(name(o))}${o.bot ? ' (bot)' : ''}</small></button>`).join('')}
+    ${opts.map((o) => `<button class="btn sm ${o === opts[0] ? 'primary' : ''}" data-h="${esc(o.handle)}" title="${o.confidence ? `${Math.round(o.confidence * 100)}% volgens het model` : 'Nog geen gesprek om op af te gaan'}">@${esc(o.handle)} <small>${esc(name(o))}${o.bot ? ' (bot)' : ''}</small></button>`).join('')}
     <button class="btn sm" data-h="">Niemand</button></div>`);
   for (const b of box.querySelectorAll('button')) {
     b.onclick = guard(async () => {
@@ -1287,10 +1425,19 @@ function newProjectDialog() {
 }
 
 function newChatDialog() {
-  dialog('Nieuwe chat', `<label class="field"><span>Naam</span><input name="name" required autofocus></label>`, {
+  const scm = S.project.scm;
+  const what = scm && scm.provider === 'github' ? 'issue' : 'werkitem';
+  dialog('Nieuwe chat', `<label class="field"><span>Naam</span><input name="name" autofocus></label>
+    ${scm ? `<label class="field"><span>Of vanuit een ${what}</span><input name="ref" placeholder="${what === 'issue' ? 'repo#12 of link' : 'AB#123 of link'}">
+      <small>Opent de chat die al bij dit ${what} hoort, of maakt er een met de titel ervan en koppelt ze.</small></label>` : ''}`, {
     ok: 'Aanmaken',
     onOk: async (d) => {
-      const c = await api(`/api/projects/${S.project.id}/chats`, { method: 'POST', body: { name: d.querySelector('[name=name]').value } });
+      const ref = scm ? d.querySelector('[name=ref]').value.trim() : '';
+      const name = d.querySelector('[name=name]').value.trim();
+      if (!ref && !name) throw new Error('Geef een naam of een ' + what);
+      const c = ref
+        ? await api(`/api/projects/${S.project.id}/work-item-chat`, { method: 'POST', body: { ref } })
+        : await api(`/api/projects/${S.project.id}/chats`, { method: 'POST', body: { name } });
       await refreshProject(); await openChat(c.id);
     },
   });
@@ -1311,13 +1458,13 @@ function personDialog(m) {
   });
 }
 
-// A personal bot (besluit 026) shows whose it is, so everyone sees that only that person can address it.
+// A personal bot (besluit 030) shows whose it is, so everyone sees that only that person can address it.
 const ownerTag = (a) => (a && a.owner ? ` <span class="muted" title="Persoonlijke bot: alleen ${esc(a.owner.name)} kan hem aanspreken">van ${esc(a.owner.name)}</span>` : '');
 
 async function botDialog(bot) {
   if (!S.models) { try { S.models = await api('/api/models'); } catch (e) { S.models = []; toast(e.message, true); } }
   const kind = bot ? bot.kind : 'chat';
-  // A personal bot (besluit 026) runs on a GitHub model of your own account; a project bot on the project's Foundry.
+  // A personal bot (besluit 030) runs on a GitHub model of your own account; a project bot on the project's Foundry.
   const canPersonal = S.models.some((m) => m.format === 'GitHub');
   const modelsFor = (k, personal) => {
     const list = S.models.filter((m) => (m.format === 'GitHub') === personal && (k !== 'coding' || m.format === 'Anthropic')).map((m) => m.name);
@@ -1773,6 +1920,8 @@ function renderSettings() {
     <h2>Coding-runs</h2><div id="coding"></div>
     <h2>Projectcomputer</h2><div id="computer"></div>
     <h2>Geheimen</h2><div id="secrets"></div>
+    <h2>MCP-servers</h2><div id="mcpservers"></div>
+    <h2>SSH (VS Code) <span class="beta">beta</span></h2><div id="sshkeys"></div>
     <h2>Repo-koppeling</h2><div id="scm"></div>
     <h2>Leden</h2><div id="members"></div>
     ${owner ? '<h2>Uitnodigingslinks</h2><div id="invites"></div><div class="rowbtns"><button class="btn" id="newInvite">Nieuwe link</button></div>' : ''}
@@ -1788,6 +1937,8 @@ function renderSettings() {
   renderCoding(owner);
   guard(renderComputer)();
   guard(renderSecrets)();
+  guard(renderMcpServers)(owner);
+  guard(renderSshKeys)(owner);
   renderScm(owner);
   guard(renderMembers)(owner);
   if (owner) { guard(renderInvites)(); $('#newInvite').onclick = guard(async () => { await api(`/api/projects/${p.id}/invites`, { method: 'POST' }); await renderInvites(); }); }
@@ -1809,7 +1960,7 @@ function renderAutoMention(owner) {
   });
 }
 
-// GitHub models (besluit 025) are paid by the person who addresses the bot, or by the organisation set here; owner only.
+// GitHub models (besluit 029) are paid by the person who addresses the bot, or by the organisation set here; owner only.
 function renderGithubModels(owner) {
   const p = S.project; const box = $('#githubmodels'); const g = p.github_models;
   if (!box) return;
@@ -1959,6 +2110,135 @@ function secretEditor(anchor, sec) {
   });
   anchor.replaceWith(f);
   (f.name || f.querySelector('[data-v]'))?.focus();
+}
+
+// External MCP servers the bots use (app/api/mcp_servers.py, besluit 027). They run in the project computer.
+// Every member sees them and their tools; owners add, change and delete them and choose per tool on/off and
+// read (no approval) or write (asks approval). "Alleen eigenaar": the tools are only there when its owner addresses the bot.
+async function renderMcpServers(owner) {
+  const p = S.project;
+  const list = await api(`/api/projects/${p.id}/mcp-servers`);
+  const box = $('#mcpservers'); if (!box || S.project !== p) return;
+  box.replaceChildren(h(`<small class="muted secnote">Externe MCP-servers waarvan chatbots en coding-bots de tools gebruiken. Ze draaien op de projectcomputer; inloggegevens komen uit een geheim. Een tool op <b>lezen</b> mag zonder goedkeuring, <b>schrijven</b> vraagt eerst goedkeuring.${owner ? '' : ' Alleen een eigenaar kan servers toevoegen of wijzigen.'}</small>`));
+  if (!list.length) box.append(h('<div class="none">Nog geen MCP-servers.</div>'));
+  for (const srv of list) {
+    const where = srv.transport === 'stdio' ? srv.command : srv.url;
+    const row = h(`<div class="mcpsrv"><div class="li"><div class="tx"><code>${esc(srv.name)}</code>${srv.enabled ? '' : ' <small>(uit)</small>'}
+        <small><span class="mono">${esc(where)}</span>${srv.secret ? ` · geheim <code>${esc(srv.secret)}</code>` : ''}<br>
+        van ${esc(srv.owner || '?')}${srv.owner_only ? ' · alleen als die de bot aanspreekt' : ' · voor iedereen in het project'} · ${srv.tools.length} tools</small>
+        ${srv.error ? `<small class="warnnote">Fout bij ophalen van de tools: ${esc(srv.error)}</small>` : ''}</div>
+      <div class="li-act"><button class="btn sm" data-t>Tools</button>${srv.can_edit ? '<button class="btn sm" data-r>Vernieuwen</button><button class="btn sm" data-e>Wijzigen</button><button class="btn sm danger" data-d>Verwijderen</button>' : ''}</div></div>
+      <div class="mcptools" hidden></div></div>`);
+    const toolsBox = row.querySelector('.mcptools');
+    for (const t of srv.tools) {
+      const tr = h(`<div class="mcptool"><label class="check ${srv.can_edit ? '' : 'off'}"><input type="checkbox" ${t.enabled ? 'checked' : ''} ${srv.can_edit ? '' : 'disabled'}><span><code>${esc(t.name)}</code><small>${esc(t.description || '')}</small></span></label>
+        <select ${srv.can_edit ? '' : 'disabled'}><option value="read" ${t.access === 'read' ? 'selected' : ''}>lezen</option><option value="write" ${t.access === 'write' ? 'selected' : ''}>schrijven</option></select></div>`);
+      const patch = (body) => api(`/api/projects/${p.id}/mcp-servers/${encodeURIComponent(srv.name)}/tools/${encodeURIComponent(t.name)}`, { method: 'PATCH', body });
+      tr.querySelector('input').onchange = guard(async (ev) => { await patch({ enabled: ev.target.checked }); toast('Opgeslagen'); });
+      tr.querySelector('select').onchange = guard(async (ev) => { await patch({ access: ev.target.value }); toast('Opgeslagen'); });
+      toolsBox.append(tr);
+    }
+    if (!srv.tools.length) toolsBox.append(h('<div class="none">Geen tools.</div>'));
+    row.querySelector('[data-t]').onclick = () => { toolsBox.hidden = !toolsBox.hidden; };
+    if (srv.can_edit) {
+      row.querySelector('[data-r]').onclick = guard(async (ev) => {
+        ev.target.disabled = true; ev.target.textContent = 'Bezig…';
+        try { await api(`/api/projects/${p.id}/mcp-servers/${encodeURIComponent(srv.name)}/refresh`, { method: 'POST' }); toast('Tools opgehaald'); }
+        finally { await renderMcpServers(owner); }
+      });
+      row.querySelector('[data-e]').onclick = () => mcpEditor(row, srv, owner);
+      row.querySelector('[data-d]').onclick = guard(async () => {
+        if (!confirm(`MCP-server ${srv.name} verwijderen? Bots kunnen de tools dan niet meer gebruiken.`)) return;
+        await api(`/api/projects/${p.id}/mcp-servers/${encodeURIComponent(srv.name)}`, { method: 'DELETE' });
+        toast('Verwijderd'); await renderMcpServers(owner);
+      });
+    }
+    box.append(row);
+  }
+  if (!owner) return;
+  const add = h('<div class="rowbtns"><button class="btn" type="button">Nieuwe MCP-server</button><button class="btn" type="button" data-log>Logboek</button></div>');
+  add.firstElementChild.onclick = () => mcpEditor(add, null, owner);
+  add.querySelector('[data-log]').onclick = guard(async () => {
+    const rows = await api(`/api/projects/${p.id}/mcp-calls`);
+    const old = $('#mcplog'); if (old) { old.remove(); return; }
+    box.append(h(`<div id="mcplog">${rows.length ? rows.map((c) => `<div class="li"><div class="tx"><code>${esc(c.server)}/${esc(c.tool)}</code> ${esc(c.outcome)}<small>${esc(new Date(c.at).toLocaleString('nl-NL'))} · ${esc(c.bot)} voor ${esc(c.user)} · ${c.duration_ms} ms${c.detail ? ' · ' + esc(c.detail) : ''}</small></div></div>`).join('') : '<div class="none">Nog geen aanroepen.</div>'}</div>`));
+  });
+  box.append(add);
+}
+
+function mcpEditor(anchor, srv, owner) {
+  const p = S.project;
+  const open = $('#mcpservers form'); if (open) open.querySelector('[data-cancel]').click();
+  const hdrs = Object.entries(srv?.headers || {}).map(([k, v]) => `${k}: ${v}`).join('\n');
+  const f = h(`<form class="secedit" autocomplete="off">
+    ${srv ? `<div class="sechead"><code>${esc(srv.name)}</code></div>`
+      : '<label class="field"><span>Naam</span><input name="name" required pattern="[a-z0-9][a-z0-9\\-]{0,19}" placeholder="github" autocapitalize="off" spellcheck="false"><small>Kleine letters, cijfers en -. De tools heten mcp__&lt;naam&gt;__&lt;tool&gt;.</small></label>'}
+    <label class="field"><span>Type</span><select name="transport"><option value="stdio">stdio (commando op de projectcomputer)</option><option value="http">http (URL)</option></select></label>
+    <label class="field" data-stdio><span>Commando</span><input name="command" class="mono" placeholder="npx -y @modelcontextprotocol/server-everything" value="${esc(srv?.command || '')}" spellcheck="false"><small>Draait op de projectcomputer, per aanroep. De sleutels van het geheim staan in zijn omgeving.</small></label>
+    <label class="field" data-http><span>URL</span><input name="url" class="mono" placeholder="https://example.org/mcp" value="${esc(srv?.url || '')}" spellcheck="false"></label>
+    <label class="field" data-http><span>Headers</span><textarea name="headers" rows="2" class="mono" placeholder="Authorization: Bearer \${TOKEN}">${esc(hdrs)}</textarea><small>Eén per regel. \${SLEUTEL} wordt de waarde uit het geheim.</small></label>
+    <label class="field"><span>Geheim (optioneel)</span><input name="secret" class="mono" placeholder="naam bij Geheimen" value="${esc(srv?.secret || '')}" autocapitalize="off" spellcheck="false"></label>
+    <label class="check"><input type="checkbox" name="owner_only" ${srv && !srv.owner_only ? '' : 'checked'}><span>Alleen voor de eigenaar<small>De tools zijn er alleen als de eigenaar (${esc(srv?.owner || 'jij')}) de bot aanspreekt. Zet dit aan voor persoonlijke koppelingen, zoals je eigen mail.</small></span></label>
+    <label class="check"><input type="checkbox" name="enabled" ${srv && !srv.enabled ? '' : 'checked'}><span>Aan</span></label>
+    <div class="rowbtns"><button class="btn primary">Opslaan</button><button type="button" class="btn" data-cancel>Annuleren</button></div></form>`);
+  f.transport.value = srv?.transport || 'stdio';
+  const kind = () => { f.querySelectorAll('[data-stdio]').forEach((e) => { e.hidden = f.transport.value !== 'stdio'; }); f.querySelectorAll('[data-http]').forEach((e) => { e.hidden = f.transport.value !== 'http'; }); };
+  f.transport.onchange = kind; kind();
+  f.querySelector('[data-cancel]').onclick = () => f.replaceWith(anchor);
+  f.onsubmit = guard(async (ev) => {
+    ev.preventDefault();
+    const name = srv ? srv.name : f.name.value.trim();
+    const headers = {};
+    for (const line of f.headers.value.split('\n')) { const i = line.indexOf(':'); if (i > 0) headers[line.slice(0, i).trim()] = line.slice(i + 1).trim(); }
+    const btn = f.querySelector('.primary'); btn.disabled = true; btn.textContent = 'Tools ophalen…';
+    try {
+      const r = await api(`/api/projects/${p.id}/mcp-servers/${encodeURIComponent(name)}`, { method: 'PUT', body: {
+        transport: f.transport.value, command: f.command.value, url: f.url.value.trim(), headers,
+        secret: f.secret.value.trim(), owner_only: f.owner_only.checked, enabled: f.enabled.checked } });
+      toast(r.error ? 'Opgeslagen, maar de tools ophalen mislukte' : `Opgeslagen: ${r.tools.length} tools`);
+      await renderMcpServers(owner);
+    } finally { btn.disabled = false; btn.textContent = 'Opslaan'; }
+  });
+  anchor.replaceWith(f);
+  (f.name || f.command)?.focus();
+}
+
+// SSH keys for the project computer (app/api/ssh_keys.py): people open it in VS Code Remote-SSH as user bot.
+// Each member adds their own public keys; everyone sees whose keys there are; an owner can remove any.
+async function renderSshKeys(owner) {
+  const p = S.project;
+  const d = await api(`/api/projects/${p.id}/ssh-keys`);
+  const box = $('#sshkeys'); if (!box || S.project !== p) return;
+  box.replaceChildren(h(`<small class="muted secnote">Met je publieke SSH-sleutel open je de projectcomputer in VS Code (Remote-SSH) als gebruiker <code>bot</code>, poort ${d.port}. Je werkt dan in dezelfde bestanden als de bots. Verbinden kan zodra de projectcomputer een eigen netwerk heeft (Tailscale); de sleutels staan dan al klaar. Agent forwarding staat uit, zodat bots je sleutels niet kunnen gebruiken.</small>`));
+  if (!d.keys.length) box.append(h('<div class="none">Nog geen SSH-sleutels.</div>'));
+  for (const k of d.keys) {
+    const row = h(`<div class="li"><div class="tx">${esc(k.label || k.type)} <small>${esc(k.owner)} · <code>${esc(k.fingerprint)}</code><br>${esc(k.type)}, toegevoegd ${esc(new Date(k.created_at).toLocaleString('nl-NL'))}</small></div>
+      ${k.mine || owner ? '<div class="li-act"><button class="btn sm danger" data-d>Verwijderen</button></div>' : ''}</div>`);
+    const del = row.querySelector('[data-d]');
+    if (del) del.onclick = guard(async () => {
+      if (!confirm(`SSH-sleutel ${k.label || k.fingerprint} verwijderen? Open SSH-sessies op de projectcomputer worden dan gesloten.`)) return;
+      await api(`/api/projects/${p.id}/ssh-keys/${k.id}`, { method: 'DELETE' });
+      toast('Verwijderd'); await renderSshKeys(owner);
+    });
+    box.append(row);
+  }
+  if (d.host_key) box.append(h(`<small class="muted secnote">Hostsleutel van ${esc(d.host)}: <code class="mono">${esc(d.host_key)}</code></small>`));
+  const add = h('<div class="rowbtns"><button class="btn" type="button">SSH-sleutel toevoegen</button></div>');
+  add.firstElementChild.onclick = () => {
+    const f = h(`<form class="secedit" autocomplete="off">
+      <label class="field"><span>Publieke sleutel</span><textarea name="public_key" rows="3" class="mono" required placeholder="ssh-ed25519 AAAA… jij@laptop" spellcheck="false"></textarea>
+        <small>De inhoud van bijvoorbeeld <code>~/.ssh/id_ed25519.pub</code>. Nooit je privésleutel.</small></label>
+      <label class="field"><span>Naam (optioneel)</span><input name="label" maxlength="80" placeholder="laptop"></label>
+      <div class="rowbtns"><button class="btn primary">Toevoegen</button><button type="button" class="btn" data-cancel>Annuleren</button></div></form>`);
+    f.querySelector('[data-cancel]').onclick = () => f.replaceWith(add);
+    f.onsubmit = guard(async (ev) => {
+      ev.preventDefault();
+      await api(`/api/projects/${p.id}/ssh-keys`, { method: 'POST', body: { public_key: f.public_key.value, label: f.label.value } });
+      toast('SSH-sleutel toegevoegd'); await renderSshKeys(owner);
+    });
+    add.replaceWith(f); f.public_key.focus();
+  };
+  box.append(add);
 }
 
 function renderScm(owner) {
@@ -2180,9 +2460,11 @@ async function showAdmin() {
     const row = h(`<div class="li"><div class="tx">${esc(r.name)} ${r.archived ? '<span class="tag warn">gearchiveerd</span>' : ''}<small>${r.owners.length ? `eigenaar${r.owners.length === 1 ? '' : 's'}: ${r.owners.map(esc).join(', ')}` : 'geen eigenaar'} · ${r.member_count} ${r.member_count === 1 ? 'lid' : 'leden'}</small></div>
       <div class="li-act"><select class="mem" title="Geheugen van de projectcomputer">${[2, 4, 8].map((g) => `<option value="${g}" ${r.memory_gb === g ? 'selected' : ''}>${g} GB</option>`).join('')}</select>
       <label class="check" style="margin:0;align-items:center;font-size:13px" title="Beta: praten met de bots via GPT-Live"><input type="checkbox" data-v ${r.voice_beta ? 'checked' : ''}><span>Spraak (beta)</span></label>
+      <button class="btn sm" data-o>Overzicht</button>
       <button class="btn sm" data-m>Leden</button>
       <button class="btn sm ${r.archived ? '' : 'danger'}" data-a>${r.archived ? 'Terugzetten' : 'Archiveren'}</button></div></div>`);
     row.querySelector('[data-m]').onclick = guard(() => adminMembers(r));
+    row.querySelector('[data-o]').onclick = guard(() => showOverview(r.id));
     row.querySelector('[data-v]').onchange = guard(async (ev) => {
       await api(`/api/admin/projects/${r.id}`, { method: 'PATCH', body: { voice_beta: ev.target.checked } });
       r.voice_beta = ev.target.checked;
@@ -2239,3 +2521,72 @@ async function start() {
 }
 
 start();
+
+// ---------------------------------------------------------------- project overview (owners and admins)
+// Members, bots, model costs (since usage was recorded), and from DevOps/GitHub with the viewer's own token: repos,
+// pipeline runs with a link to their log, open work items/issues. The provider part loads after the rest.
+const usd = (n) => (n >= 100 ? `$${n.toFixed(0)}` : n >= 1 ? `$${n.toFixed(2)}` : n > 0 ? `$${n.toFixed(4)}` : '$0');
+const kTok = (n) => (n >= 1e6 ? `${(n / 1e6).toFixed(1)}M` : n >= 1e3 ? `${(n / 1e3).toFixed(0)}k` : String(n));
+const costLine = (c) => `${c.calls} ${c.calls === 1 ? 'aanroep' : 'aanroepen'} · ${kTok(c.input_tokens)} tokens in / ${kTok(c.output_tokens)} uit${c.unpriced_calls ? ` · ${c.unpriced_calls} zonder bekende prijs` : ''}`;
+const runTag = (r) => {
+  const res = r.result || r.status;
+  const cls = ['succeeded', 'success'].includes(res) ? 'ok'
+    : ['failed', 'failure', 'canceled', 'cancelled', 'partiallySucceeded', 'timed_out'].includes(res) ? 'warn' : '';
+  return `<span class="tag ${cls}">${esc(res || '?')}</span>`;
+};
+const extLink = (url, text) => (url ? `<a href="${esc(url)}" target="_blank" rel="noopener">${text}</a>` : text);
+
+async function showOverview(pid) {
+  const o = await api(`/api/projects/${pid}/overview`);
+  // An owner's own project: open it too, so the sidebar shows it (an admin may look at a project without being a member).
+  if (S.projects.some((x) => x.id === pid) && (!S.project || S.project.id !== pid)) await openProject(pid, null, { chat: false });
+  navStart(); S.view = 'overview'; S.overviewId = pid; S.overviewName = o.project.name; render();
+  const p = o.project; const c = o.costs;
+  $('#col').innerHTML = `<div class="page"><h1>${esc(p.name)} ${p.archived ? '<span class="tag warn">gearchiveerd</span>' : ''}</h1>
+    <p class="muted">${p.description ? esc(p.description) + '<br>' : ''}Aangemaakt ${esc(fmtDate(p.created_at))}${p.last_used_at ? ` · laatst gebruikt ${esc(fmtDate(p.last_used_at))}` : ''} · projectcomputer ${p.memory_gb} GB</p>
+    <p class="muted" id="ovScmLink"></p>
+    <h2>Kosten (modelgebruik)</h2><div id="ovCost"></div>
+    <h2>Gebruikers (${o.members.length})</h2><div id="ovMembers"></div>
+    <h2>Bots (${o.bots.filter((b) => !b.deleted).length})</h2><div id="ovBots"></div>
+    <h2>Repo's</h2><div id="ovRepos" class="none">Laden ...</div>
+    <h2>Deployments (pipeline-runs)</h2><div id="ovRuns" class="none">Laden ...</div>
+    <h2>Open issues en werkitems</h2><div id="ovIssues" class="none">Laden ...</div></div>`;
+  const cost = $('#ovCost');
+  if (!c.total.calls) cost.append(h(`<div class="none">Nog geen modelgebruik vastgelegd; de kosten worden bijgehouden vanaf deze versie.</div>`));
+  else {
+    for (const [label, v] of [['Deze maand', c.this_month], ['Vorige maand', c.last_month], [`Totaal sinds ${fmtDate(c.since)}`, c.total]]) {
+      cost.append(h(`<div class="li"><div class="tx">${esc(label)}<small>${costLine(v)}</small></div><b>${usd(v.cost_usd)}</b></div>`));
+    }
+    if (c.per_model.length > 1) cost.append(h(`<div class="li"><div class="tx">Per model<small>${c.per_model.map((m) => `${esc(m.model)}: ${m.unpriced_calls === m.calls ? 'prijs onbekend' : usd(m.cost_usd)}`).join(' · ')}</small></div></div>`));
+    if (c.per_month.length > 1) cost.append(h(`<div class="li"><div class="tx">Per maand<small>${c.per_month.map((m) => `${esc(m.month)}: ${usd(m.cost_usd)}`).join(' · ')}</small></div></div>`));
+    cost.append(h(`<p class="muted" style="font-size:12.5px">Schatting in USD tegen de lijstprijs per model; de factuur van de AI Foundry is leidend. Coding bots: het totaal dat Claude Code per run meldt.</p>`));
+  }
+  const mem = $('#ovMembers');
+  for (const m of o.members) mem.append(h(`<div class="li"><span class="av">${initials(m.name || m.email)}</span><div class="tx">${esc(m.name || m.email)}${m.role === 'owner' ? ' <span class="tag">eigenaar</span>' : ''}<small>${m.handle ? '@' + esc(m.handle) + ' · ' : ''}${esc(m.email)}</small></div></div>`));
+  const bots = $('#ovBots');
+  if (!o.bots.length) bots.append(h(`<div class="none">Geen bots.</div>`));
+  for (const b of o.bots) {
+    bots.append(h(`<div class="li"><div class="tx">${esc(b.name)} <span class="muted">@${esc(b.handle)}</span>${b.deleted ? ' <span class="tag">verwijderd</span>' : ''}<small>${b.kind === 'coding' ? 'coding bot' : 'chatbot'} · ${esc(b.model || '?')} · ${b.turns} ${b.turns === 1 ? 'beurt' : 'beurten'}${b.last_turn_at ? `, laatst ${esc(fmtDate(b.last_turn_at))}` : ''}</small></div><b>${usd(b.cost_usd)}</b></div>`));
+  }
+  const parts = ['ovRepos', 'ovRuns', 'ovIssues'];
+  if (!p.scm_provider) {
+    for (const id of parts) $('#' + id).textContent = 'Dit project is niet gekoppeld aan Azure DevOps of GitHub (Instellingen, Repo\'s).';
+    return;
+  }
+  let scm;
+  try { scm = await api(`/api/projects/${pid}/overview/scm`); } catch (e) {
+    for (const id of parts) { const el = $('#' + id); if (el) el.textContent = e.message; }
+    return;
+  }
+  if (S.view !== 'overview' || S.overviewId !== pid) return; // navigated away meanwhile
+  const fill = (id, part, empty, row) => {
+    const box = $('#' + id); box.className = ''; box.replaceChildren();
+    if (part.error) box.append(h(`<div class="none">${esc(part.error)}</div>`));
+    else if (!part.items.length) box.append(h(`<div class="none">${empty}</div>`));
+    for (const it of part.items) box.append(h(row(it)));
+  };
+  $('#ovScmLink').innerHTML = extLink(scm.url, `${scm.provider === 'github' ? 'GitHub' : 'Azure DevOps'}: ${esc(scm.org)}${scm.provider === 'github' ? '' : ' / ' + esc(scm.project)}`);
+  fill('ovRepos', scm.repos, 'Geen repo\'s.', (r) => `<div class="li"><div class="tx">${extLink(r.url, esc(r.name))}<small>${r.default_branch ? 'standaard: ' + esc(r.default_branch) : ''}</small></div></div>`);
+  fill('ovRuns', scm.runs, 'Nog geen pipeline-runs.', (r) => `<div class="li"><div class="tx">${extLink(r.url, esc(r.pipeline) + (r.number ? ' ' + esc(r.number) : ''))} ${runTag(r)}<small>${esc(r.branch || '')}${r.by ? ' · ' + esc(r.by) : ''}${r.started_at ? ' · ' + esc(fmtDate(r.started_at)) : ''}</small></div><div class="li-act">${extLink(r.log_url, 'Log')}</div></div>`);
+  fill('ovIssues', scm.issues, 'Geen open issues.', (i) => `<div class="li"><div class="tx">${extLink(i.url, esc(i.title))}<small>${esc(i.type)} · ${esc(i.state)}${i.assigned_to ? ' · ' + esc(i.assigned_to) : ''}${i.updated_at ? ' · ' + esc(fmtDate(i.updated_at)) : ''}</small></div></div>`);
+}

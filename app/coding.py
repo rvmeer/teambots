@@ -24,7 +24,7 @@ from zoneinfo import ZoneInfo
 
 from sqlmodel import Session, select
 
-from . import bridge, config, db, people, project_secrets, telemetry, tools
+from . import bridge, config, db, people, project_secrets, telemetry, tools, usage
 from .sandbox.base import cpus_for_memory
 
 BRIDGE_URL = os.environ.get("TB_BRIDGE_URL", f"http://172.30.0.1:{bridge.PORT}")
@@ -133,6 +133,10 @@ def _system(session: Session, ctx: tools.TurnContext, workspace: str) -> str:
         parts.append("## Your instructions\n" + ctx.bot.instructions.strip())
     if ctx.project.agents_md.strip():
         parts.append("## Project instructions (AGENTS.md)\n" + ctx.project.agents_md.strip())
+    from . import workitems
+    items = workitems.prompt(session, ctx.bot, ctx.project, ctx.chat.id)
+    if items:
+        parts.append(items)
     now = datetime.now(ZoneInfo(config.TIMEZONE))
     parts.append(f"Current date and time: {now:%A %d %B %Y %H:%M} ({config.TIMEZONE}).")
     return "\n\n".join(parts)
@@ -268,7 +272,8 @@ class Progress:
 def _record_result(model: str, event: dict) -> None:
     """Claude Code's totals for the run (its model calls go through the bridge as a stream, unread there)."""
     span = telemetry.trace.get_current_span()
-    telemetry.record_usage(model, event.get("usage"), span)
+    cost = event.get("total_cost_usd")
+    usage.record(model, event.get("usage"), span, cost if isinstance(cost, (int, float)) else None)
     attrs = {"teambots.coding.num_turns": event.get("num_turns"), "teambots.coding.cost_usd": event.get("total_cost_usd"),
              "teambots.coding.duration_api_ms": event.get("duration_api_ms"),
              "teambots.coding.is_error": event.get("is_error")}

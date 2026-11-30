@@ -1,4 +1,4 @@
-"""GitHub Models (besluit 025): models of the GitHub catalog, run on the GitHub token of the person who addresses
+"""GitHub Models (besluit 029): models of the GitHub catalog, run on the GitHub token of the person who addresses
 the bot. GitHub's OAuth comes from the mock in test_github; models.github.ai is a mock here."""
 import json
 import time
@@ -84,7 +84,7 @@ def test_github_models_only_for_people_who_linked_github(login, ghm, monkeypatch
 
 
 def test_github_models_only_in_personal_bots(login, ghm):
-    """Project bots run on the project's Foundry; a personal bot on a GitHub model of its owner (besluit 026)."""
+    """Project bots run on the project's Foundry; a personal bot on a GitHub model of its owner (besluit 030)."""
     (a, b), pid, _ = setup_project(login, "a@ict.nl", "b@ict.nl")
     _link_github(a)
     r = a.post(f"/api/projects/{pid}/bots", json={"name": "Shared", "model": "github:openai/gpt-4.1"})
