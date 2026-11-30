@@ -9,6 +9,7 @@ TeamBots draait op elke Linux-machine met Docker, zonder Azure-VM, Key Vault of 
 | `.env.example` | Alle instellingen en secrets; `install.sh` maakt er `.env` van |
 | `install.sh` | Installeren en bijwerken: sleutels genereren, controleren, bouwen, starten, projectnetwerk afschermen |
 | `cloud-init.yaml` | Een kale Ubuntu-VPS in één keer inrichten |
+| `compose.local.yml`, `local.env`, `local.sh` | Lokaal met Docker: alles op `http://localhost:8080`, met development-login en nep-model |
 
 Het verschil met de Azure-VM ([uitrollen.md](uitrollen.md)): secrets staan als `TB_SECRET_*` in `.env` in plaats van in Key Vault, de images worden op de machine zelf gebouwd in plaats van in ACR, en de modellen lopen via een API-key (`TB_LLM_*`) in plaats van managed identity.
 
@@ -66,6 +67,31 @@ Twee dingen gelden voor elke PaaS en NAS, omdat TeamBots zelf containers start:
 **Unraid**: plugin *Docker Compose Manager*, een stack met de inhoud van `deploy/selfhost` (of de repo op de array en het pad ernaar), `.env` als hierboven. `sandbox-net.sh` via de plugin *User Scripts* bij *At Startup of Array*.
 
 **Andere machines** (eigen server, laptop, Proxmox-VM): hetzelfde als A, maar zonder cloud-init: repo clonen, `.env` invullen, `install.sh`. Zonder publiek domein: `TB_DOMAIN=localhost` en `TB_PUBLIC_URL=https://localhost` (caddy gebruikt dan een eigen certificaat) en `http(s)://localhost/auth/callback` als redirect-URI.
+
+## Lokaal met Docker
+
+De hele stack (app, sandboxd met projectcomputers, drawio, caddy) op je eigen machine, zonder domein, HTTPS, Entra of modelkey. Voor ontwikkelen en uitproberen; zonder Docker kan het ook als Python-proces (README, "Running locally").
+
+```sh
+sh deploy/selfhost/local.sh up
+```
+
+Dat bouwt de images (de eerste keer 5 tot 15 minuten), start alles en doet de smoke-test: `/healthz`, de pagina, `/api/config` en een development-login met `/api/me`, alles via caddy. Daarna: open http://localhost:8080 en log in onder *ontwikkeling* met een willekeurig e-mailadres. `dev@localhost` is beheerder.
+
+| Commando | Wat |
+|---|---|
+| `local.sh up` | bouwen, starten, wachten tot de smoke-test slaagt |
+| `local.sh smoke` | alleen de smoke-test op een draaiende stack |
+| `local.sh logs -f app` | elk ander `docker compose`-commando |
+| `local.sh down` | stoppen; data blijft in `deploy/selfhost/data-local` |
+
+Wat anders is dan op een server (`compose.local.yml`):
+- Caddy luistert met gewone HTTP op `127.0.0.1:8080`, alleen bereikbaar vanaf je eigen machine. Andere poort: `TB_LOCAL_PORT=9000 sh deploy/selfhost/local.sh up`.
+- `TB_DEV_LOGIN=1`: iedereen die de app bereikt kan als iedereen inloggen. Zet dit profiel daarom nooit op een server.
+- Het nep-model `tests/mock_llm.py` draait als service `mock-llm`. Met `@bot TOOL:{"name":"run_command","arguments":{"command":"ls"}}` laat je het een tool aanroepen. Een echt model: zet `TB_LLM_BASE_URL`, `TB_LLM_API_KEY` en `TB_MODELS` in de shell bij `local.sh up`.
+- Vaste ontwikkelsleutels, geen goedkeuringen (`TB_APPROVALS=0`), en geen firewallregels voor het projectnetwerk (`sandbox-net.sh`).
+
+Werkt op Linux en Windows met WSL2 (Docker Engine in WSL). Docker Desktop op macOS/Windows: de app publiceert de bridge voor coding-bots op `172.30.0.1:8091`, het gateway-adres van `tb-sandbox`; lukt dat niet (`cannot assign requested address`), dan werken de chatbots wel maar de coding-bots niet. Het profiel deelt de netwerken `tb-app` en `tb-sandbox` met een self-host-installatie, dus draai ze niet tegelijk op één machine.
 
 ## Problemen
 

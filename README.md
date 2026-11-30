@@ -133,7 +133,7 @@ The script runs these steps in order, and is safe to run again:
 5. Builds the images in ACR.
 6. Starts the app on the VM with docker compose.
 
-Without Azure (a VPS, Coolify, Dokploy, a NAS): `deploy/selfhost/`, see [docs/operations/self-host.md](docs/operations/self-host.md).
+Without Azure (a VPS, Coolify, Dokploy, a NAS): `deploy/selfhost/`, see [docs/operations/self-host.md](docs/operations/self-host.md). The whole stack locally with Docker (localhost, development login, mock LLM): `sh deploy/selfhost/local.sh up`.
 
 You need Owner on the subscription and the right to create app registrations. If users in the tenant may not consent to Azure DevOps themselves, an Entra admin must grant admin consent once for the `TeamBots` app.
 
