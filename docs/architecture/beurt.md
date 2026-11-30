@@ -9,6 +9,6 @@ Diagram bewerken: [beurt.drawio](../diagrams/beurt.drawio)
 3. **Uitvoeren.**
    - *Chat-bot:* de app roept het model aan met instructies, team en rollen, `AGENTS.md` en tools, en voert tool-aanroepen uit in de tmux-sessie van de bot in die chat.
    - *Coding-bot:* Claude Code draait in de projectcomputer en bereikt model en tools alleen via de bridge.
-4. **Goedkeuring.** Met `TB_APPROVALS=1` (standaard op de VM) heeft elke tool een niveau ([005](../decisions/005-goedkeuringsniveaus.md)); de kaart gaat naar de aanspreker.
+4. **Goedkeuring.** Met `TB_APPROVALS=1` (standaard uit, ook op de VM) heeft elke tool een niveau ([005](../decisions/005-goedkeuringsniveaus.md)); de kaart gaat naar de aanspreker.
 5. **Git.** `scm_push` en co. starten een kortlevende git-worker met het token van wie handelt.
 6. **Antwoord.** Het eindantwoord komt via SSE in de chat. Een `@bot` erin start die bot voor dezelfde persoon (max 5 in een keten).
