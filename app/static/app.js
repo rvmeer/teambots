@@ -1272,16 +1272,16 @@ async function startVoice(bot) {
   // "suspended" (autoplay rules), and then the microphone is never read and nothing is played.
   const ctx = new AudioContext();
   try {
-    V.stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
+    V.stream = await navigator.mediaDevices.getUserMedia({ audio: micConstraints(localStorage.getItem('tb-mic')) });
   } catch (e) { ctx.close(); toast('Geen toegang tot de microfoon', true); return; }
   V.ctx = ctx;
   await ctx.resume();
   await ctx.audioWorklet.addModule(URL.createObjectURL(new Blob([MIC_WORKLET], { type: 'text/javascript' })));
-  const src = ctx.createMediaStreamSource(V.stream);
+  const src = ctx.createMediaStreamSource(V.stream); V.src = src;
   const node = new AudioWorkletNode(ctx, 'tb-mic');
   // A node that leads nowhere may not be processed; a muted path to the speakers keeps the worklet running.
   const mute = ctx.createGain(); mute.gain.value = 0;
-  src.connect(node); node.connect(mute); mute.connect(ctx.destination);
+  src.connect(node); node.connect(mute); mute.connect(ctx.destination); V.node = node;
   Object.assign(V, { bot, chatId: S.chatId, next: 0, status: 'verbinden…', heard: '', said: '', started: Date.now(), loudAt: 0, heardAt: 0, chunks: 0 });
   const ws = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/api/chats/${S.chatId}/voice/ws?bot=${bot.id}`);
   ws.binaryType = 'arraybuffer';
@@ -1313,6 +1313,37 @@ async function startVoice(bot) {
     if (V.ws === ws) { if (ev.code === 1008) toast('Spraak staat niet aan voor dit project', true); stopVoice(); }
   };
   renderVoiceUi();
+}
+
+const micConstraints = (deviceId) => ({ echoCancellation: true, noiseSuppression: true, autoGainControl: true,
+  ...(deviceId ? { deviceId: { exact: deviceId } } : {}) });
+
+// Another microphone during the call: a new stream into the same worklet; the choice is remembered for next time.
+async function switchMic(deviceId) {
+  let stream;
+  try { stream = await navigator.mediaDevices.getUserMedia({ audio: micConstraints(deviceId) }); } catch (e) { toast('Die microfoon lukt niet', true); return; }
+  if (!V.ctx) { stream.getTracks().forEach((t) => t.stop()); return; }
+  const src = V.ctx.createMediaStreamSource(stream);
+  if (V.src) V.src.disconnect();
+  src.connect(V.node);
+  if (V.stream) V.stream.getTracks().forEach((t) => t.stop());
+  Object.assign(V, { stream, src, level: 0, loudAt: 0, started: Date.now() });
+  localStorage.setItem('tb-mic', deviceId);
+  renderVoiceBar();
+}
+
+async function pickMic(anchor) {
+  const devices = (await navigator.mediaDevices.enumerateDevices()).filter((d) => d.kind === 'audioinput' && d.deviceId !== 'default' && d.deviceId !== 'communications');
+  const current = V.stream && V.stream.getAudioTracks()[0] && V.stream.getAudioTracks()[0].getSettings().deviceId;
+  const menu = h(`<div class="mmenu micmenu"></div>`);
+  for (const d of devices) {
+    const r = h(`<button type="button" class="mrow ${d.deviceId === current ? 'sel' : ''}">🎤 <span class="md">${esc(d.label || 'Microfoon')}</span></button>`);
+    r.onmousedown = (ev) => { ev.preventDefault(); menu.remove(); switchMic(d.deviceId); };
+    menu.append(r);
+  }
+  if (!devices.length) menu.append(h(`<div class="mrow">Geen microfoons gevonden</div>`));
+  anchor.closest('#dock').append(menu);
+  setTimeout(() => document.addEventListener('mousedown', () => menu.remove(), { once: true }), 0);
 }
 
 function playVoice(buf) {
@@ -1353,7 +1384,7 @@ function renderVoiceBar() {
   const track = V.stream && V.stream.getAudioTracks ? V.stream.getAudioTracks()[0] : null;
   // Microphone level, so you see whether your voice arrives: 0-5 bars on a log scale of the peak.
   const bars = Math.max(0, Math.min(5, Math.round(Math.log10(Math.max(1, V.level || 0)) * 2 - 3)));
-  const meter = `<span class="muted" title="${esc(track ? track.label : '')}">🎤${'▮'.repeat(bars)}${'▯'.repeat(5 - bars)}</span>`;
+  const meter = `<button type="button" class="micsel" title="${esc(track ? track.label : '')} · klik om een andere microfoon te kiezen">🎤${'▮'.repeat(bars)}${'▯'.repeat(5 - bars)} ▾</button>`;
   if (V.ctx && V.ctx.state !== 'running') hint = 'geluid staat uit in de browser, klik op deze balk';
   else if (V.status === 'luistert' && !V.chunks && now - V.started > 3000) hint = 'microfoon levert niets';
   else if (track && (track.muted || track.readyState !== 'live')) hint = `microfoon staat uit of op stil (${track.label || 'onbekend'})`;
@@ -1362,7 +1393,8 @@ function renderVoiceBar() {
   bar.innerHTML = `<span class="dot"></span><b>🎙 ${esc(V.bot.name)}</b> <span class="muted">${esc(V.status)} · beta</span> ${meter}${hint ? ` <span class="tag warn">${esc(hint)}</span>` : ''}
     <span class="grow cap">${V.said ? `<span class="muted">${esc(V.bot.name)}:</span> ${esc(V.said)}` : V.heard ? `<span class="muted">Jij:</span> ${esc(V.heard)}` : ''}</span>
     <button class="btn sm danger">Ophangen</button>`;
-  bar.querySelector('button').onclick = stopVoice;
+  bar.querySelector('.btn').onclick = stopVoice;
+  bar.querySelector('.micsel').onclick = (ev) => { ev.stopPropagation(); pickMic(bar); };
   bar.onclick = () => { if (V.ctx && V.ctx.state !== 'running') V.ctx.resume(); };
 }
 
