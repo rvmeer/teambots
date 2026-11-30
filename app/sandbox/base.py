@@ -59,7 +59,7 @@ class Sandbox(Protocol):
     async def interrupt(self, project_id: int, bot_id: int, chat_id: int | None = None) -> None: ...
     async def git(self, project_id: int, op: str, repo: str, url: str, branch: str,
                   auth_header: str) -> ExecResult: ...
-    async def read_file(self, project_id: int, path: str) -> bytes: ...
+    async def read_file(self, project_id: int, path: str, shared: bool = False) -> bytes: ...
     async def write_file(self, project_id: int, path: str, data: bytes) -> None: ...
     async def list_files(self, project_id: int, path: str) -> list[FileEntry]: ...
     async def delete_file(self, project_id: int, path: str) -> None: ...
@@ -86,6 +86,11 @@ op, ws, rel = sys.argv[1], os.path.realpath(sys.argv[2]), sys.argv[3]
 target = os.path.realpath(os.path.join(ws, rel))
 if target != ws and not target.startswith(ws + os.sep):
     print("OUTSIDE"); sys.exit(3)
+if op == "read_shared":  # a read for people in the app: never the project secrets, also not through a symlink
+    secrets = os.path.join(ws, ".secrets")
+    if target == secrets or target.startswith(secrets + os.sep):
+        print("SECRET"); sys.exit(5)
+    op = "read"
 if op == "read":
     sys.stdout.buffer.write(open(target, "rb").read())
 elif op == "write":
@@ -226,8 +231,11 @@ class SandboxBase:
             raise FileNotFoundError(r.output.strip().splitlines()[-1] if r.output.strip() else path)
         return r
 
-    async def read_file(self, project_id, path) -> bytes:
-        return (await self._file_op(project_id, "read", path)).output.encode("utf-8", "surrogateescape")
+    async def read_file(self, project_id, path, shared=False) -> bytes:
+        """shared: the bytes go to a person in the app (Bestanden, Documenten, images), so /workspace/.secrets
+        is refused (FileNotFoundError), also through a symlink. Bots read with shared=False."""
+        op = "read_shared" if shared else "read"
+        return (await self._file_op(project_id, op, path)).output.encode("utf-8", "surrogateescape")
 
     async def write_file(self, project_id, path, data) -> None:
         await self._file_op(project_id, "write", path, data)

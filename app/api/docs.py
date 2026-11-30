@@ -67,7 +67,7 @@ def readonly(path: str) -> bool:
 
 async def _read(project_id: int, path: str) -> bytes:
     try:
-        data = await get_sandbox().read_file(project_id, path)
+        data = await get_sandbox().read_file(project_id, path, shared=True)
     except (FileNotFoundError, ValueError):
         raise HTTPException(404, "Bestand niet gevonden")
     if len(data) > MAX_BYTES:
@@ -124,7 +124,7 @@ async def save_doc(project_id: int, path: str, body: DocIn, user: db.User = Depe
         raise HTTPException(413, "Bestand is groter dan 1 MB")
     sandbox = get_sandbox()
     try:
-        current = await sandbox.read_file(project_id, p)
+        current = await sandbox.read_file(project_id, p, shared=True)
     except FileNotFoundError:
         current = None
     except ValueError as e:
@@ -360,7 +360,7 @@ async def restore(snapshot_id: int, user: db.User = Depends(current_user), sessi
         raise HTTPException(403, "Alleen lezen")
     sandbox = get_sandbox()
     try:
-        current = await sandbox.read_file(snap.project_id, snap.path)
+        current = await sandbox.read_file(snap.project_id, snap.path, shared=True)
     except FileNotFoundError:
         current = None
     if current is not None:
@@ -407,7 +407,7 @@ async def doc_worktree(project_id: int, body: WorktreeIn, user: db.User = Depend
                                        worktree, "symbolic-ref", "--quiet", "--short", "HEAD"], None, {}, 30)
     path = f"{worktree}/{rest}"
     try:
-        await sandbox.read_file(project_id, path)
+        await sandbox.read_file(project_id, path, shared=True)
         exists = True
     except (FileNotFoundError, ValueError):
         exists = False  # the worktree starts from origin's default branch, which may not have this file (yet)

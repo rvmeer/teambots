@@ -88,6 +88,10 @@ class PathReq(_Req):
     path: str
 
 
+class ReadReq(PathReq):
+    shared: bool = False  # for a person in the app: refuses /workspace/.secrets (sandbox/base.py)
+
+
 class WriteReq(PathReq):
     data_b64: str
 
@@ -158,8 +162,9 @@ def create_app() -> FastAPI:
                                    base64.b64decode(req.auth_header_b64).decode()))
 
     @app.post("/read")
-    async def read(req: PathReq):
-        return {"data_b64": base64.b64encode(await files(sb.read_file(req.project_id, req.path))).decode()}
+    async def read(req: ReadReq):
+        data = await files(sb.read_file(req.project_id, req.path, shared=req.shared))
+        return {"data_b64": base64.b64encode(data).decode()}
 
     @app.post("/write")
     async def write(req: WriteReq):
