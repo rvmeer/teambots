@@ -162,7 +162,10 @@ def _system(session: Session, ctx: tools.TurnContext, workspace: str) -> str:
     items = workitems.prompt(session, ctx.bot, ctx.project, ctx.chat.id)
     if items:
         parts.append(items)
-    from . import deliverables
+    from . import chat_notes, deliverables
+    chat = session.get(db.Chat, ctx.chat.id)
+    if chat is not None:
+        parts.append(chat_notes.prompt(chat))
     parts.append(deliverables.prompt(session, ctx.chat.id))
     now = datetime.now(ZoneInfo(config.TIMEZONE))
     parts.append(f"Current date and time: {now:%A %d %B %Y %H:%M} ({config.TIMEZONE}).")

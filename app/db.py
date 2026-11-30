@@ -143,6 +143,13 @@ class Chat(SQLModel, table=True):
     archived_at: Optional[datetime] = None  # read-only and listed apart; can be brought back
     deleted_at: Optional[datetime] = None
     created_at: datetime = Field(default_factory=now)
+    # What the chat is for and what it must deliver (chat_notes.py); only people change it, every bot gets it.
+    intent: str = ""
+    # Running notes of people and bots, e.g. merged PRs or a summary; bots append without approval.
+    notes: str = ""
+    notes_updated_at: Optional[datetime] = None
+    notes_updated_by: Optional[int] = Field(default=None, foreign_key="user.id")
+    notes_updated_by_bot: Optional[int] = Field(default=None, foreign_key="bot.id")
 
 
 class Message(SQLModel, table=True):
@@ -574,7 +581,10 @@ _ADDED_COLUMNS = {"membership": {"handle": "VARCHAR NOT NULL DEFAULT ''",
                               "auto_mention": "BOOLEAN NOT NULL DEFAULT 0",
                               "voice_beta": "BOOLEAN NOT NULL DEFAULT 0", "github_models_org": "VARCHAR",
                               "ssh_host_key": "VARCHAR NOT NULL DEFAULT ''"},
-                  "chat": {"deleted_at": "DATETIME", "created_by": "INTEGER", "archived_at": "DATETIME"},
+                  "chat": {"deleted_at": "DATETIME", "created_by": "INTEGER", "archived_at": "DATETIME",
+                           "intent": "VARCHAR NOT NULL DEFAULT ''", "notes": "VARCHAR NOT NULL DEFAULT ''",
+                           "notes_updated_at": "DATETIME", "notes_updated_by": "INTEGER",
+                           "notes_updated_by_bot": "INTEGER"},
                   "turn": {"progress": "JSON", "waiting_for": "VARCHAR NOT NULL DEFAULT ''", "task_by": "INTEGER",
                            "bot_depth": "INTEGER NOT NULL DEFAULT 0", "resumes": "INTEGER NOT NULL DEFAULT 0",
                            "bridge_key": "VARCHAR NOT NULL DEFAULT ''", "cc_offset": "INTEGER NOT NULL DEFAULT 0",
