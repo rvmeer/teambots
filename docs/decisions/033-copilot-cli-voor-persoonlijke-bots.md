@@ -1,6 +1,6 @@
 # Besluit 033: persoonlijke bots op de eigen GitHub Copilot CLI, in een eigen computer
 
-- **Status:** gebouwd achter `TB_COPILOT_CLI=1` (werkitem 333501; ontwerp Ralf 30-11). Nog niet getest met een echte login en run.
+- **Status:** gebouwd achter `TB_COPILOT_CLI=1` (werkitem 333501; ontwerp Ralf 30-11). Aan in productie sinds 30-11 (Ralf), met `ictgroup.ghe.com` als host, om de eerste echte login en run te testen.
 - **Code:** `app/copilot.py`, `app/coding.py` (`_run_copilot`), `app/api/copilot_login.py`, `app/bridge.py` (`/copilot/permission`), `app/sandbox/*` + `app/sandboxd.py` (`run_personal`), `sandbox/Dockerfile`, `app/static/app.js`
 - **Bouwt voort op:** [031](031-persoonlijke-bots.md) (persoonlijke bots), [030](030-github-models-op-eigen-account.md) (GitHub-modellen, hosts)
 
