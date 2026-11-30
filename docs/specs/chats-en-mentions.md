@@ -42,7 +42,7 @@ In de zijbalk en rechtsboven in een open chat:
 
 ### Chat-instellingen
 *Instellingen…* in het chatmenu opent een venster met ([plan](../plans/chat-instellingen.md), `app/chat_notes.py`):
-- **Naam** (niet leeg).
+- **Naam** (niet leeg): elke bot-beurt krijgt de chatnaam in de prompt en mag de chat hernoemen met `chat_rename` (zonder goedkeuring, maximaal 100 tekens).
 - **Intentie:** waar de chat voor is en wat hij oplevert. Alleen mensen wijzigen hem.
 - **Notities** van mensen en bots. Een bot voegt regels toe met `chat_notes_append` (zonder goedkeuring); alles vervangen met `chat_notes_set` vraagt een kaart. Een gemergede PR van een bot komt er automatisch in.
 - **Info:** aangemaakt door en op, laatste bericht, aantal berichten.
