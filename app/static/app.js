@@ -4,7 +4,7 @@
 
 const S = {
   me: null, config: {}, projects: [], project: null, bots: [], chatId: null, messages: [], turns: [],
-  view: 'empty', models: null, es: null, showArchived: false,
+  view: 'empty', models: null, es: null,
   workOpen: {}, // turn id -> whether its "Stappen" are open, once someone clicked them
   stepOpen: {}, // step message id -> scroll positions of its Invoer/Uitvoer, while it is unfolded
 };
@@ -334,10 +334,24 @@ function firstChatId() {
   return c && c.id;
 }
 
+// Whether the "Gearchiveerd" list in the sidebar is open: only the person's own click decides, kept per project.
+// Closed by default.
+function archiveOpen(pid) {
+  try { return localStorage.getItem(`tb-archopen-${pid}`) === '1'; } catch (x) { return false; }
+}
+function setArchiveOpen(pid, open) {
+  try { if (open) localStorage.setItem(`tb-archopen-${pid}`, '1'); else localStorage.removeItem(`tb-archopen-${pid}`); } catch (x) { /* private mode */ }
+}
+const CHEVRON_RIGHT = '<svg class="chev" width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><path d="M6 4l4 4-4 4" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+const ARCHIVE_ICON = '<svg width="13" height="13" viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 3.5h11v3h-11zM3.5 6.5v6h9v-6M6.5 9h3" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+
 async function openChat(chatId) {
   navStart();
   if (!chatId) { S.view = 'empty'; render(); return; }
   S.chatId = chatId; S.view = 'chat';
+  // Opening an archived chat (link, notification) while the archive is closed opens it once; a click closes it again.
+  const opened = S.project && S.project.chats.find((c) => c.id === chatId);
+  if (opened && opened.archived) setArchiveOpen(S.project.id, true);
   [S.messages, S.turns] = await Promise.all([api(`/api/chats/${chatId}/messages?limit=200`), api(`/api/chats/${chatId}/turns`)]);
   if (seeing(chatId)) markRead(chatId);
   render();
@@ -716,7 +730,8 @@ function renderSide() {
   if (p) {
     sc.append(h(`<div class="sec">Chats <button class="ib" id="newChat" title="Nieuwe chat">+</button></div>`));
     const chatItem = (c) => {
-      const it = h(`<div class="item ${c.archived ? 'archived' : ''} ${S.view === 'chat' && S.chatId === c.id ? 'on' : ''}"><span class="lead">#</span><span class="grow" title="${esc(c.name)}">${esc(c.name)}</span>
+      const lead = c.archived ? ARCHIVE_ICON : '#';
+      const it = h(`<div class="item ${c.archived ? 'archived' : ''} ${S.view === 'chat' && S.chatId === c.id ? 'on' : ''}"><span class="lead">${lead}</span><span class="grow" title="${esc(c.name)}">${esc(c.name)}</span>
         ${busyDot(c)}${badge(c.unread)}<button class="ib more" title="Chat-opties">⋯</button></div>`);
       it.onclick = guard(() => { closeSide(true); return openChat(c.id); });
       it.querySelector('.more').onclick = (ev) => { ev.stopPropagation(); chatMenu(ev.currentTarget, c); };
@@ -725,11 +740,16 @@ function renderSide() {
     const archived = p.chats.filter((c) => c.archived);
     for (const c of p.chats.filter((x) => !x.archived)) sc.append(chatItem(c));
     if (archived.length) {
-      const open = S.showArchived || archived.some((c) => S.view === 'chat' && c.id === S.chatId);
-      const tog = h(`<button class="item archtoggle" aria-expanded="${open}"><span class="lead">${open ? '▾' : '▸'}</span><span class="grow">Gearchiveerd (${archived.length})</span></button>`);
-      tog.onclick = () => { S.showArchived = !open; renderSide(); };
+      const open = archiveOpen(p.id);
+      const tog = h(`<button class="sec archtoggle ${open ? 'open' : ''}" aria-expanded="${open}" title="${open ? 'Archief inklappen' : 'Archief uitklappen'}">
+        <span class="archhead">${CHEVRON_RIGHT}Gearchiveerd <span class="count">${archived.length}</span></span></button>`);
+      tog.onclick = () => { setArchiveOpen(p.id, !open); renderSide(); };
       sc.append(tog);
-      if (open) for (const c of archived) sc.append(chatItem(c));
+      if (open) {
+        const box = h('<div class="archlist"></div>');
+        for (const c of archived) box.append(chatItem(c));
+        sc.append(box);
+      }
     }
     sc.append(h(`<div class="sec">Bots <button class="ib" id="newBot" title="Nieuwe bot">+</button></div>`));
     if (!S.bots.length) sc.append(h(`<div class="emptyhint">Nog geen bots.</div>`));
@@ -931,9 +951,13 @@ function schedWhen(d) {
 }
 
 function archiveChatDialog(chat) {
-  dialog('Chat archiveren', `<p>Chat <b># ${esc(chat.name)}</b> archiveren? De chat blijft leesbaar onder <i>Gearchiveerd</i>, maar niemand kan er nog berichten in plaatsen; lopende bot-beurten worden gestopt. Je kunt hem later terughalen.</p>`, {
+  dialog('Chat archiveren', `<p>Chat <b># ${esc(chat.name)}</b> archiveren? De chat blijft leesbaar onder <i>Gearchiveerd</i>, maar niemand kan er nog berichten in plaatsen; lopende bot-beurten worden gestopt. Je kunt hem later terughalen. Verwijderen kan alleen bij een gearchiveerde chat.</p>`, {
     ok: 'Archiveren',
-    onOk: async () => { await api(`/api/chats/${chat.id}/archive`, { method: 'POST' }); await refreshProject(); },
+    onOk: async () => {
+      await api(`/api/chats/${chat.id}/archive`, { method: 'POST' });
+      if (S.chatId === chat.id) setArchiveOpen(S.project.id, true);  // keep the open chat visible in the sidebar
+      await refreshProject();
+    },
   });
 }
 
