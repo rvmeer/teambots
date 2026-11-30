@@ -948,7 +948,7 @@ function searchDialog() {
   if (!S.project || document.querySelector('dialog.search')) return;
   const pid = S.project.id;
   const d = dialog('Zoeken in alle chats', `
-    <input type="search" class="sq" placeholder="Zoek in berichten" autocomplete="off" maxlength="200" aria-label="Zoekterm">
+    <input type="search" class="sq" placeholder="Zoek in chattitels en berichten" autocomplete="off" maxlength="200" aria-label="Zoekterm">
     <label class="check" style="margin:10px 0 0"><input type="checkbox" class="sarch"> <span>Ook gearchiveerde chats</span></label>
     <div class="shits" role="list"></div>`);
   d.classList.add('search');
@@ -967,15 +967,15 @@ function searchDialog() {
     if (!r.hits.length) { box.innerHTML = '<div class="muted shint">Niets gevonden.</div>'; return; }
     box.innerHTML = '';
     for (const hit of r.hits) {
-      const b = h(`<button type="button" class="shit" role="listitem"><span class="shead"><b># ${esc(hit.chat)}</b>
-        <span class="muted">${esc(hit.author)} · ${esc(dateTimeOf(hit.time))}</span></span>
+      const b = h(`<button type="button" class="shit" role="listitem"><span class="shead"><b># ${markHit(hit.chat, q)}</b>
+        <span class="muted">${hit.message_id == null ? 'Chattitel' : `${esc(hit.author)} · ${esc(dateTimeOf(hit.time))}`}</span></span>
         <span class="ssnip">${markHit(hit.snippet, q)}</span></button>`);
       b.onclick = guard(async () => {
         d.close(); closeSide(true);
         if (!S.project || S.project.id !== pid) return;
         if (!chatById(hit.chat_id)) await refreshProject();
         await openChat(hit.chat_id);
-        showMessage(hit.message_id);
+        if (hit.message_id != null) showMessage(hit.message_id);
       });
       box.append(b);
     }

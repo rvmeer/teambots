@@ -429,7 +429,7 @@ class ChatMessages(Generated):
 class SearchHit(BaseModel):
     chat_id: int
     chat: str
-    message_id: int
+    message_id: Optional[int] = Field(description="Null for a chat title match; open the chat instead of a message")
     time: Optional[str]
     author: str
     snippet: str
@@ -438,7 +438,7 @@ class SearchHit(BaseModel):
 class SearchResult(Generated):
     project_id: int
     query: str
-    hits: list[SearchHit] = Field(description="Newest first")
+    hits: list[SearchHit] = Field(description="Matching chat titles first (alphabetically), then messages newest first")
 
 
 class OpenItems(Generated):
@@ -576,15 +576,19 @@ def search_data(session: Session, user: db.User, project_id: int, query: str, ch
         chats = {chat_id: access.project_chat(session, p, chat_id)}
     else:
         chats = _live_chats(session, p.id, archived=include_archived)
-    hits = []
-    if chats:
+    limit = _limit(limit, SEARCH_DEFAULT, SEARCH_MAX)
+    hits = [{"chat_id": c.id, "chat": c.name, "message_id": None, "time": None,
+             "author": "", "snippet": _snippet(c.name, query)}
+            for c in sorted(chats.values(), key=lambda c: (c.name.casefold(), c.id))
+            if query.casefold() in c.name.casefold()][:limit]
+    if chats and len(hits) < limit:
         pattern = "%" + query.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
         rows = session.exec(select(db.Message).where(
             db.Message.chat_id.in_(list(chats)), db.Message.kind == "text",
             db.Message.content.ilike(pattern, escape="\\")).order_by(db.Message.id.desc())
-            .limit(_limit(limit, SEARCH_DEFAULT, SEARCH_MAX))).all()
+            .limit(limit - len(hits))).all()
         author = _authors(session, p.id)
-        hits = [{"chat_id": m.chat_id, "chat": chats[m.chat_id].name, "message_id": m.id,
+        hits += [{"chat_id": m.chat_id, "chat": chats[m.chat_id].name, "message_id": m.id,
                  "time": db.iso_z(m.created_at), "author": author(m)["name"], "snippet": _snippet(m.content, query)}
                 for m in rows]
     return {"generated_at": db.iso_z(db.now()), "project_id": p.id, "query": query, "hits": hits}

@@ -112,8 +112,8 @@ TOOLS: dict[str, Tool] = {t.name: t for t in [
     Tool("chat_info", "Chat-info", "What one chat is for and what it delivers: its intent, its notes (e.g. merged "
          "PRs, decisions) and its results (files or links the chat keeps up to date, with the brief of each).",
          "read", ChatIdArgs, lambda s, u, a, via: v1.chat_info_data(s, u, a.project_id, a.chat_id)),
-    Tool("chats_search", "Zoeken in chats", "Search the messages of all chats in a project for a text; newest hits "
-         "first, with chat, message id, author and a snippet.", "read", SearchArgs,
+    Tool("chats_search", "Zoeken in chats", "Search chat titles and messages in a project for a text; matching titles "
+         "first (message_id is null), then messages newest first, with chat, message id, author and a snippet.", "read", SearchArgs,
          lambda s, u, a, via: v1.search_data(s, u, a.project_id, a.query, a.chat_id, a.include_archived, a.limit)),
     Tool("my_open_items", "Wat staat er voor mij open", "What waits for you: questions of bots for you, approvals for "
          "you, unread messages that name you, and bot tasks running for you. One project or all of them.", "read",

@@ -258,6 +258,61 @@ def test_time_helpers():
     assert db.naive_utc(t) == datetime(2026, 11, 25, 12, 0, 0, 123) and db.iso_z(None) is None
 
 
+def test_search_finds_empty_chat_titles_before_messages_and_limits_combined_hits(login):
+    ralf, koen, pid, chat = _project(login)
+    with Session(db.get_engine()) as s:
+        title = db.Chat(project_id=pid, name="Releaseplanning")
+        s.add(title)
+        s.add(db.Message(chat_id=chat, content="De releaseplanning staat klaar"))
+        s.commit()
+        title_id = title.id
+
+    url = f"/api/v1/projects/{pid}/search"
+    response = koen.get(url, params={"q": "  RELEASEPLAN  "})
+    assert response.status_code == 200
+    title_hit, message_hit = response.json()["hits"]
+    assert title_hit == {"chat_id": title_id, "chat": "Releaseplanning", "message_id": None,
+                         "time": None, "author": "", "snippet": "Releaseplanning"}
+    assert message_hit["chat_id"] == chat and message_hit["message_id"] is not None
+    assert "releaseplanning" in message_hit["snippet"]
+    assert koen.get(url, params={"q": "releaseplan", "limit": 1}).json()["hits"] == [title_hit]
+    assert koen.get(url, params={"q": "releaseplan", "chat_id": title_id}).json()["hits"] == [title_hit]
+
+
+def test_search_title_matches_respect_project_access_archiving_and_deletion(login):
+    ralf, koen, pid, _ = _project(login)
+    other = ralf.post("/api/projects", json={"name": "Ander"}).json()["id"]
+    with Session(db.get_engine()) as s:
+        archived = db.Chat(project_id=pid, name="Planning archief", archived_at=db.now())
+        s.add_all([archived, db.Chat(project_id=pid, name="Planning verwijderd", deleted_at=db.now()),
+                   db.Chat(project_id=other, name="Planning elders")])
+        s.commit()
+        archived_id = archived.id
+
+    url = f"/api/v1/projects/{pid}/search"
+    assert koen.get(url, params={"q": "planning"}).json()["hits"] == []
+    hits = koen.get(url, params={"q": "planning", "include_archived": True}).json()["hits"]
+    assert [h["chat_id"] for h in hits] == [archived_id]
+    assert koen.get(f"/api/v1/projects/{other}/search", params={"q": "planning"}).status_code == 404
+    assert login("outsider@ict.nl").get(url, params={"q": "planning"}).status_code == 404
+
+
+def test_search_treats_wildcards_in_titles_and_messages_as_literal_text(login):
+    ralf, _, pid, chat = _project(login)
+    with Session(db.get_engine()) as s:
+        title = db.Chat(project_id=pid, name="Release 100%_\\klaar")
+        s.add_all([title, db.Chat(project_id=pid, name="Release 100 procent klaar"),
+                   db.Message(chat_id=chat, content="100%_\\klaar"),
+                   db.Message(chat_id=chat, content="100 procent klaar")])
+        s.commit()
+        title_id = title.id
+
+    for query in ("%", "_", "\\"):
+        hits = ralf.get(f"/api/v1/projects/{pid}/search", params={"q": query}).json()["hits"]
+        assert [h["chat_id"] for h in hits] == [title_id, chat]
+        assert hits[0]["message_id"] is None and hits[1]["message_id"] is not None
+
+
 def test_agents_find_the_api_without_being_told(client):
     from app.api import discovery
     from app.api.v1 import ITEM_FIELDS
