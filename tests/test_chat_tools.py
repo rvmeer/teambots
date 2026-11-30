@@ -59,7 +59,9 @@ def test_bot_posts_in_another_chat_and_starts_a_bot_there(login, agent_env):
     other = a.post(f"/api/projects/{pid}/chats", json={"name": "ontwerp"}).json()["id"]
     make_bot(a, pid, "Dev")
     make_bot(a, pid, "Ops")
-    _post(a, chat, "@dev " + tool("post_chat", chat="ontwerp", text="Samenvatting: klaar. @ops kijk even"))
+    # \u0040 keeps @ops out of the person's own message (else it starts Ops here too); the model reads "@ops"
+    _post(a, chat, "@dev " + tool("post_chat", chat="ontwerp", text="Samenvatting: klaar. @ops kijk even")
+          .replace("@ops", "\\u0040ops"))
     reply = wait_for(lambda: bot_texts(a, chat))[0]
     assert "geplaatst in" in reply and "gestart: @ops" in reply
     posted = wait_for(lambda: [m for m in a.get(f"/api/chats/{other}/messages").json()
