@@ -70,6 +70,8 @@ def test_delete_chat(login):
     other = b.post(f"/api/projects/{pid}/chats", json={"name": "weg"}).json()["id"]
     assert a.post(f"/api/chats/{other}/messages", json={"content": "hoi"}).status_code == 200
     assert c.delete(f"/api/chats/{other}").status_code == 404  # outsider
+    assert b.delete(f"/api/chats/{other}").status_code == 409  # archive first
+    assert b.post(f"/api/chats/{other}/archive").status_code == 200
     assert b.delete(f"/api/chats/{other}").json() == {"ok": True}
     assert [x["name"] for x in a.get(f"/api/projects/{pid}/chats").json()] == ["algemeen"]
     assert [x["name"] for x in a.get(f"/api/projects/{pid}").json()["chats"]] == ["algemeen"]
@@ -82,8 +84,13 @@ def test_delete_chat(login):
 def test_only_creator_or_owner_deletes_chat(login):
     (a, b, c), pid, _ = setup_project(login, "a@ict.nl", "b@ict.nl", "c@ict.nl")  # a is owner
     by_b = b.post(f"/api/projects/{pid}/chats", json={"name": "van-b"}).json()
-    assert by_b["can_delete"] is True
+    assert by_b["can_delete"] is False  # active chats can't be deleted, not even by their creator
     by_b2 = b.post(f"/api/projects/{pid}/chats", json={"name": "ook-van-b"}).json()["id"]
+    flags = {x["name"]: x["can_delete"] for x in a.get(f"/api/projects/{pid}").json()["chats"]}
+    assert flags == {"algemeen": False, "van-b": False, "ook-van-b": False}
+    assert b.delete(f"/api/chats/{by_b['id']}").status_code == 409
+    for ch in a.get(f"/api/projects/{pid}/chats").json():
+        assert c.post(f"/api/chats/{ch['id']}/archive").status_code == 200
     flags = {x["name"]: x["can_delete"] for x in c.get(f"/api/projects/{pid}/chats").json()}
     assert flags == {"algemeen": False, "van-b": False, "ook-van-b": False}
     flags = {x["name"]: x["can_delete"] for x in a.get(f"/api/projects/{pid}").json()["chats"]}

@@ -14,5 +14,5 @@
 - **"Altijd toestaan"** op een kaart onthoudt de keuze per bot en chat; voor tools van niveau `always` ook per persoon (`app/agent.py`, `app/tools.py`).
 - Per persoon per bot: **"Mijn pushes naar feature-branches automatisch toestaan"**. Een push naar `main`/`master` vraagt altijd, zonder knop "Altijd toestaan".
 - Beurten die via spraak starten vragen nooit om goedkeuring ([spraak](../specs/spraak.md)).
-- `TB_APPROVALS=1` zet goedkeuringen aan; standaard (code) uit, in productie aan. *Open punt: definitieve standaard.*
+- `TB_APPROVALS=1` zet goedkeuringen aan; standaard uit, sinds 30-11-2026 ook in productie (besluit Koen: de kaarten voor scm_api-schrijfacties hielden het werk op).
 - Een coding-bot wacht op een kaart via de MCP-bridge; `MCP_TOOL_TIMEOUT` is verhoogd zodat een late klik nog telt.

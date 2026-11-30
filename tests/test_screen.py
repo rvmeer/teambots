@@ -48,7 +48,7 @@ class FakeSandbox:
                       "snapshot": "- button \"Inloggen\""}
         return ExecResult(json.dumps({"ok": True, **answer}) + "\n", 0)
 
-    async def read_file(self, project_id, path):
+    async def read_file(self, project_id, path, shared=False):
         return self.files[path]
 
     def screen(self, project_id):

@@ -82,8 +82,13 @@ def project_chat(session: Session, project: db.Project, chat_id: int | None, wha
     return chat
 
 
+def may_use_bot(bot: db.Bot, user_id: int | None) -> bool:
+    """A project bot is for every member; a personal bot only for its owner (seeing, setting, addressing)."""
+    return bot.owner_user_id is None or bot.owner_user_id == user_id
+
+
 def member_bot(session: Session, user: db.User, bot_id: int) -> tuple[db.Bot, db.Project]:
     bot = session.get(db.Bot, bot_id)
-    if bot is None or bot.deleted_at is not None:
+    if bot is None or bot.deleted_at is not None or not may_use_bot(bot, user.id):
         raise HTTPException(404, "Bot niet gevonden")
     return bot, member_project(session, user, bot.project_id)

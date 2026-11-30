@@ -134,7 +134,9 @@ info = {"prompt": prompt, "resume": opt("--resume"), "model": opt("--model"),
         "conf": conf, "sid": sid, "tasks": os.environ.get("CLAUDE_CODE_ENABLE_TODO_TOOLS"),
         "mcp_timeout": os.environ.get("MCP_TOOL_TIMEOUT"),
         "chat": os.environ.get("TB_CHAT_ID"), "handle": os.environ.get("TB_BOT_HANDLE"),
-        "worktree_rule": "tb-worktree" in opt("--append-system-prompt")}
+        "worktree_rule": "tb-worktree" in opt("--append-system-prompt"),
+        "hook": json.load(open(opt("--settings")))["hooks"]["PreToolUse"][0]["hooks"][0]["command"]}
+info["hook_src"] = open(info["hook"].split()[1]).read()  # the turn's folder is gone once it ends
 out({"type": "result", "subtype": "success", "is_error": False, "session_id": sid, "result": "KLAAR " + json.dumps(info)})
 '''
 
@@ -162,7 +164,7 @@ def _result(text):
     return json.loads(text[6:])
 
 
-def test_coding_bot_runs_claude_code_and_resumes(login, fake_claude):
+def test_coding_bot_runs_claude_code_and_resumes(login, fake_claude, tmp_path):
     from app import bridge
     (a,), pid, chat = setup_project(login, "a@ict.nl")
     _coder(a, pid)
@@ -175,12 +177,30 @@ def test_coding_bot_runs_claude_code_and_resumes(login, fake_claude):
     assert int(first["mcp_timeout"]) >= 60 * 60 * 1000  # waiting for a person's approval must not time out
     assert first["foundry"] == "1" and first["base"].endswith(":8091/anthropic") and first["key"] == "tbt_"
     assert first["chat"] == str(chat) and first["handle"] == "coder" and first["worktree_rule"]
+    _check_no_wait_hook(first["hook"], first["hook_src"], tmp_path)
     steps = [m for m in messages(a, chat) if m["kind"] == "step" and not m["meta"].get("note")]
     assert steps and steps[0]["meta"]["tool"] == "Bash" and steps[0]["meta"]["output"] == "a.txt"
     assert bridge._turns == {}  # the turn's token is revoked
     a.post(f"/api/chats/{chat}/messages", json={"content": "@coder en nu tests"})
     second = _result(wait_for(lambda: len(bot_texts(a, chat)) == 2 and bot_texts(a, chat))[1])
     assert second["resume"] == first["sid"] and "en nu tests" in second["prompt"]
+
+
+def _check_no_wait_hook(command, source, tmp_path):
+    """The PreToolUse hook refuses long waits (a bot waiting for a build hangs for everyone) and allows the rest."""
+    import json
+    import shlex
+    import subprocess
+
+    python, path, *args = shlex.split(command)
+    (tmp_path / "no_wait.py").write_text(source)
+
+    def decide(cmd):
+        out = subprocess.run([python, str(tmp_path / "no_wait.py"), *args], input=json.dumps({"tool_name": "Bash", "tool_input": {"command": cmd}}),
+                             capture_output=True, text=True, check=True).stdout
+        return json.loads(out)["hookSpecificOutput"]["permissionDecision"] if out.strip() else "allow"
+    assert decide("sleep 420") == decide("ls && sleep 5m") == decide("timeout 200 tail -f /dev/null") == "deny"
+    assert decide("sleep 2; pytest -x") == decide("tail -f app.log") == "allow"
 
 
 def test_auto_approve_skips_permission_prompts(login, fake_claude):
@@ -466,6 +486,7 @@ def test_delete_chat_api_cleans_up_its_worktree(login, tmp_path):
     _git("clone", "-q", str(origin), str(ws / "repos" / "app"))
     path = _tb_worktree(ws, chat2, "app").stdout.strip()
     assert os.path.isdir(path)
+    assert a.post(f"/api/chats/{chat2}/archive").status_code == 200
     assert a.delete(f"/api/chats/{chat2}").status_code == 200
     wait_for(lambda: not os.path.exists(path))
 

@@ -36,8 +36,8 @@ class WorkItemIn(BaseModel):
 
 
 def can_delete(session: Session, c: db.Chat, user: db.User) -> bool:
-    """Only whoever added the chat, or an owner of the project, may delete it."""
-    return c.created_by == user.id or access.is_owner(session, user, c.project_id)
+    """Only an archived chat can be deleted, and only by whoever added it or an owner of the project."""
+    return c.archived_at is not None and (c.created_by == user.id or access.is_owner(session, user, c.project_id))
 
 
 def mention_filter(user: db.User, chat_ids: list[int], unread_only: bool = True) -> list:
@@ -73,7 +73,10 @@ def live_turns(session: Session, chat_ids: list[int]) -> dict[int, list[int]]:
 
 def chat_out(session: Session, c: db.Chat, user: db.User, unread: int = 0, live: list[int] | None = None,
              owner: bool | None = None, items: list[dict] | None = None) -> dict:
-    deletable = (c.created_by == user.id or owner) if owner is not None else can_delete(session, c, user)
+    if owner is not None:
+        deletable = c.archived_at is not None and (c.created_by == user.id or owner)
+    else:
+        deletable = can_delete(session, c, user)
     if items is None:
         items = workitems.chat_items(session, [c.id]).get(c.id, [])
     return {"id": c.id, "name": c.name, "created_by": c.created_by, "archived": c.archived_at is not None,
@@ -127,8 +130,10 @@ def rename_chat(chat_id: int, body: ChatIn, user: db.User = Depends(current_user
 @router.delete("/chats/{chat_id}")
 async def delete_chat(chat_id: int, user: db.User = Depends(current_user), session: Session = Depends(db.get_session)):
     """Soft delete, like bots: the chat disappears for everyone; its messages stay in the database.
-    Only whoever added the chat, or an owner of the project, may delete it."""
+    Only an archived chat, and only by whoever added it or an owner of the project."""
     c, p = access.member_chat(session, user, chat_id)
+    if c.archived_at is None:
+        raise HTTPException(409, "Archiveer de chat eerst; alleen een gearchiveerde chat kan verwijderd worden")
     if not can_delete(session, c, user):
         raise HTTPException(403, "Alleen wie de chat heeft toegevoegd of een eigenaar van het project mag deze chat verwijderen")
     c.deleted_at = db.now()

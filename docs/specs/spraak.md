@@ -10,6 +10,9 @@ Praten met een bot in een chat, als een telefoongesprek. Code: `app/voice.py`, `
 - **Delegatie = gewone beurt**: wat de persoon zei wordt hun bericht `@bot …` in de chat (🎙, `meta.via.client = "spraak"`; de bot ziet "(via spraak)"). De bot draait een normale beurt met eigen model, tools en chatgeschiedenis. Het laatste tekstbericht van die beurt gaat terug naar GPT-Live (`session.commentary.append`, max ~1800 tekens; langer: "het volledige antwoord staat in de chat") en wordt uitgesproken. Er zit dus geen extra model tussen; GPT-Live is alleen mond en oren.
 - **Zonder goedkeuring**: beurten die door spraak starten (`Turn.voice`) vragen nooit om goedkeuring, ook niet met `TB_APPROVALS=1` en ook niet voor pushes naar main (besluit Koen, 27-11-2026: wie praat kan niet klikken). Coding-bots draaien dan met `--dangerously-skip-permissions`.
 - **Ophangen** stopt de verbinding, niet de beurten die al lopen: hun antwoord komt gewoon in de chat.
+- **Ophangen via spraak**: een korte laatste zin als "hang maar op" of "stop het gesprek" (max 8 woorden, `voice.wants_hangup`) beëindigt het gesprek: GPT-Live zegt "Tot ziens!", na 3 s sluit de app de sessie en de balk verdwijnt. Een langere zin die over ophangen gaat telt niet. GPT-Live krijgt bij client-delegatie geen functies, dus de app luistert zelf mee op het transcript; zo'n zin wordt nooit een bot-beurt.
+- **Geen transcript**: delegeert GPT-Live zonder dat er tekst van de persoon binnenkomt (max 4 s wachten), dan vraagt het om te herhalen; de bot krijgt geen lege opdracht.
+- **Balk**: niveaumeter 🎤▮▮▮▯▯ (tooltip: naam van de microfoon) en meldingen bij geen geluid, microfoon uit, geluid uit in de browser of geen antwoord binnen 10 s.
 - Wat GPT-Live zelf zegt zonder te delegeren (smalltalk) komt niet in de chat.
 
 ## Techniek

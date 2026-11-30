@@ -85,6 +85,8 @@ async def _lifespan(app: FastAPI):
     sync_task = asyncio.create_task(workitems.sync_loop())
     from .schedules import loop as planner_loop
     planner = asyncio.create_task(planner_loop())  # planned tasks; safe in more than one process (claim)
+    from . import prwatch
+    pr_watcher = asyncio.create_task(prwatch.loop())  # wakes bots when their PR is merged or its build fails
     bridge_server = None
     if os.environ.get("TB_BRIDGE") == "1":  # on the VM; the port is published on the tb-sandbox gateway only
         import uvicorn
@@ -98,6 +100,7 @@ async def _lifespan(app: FastAPI):
     task.cancel()
     sync_task.cancel()
     planner.cancel()
+    pr_watcher.cancel()
     if bridge_server is not None:
         bridge_server.should_exit = True
         await bridge_task

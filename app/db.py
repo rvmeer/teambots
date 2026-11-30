@@ -49,6 +49,7 @@ class UserToken(SQLModel, table=True):
     provider: str  # "azure-devops"
     refresh_token_enc: str
     account: str = ""  # the person's login at the provider, where it differs from TeamBots (GitHub)
+    host: str = ""  # GitHub: "" is github.com, else a GHE host such as ictgroup.ghe.com (github_auth)
     updated_at: datetime = Field(default_factory=now)
 
 
@@ -69,6 +70,7 @@ class Project(SQLModel, table=True):
     max_parallel_coding: Optional[int] = None  # coding runs at the same time; None follows the advice (coding.py)
     auto_mention: bool = False  # a message without @ gets one when the router model is sure enough (router.py)
     voice_beta: bool = False  # talk to bots through GPT-Live (voice.py); set by TeamBots admins
+    github_models_org: Optional[str] = None  # GitHub Models calls billed to this organisation (llm.py); owner sets it
     ssh_host_key: str = ""  # public host key of the project computer's sshd (ssh_keys.py), for known_hosts
 
 
@@ -128,6 +130,9 @@ class Bot(SQLModel, table=True):
     engine: str = ""    # for kind "coding": "claude-code"
     # Bots from before skills existed get every skill of the project once (skills.migrate); a new bot starts without.
     skills_pending_all: bool = False
+    # A personal bot: only this person sees, sets and addresses it, and it runs on their own GitHub account
+    # (GitHub models, besluit 031). None: a project bot, for everyone and paid by the project.
+    owner_user_id: Optional[int] = Field(default=None, foreign_key="user.id")
     deleted_at: Optional[datetime] = None
     created_at: datetime = Field(default_factory=now)
 
@@ -479,6 +484,26 @@ class ChatWorkItem(SQLModel, table=True):
     created_at: datetime = Field(default_factory=now)
 
 
+class PrWatch(SQLModel, table=True):
+    """A pull request a bot created or set autocomplete on (prwatch.py): TeamBots wakes the bot in its chat when the
+    PR is merged or its build fails, so the bot never has to wait for it in its turn."""
+    id: Optional[int] = Field(default=None, primary_key=True)
+    project_id: int = Field(foreign_key="project.id", index=True)
+    chat_id: int = Field(foreign_key="chat.id", index=True)
+    bot_id: int = Field(foreign_key="bot.id")
+    user_id: int = Field(foreign_key="user.id")  # whose token reads the PR; the wake-up message is theirs
+    provider: str  # Project.scm_provider
+    repo: str = ""
+    pr_id: int
+    url: str = ""
+    seen: list = Field(default_factory=list, sa_column=Column(JSON))  # events already reported, e.g. "build:123"
+    wakes: int = 0
+    sync_error: str = ""
+    synced_at: Optional[datetime] = None
+    done_at: Optional[datetime] = None  # merged, abandoned, given up: no longer followed
+    created_at: datetime = Field(default_factory=now)
+
+
 class Schedule(SQLModel, table=True):
     """A planned task (schedules.py): at the planned moment the app posts `content` in the chat as the person who
     created it, with @handle of the bot in front, and the bot starts as if that person had typed it."""
@@ -541,10 +566,11 @@ _ADDED_COLUMNS = {"membership": {"handle": "VARCHAR NOT NULL DEFAULT ''",
                                  "description": "VARCHAR NOT NULL DEFAULT ''"},
                   "bot": {"kind": "VARCHAR NOT NULL DEFAULT 'chat'", "engine": "VARCHAR NOT NULL DEFAULT ''",
                           # existing bots get 1: they receive all skills once (skills.migrate)
-                          "skills_pending_all": "BOOLEAN NOT NULL DEFAULT 1"},
+                          "skills_pending_all": "BOOLEAN NOT NULL DEFAULT 1",
+                          "owner_user_id": "INTEGER"},
                   "project": {"memory_gb": "INTEGER NOT NULL DEFAULT 2", "max_parallel_coding": "INTEGER",
                               "auto_mention": "BOOLEAN NOT NULL DEFAULT 0",
-                              "voice_beta": "BOOLEAN NOT NULL DEFAULT 0",
+                              "voice_beta": "BOOLEAN NOT NULL DEFAULT 0", "github_models_org": "VARCHAR",
                               "ssh_host_key": "VARCHAR NOT NULL DEFAULT ''"},
                   "chat": {"deleted_at": "DATETIME", "created_by": "INTEGER", "archived_at": "DATETIME"},
                   "turn": {"progress": "JSON", "waiting_for": "VARCHAR NOT NULL DEFAULT ''", "task_by": "INTEGER",
@@ -554,7 +580,7 @@ _ADDED_COLUMNS = {"membership": {"handle": "VARCHAR NOT NULL DEFAULT ''",
                            "model": "VARCHAR NOT NULL DEFAULT ''", "instructions_hash": "VARCHAR NOT NULL DEFAULT ''",
                            "agents_md_hash": "VARCHAR NOT NULL DEFAULT ''",
                            "otel_trace_id": "VARCHAR NOT NULL DEFAULT ''", "error": "VARCHAR NOT NULL DEFAULT ''"},
-                  "usertoken": {"account": "VARCHAR NOT NULL DEFAULT ''"},
+                  "usertoken": {"account": "VARCHAR NOT NULL DEFAULT ''", "host": "VARCHAR NOT NULL DEFAULT ''"},
                   "mcpaudit": {"oauth_grant_id": "INTEGER"}}
 
 

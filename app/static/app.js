@@ -4,7 +4,7 @@
 
 const S = {
   me: null, config: {}, projects: [], project: null, bots: [], chatId: null, messages: [], turns: [],
-  view: 'empty', models: null, es: null, showArchived: false,
+  view: 'empty', models: null, es: null,
   workOpen: {}, // turn id -> whether its "Stappen" are open, once someone clicked them
   stepOpen: {}, // step message id -> scroll positions of its Invoer/Uitvoer, while it is unfolded
 };
@@ -334,10 +334,24 @@ function firstChatId() {
   return c && c.id;
 }
 
+// Whether the "Gearchiveerd" list in the sidebar is open: only the person's own click decides, kept per project.
+// Closed by default.
+function archiveOpen(pid) {
+  try { return localStorage.getItem(`tb-archopen-${pid}`) === '1'; } catch (x) { return false; }
+}
+function setArchiveOpen(pid, open) {
+  try { if (open) localStorage.setItem(`tb-archopen-${pid}`, '1'); else localStorage.removeItem(`tb-archopen-${pid}`); } catch (x) { /* private mode */ }
+}
+const CHEVRON_RIGHT = '<svg class="chev" width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><path d="M6 4l4 4-4 4" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+const ARCHIVE_ICON = '<svg width="13" height="13" viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 3.5h11v3h-11zM3.5 6.5v6h9v-6M6.5 9h3" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+
 async function openChat(chatId) {
   navStart();
   if (!chatId) { S.view = 'empty'; render(); return; }
   S.chatId = chatId; S.view = 'chat';
+  // Opening an archived chat (link, notification) while the archive is closed opens it once; a click closes it again.
+  const opened = S.project && S.project.chats.find((c) => c.id === chatId);
+  if (opened && opened.archived) setArchiveOpen(S.project.id, true);
   [S.messages, S.turns] = await Promise.all([api(`/api/chats/${chatId}/messages?limit=200`), api(`/api/chats/${chatId}/turns`)]);
   if (seeing(chatId)) markRead(chatId);
   render();
@@ -672,7 +686,17 @@ function renderAuth() {
   return el;
 }
 
+// Rebuilding the sidebar replaces #sideScroll; keep its scroll position so the list doesn't jump
+// (new badges, busy bots, or opening/closing the archive while scrolled down).
 function renderSide() {
+  const prev = $('#sideScroll');
+  const top = prev ? prev.scrollTop : 0;
+  buildSide();
+  const sc = $('#sideScroll');
+  if (sc && top) sc.scrollTop = top;
+}
+
+function buildSide() {
   const side = $('#side');
   const p = S.project;
   syncUnread();
@@ -718,7 +742,8 @@ function renderSide() {
   if (p) {
     sc.append(h(`<div class="sec">Chats <button class="ib" id="newChat" title="Nieuwe chat">+</button></div>`));
     const chatItem = (c) => {
-      const it = h(`<div class="item ${c.archived ? 'archived' : ''} ${S.view === 'chat' && S.chatId === c.id ? 'on' : ''}"><span class="lead">#</span><span class="grow" title="${esc(c.name)}">${esc(c.name)}</span>
+      const lead = c.archived ? ARCHIVE_ICON : '#';
+      const it = h(`<div class="item ${c.archived ? 'archived' : ''} ${S.view === 'chat' && S.chatId === c.id ? 'on' : ''}"><span class="lead">${lead}</span><span class="grow" title="${esc(c.name)}">${esc(c.name)}</span>
         ${busyDot(c)}${badge(c.unread)}<button class="ib more" title="Chat-opties">⋯</button></div>`);
       it.onclick = guard(() => { closeSide(true); return openChat(c.id); });
       it.querySelector('.more').onclick = (ev) => { ev.stopPropagation(); chatMenu(ev.currentTarget, c); };
@@ -727,17 +752,31 @@ function renderSide() {
     const archived = p.chats.filter((c) => c.archived);
     for (const c of p.chats.filter((x) => !x.archived)) sc.append(chatItem(c));
     if (archived.length) {
-      const open = S.showArchived || archived.some((c) => S.view === 'chat' && c.id === S.chatId);
-      const tog = h(`<button class="item archtoggle" aria-expanded="${open}"><span class="lead">${open ? '▾' : '▸'}</span><span class="grow">Gearchiveerd (${archived.length})</span></button>`);
-      tog.onclick = () => { S.showArchived = !open; renderSide(); };
-      sc.append(tog);
-      if (open) for (const c of archived) sc.append(chatItem(c));
+      const open = archiveOpen(p.id);
+      const tog = h(`<button class="sec archtoggle ${open ? 'open' : ''}" aria-expanded="${open}" title="${open ? 'Archief inklappen' : 'Archief uitklappen'}">
+        <span class="archhead">${CHEVRON_RIGHT}Gearchiveerd <span class="count">${archived.length}</span></span></button>`);
+      const box = h(`<div class="archlist" ${open ? '' : 'hidden'}></div>`);
+      for (const c of archived) box.append(chatItem(c));
+      // Toggle in place (no rebuild) and keep the header under the mouse: closing near the bottom makes
+      // the browser clamp scrollTop, so correct by how far the header moved.
+      tog.onclick = () => {
+        const now = box.hidden;
+        const before = tog.getBoundingClientRect().top;
+        box.hidden = !now;
+        tog.classList.toggle('open', now);
+        tog.setAttribute('aria-expanded', String(now));
+        tog.title = now ? 'Archief inklappen' : 'Archief uitklappen';
+        setArchiveOpen(p.id, now);
+        sc.scrollTop += tog.getBoundingClientRect().top - before;
+      };
+      sc.append(tog, box);
     }
     sc.append(h(`<div class="sec">Bots <button class="ib" id="newBot" title="Nieuwe bot">+</button></div>`));
     if (!S.bots.length) sc.append(h(`<div class="emptyhint">Nog geen bots.</div>`));
     for (const bot of S.bots) {
       const it = h(`<div class="item"><span class="av bot" style="width:20px;height:20px;font-size:10px">${initials(bot.name)}</span>
-        <span class="grow">${esc(bot.name)} <span class="muted">@${esc(bot.handle)}</span></span></div>`);
+        <span class="grow">${esc(bot.name)} <span class="muted">@${esc(bot.handle)}${bot.personal ? ' · van jou' : ''}</span></span></div>`);
+      if (bot.personal) it.title = 'Persoonlijke bot: alleen jij ziet en spreekt hem aan, op je eigen GitHub-account';
       it.onclick = () => botDialog(bot);
       sc.append(it);
     }
@@ -933,9 +972,13 @@ function schedWhen(d) {
 }
 
 function archiveChatDialog(chat) {
-  dialog('Chat archiveren', `<p>Chat <b># ${esc(chat.name)}</b> archiveren? De chat blijft leesbaar onder <i>Gearchiveerd</i>, maar niemand kan er nog berichten in plaatsen; lopende bot-beurten worden gestopt. Je kunt hem later terughalen.</p>`, {
+  dialog('Chat archiveren', `<p>Chat <b># ${esc(chat.name)}</b> archiveren? De chat blijft leesbaar onder <i>Gearchiveerd</i>, maar niemand kan er nog berichten in plaatsen; lopende bot-beurten worden gestopt. Je kunt hem later terughalen. Verwijderen kan alleen bij een gearchiveerde chat.</p>`, {
     ok: 'Archiveren',
-    onOk: async () => { await api(`/api/chats/${chat.id}/archive`, { method: 'POST' }); await refreshProject(); },
+    onOk: async () => {
+      await api(`/api/chats/${chat.id}/archive`, { method: 'POST' });
+      if (S.chatId === chat.id) setArchiveOpen(S.project.id, true);  // keep the open chat visible in the sidebar
+      await refreshProject();
+    },
   });
 }
 
@@ -1013,7 +1056,7 @@ function renderMessages() {
     }
     if (m.kind === 'step' || m.kind === 'approval' || m.kind === 'relogin' || m.kind === 'secret_request') {
       if (workTurn !== m.turn_id || !work) {
-        const wrap = h(`<div class="msg bot"><div class="who"><span class="av bot">${initials(m.author.name)}</span>${esc(m.author.name)}<time>${timeOf(m.created_at)}</time></div><div class="body"></div></div>`);
+        const wrap = h(`<div class="msg bot"><div class="who"><span class="av bot">${initials(m.author.name)}</span>${esc(m.author.name)}${ownerTag(m.author)}<time>${timeOf(m.created_at)}</time></div><div class="body"></div></div>`);
         work = h(`<details class="work"><summary><span class="tn">Stappen</span><span class="muted" data-n></span></summary><div class="steps"></div></details>`);
         wrap.querySelector('.body').append(work);
         col.append(wrap);
@@ -1122,7 +1165,7 @@ function renderMessage(m) {
   const isBot = m.author.type === 'bot';
   const mine = !isBot && m.author.id === S.me.id;
   const el = h(`<div data-mid="${m.id}" class="msg ${isBot ? 'bot' : 'user'} ${mine ? 'mine' : ''} ${m.kind === 'error' ? 'error' : ''} ${!mine && mentionsMe(m.content) ? 'tome' : ''}">
-    <div class="who"><span class="av ${isBot ? 'bot' : ''}">${initials(m.author.name)}</span>${esc(m.author.name)}${m.meta && m.meta.via && m.meta.via.client === 'spraak' ? ' <span class="muted" title="Ingesproken">🎙</span>' : ''}${m.meta && m.meta.schedule && m.meta.schedule.description ? ` <span class="muted" title="Geplande opdracht ${m.meta.schedule.id}: ${esc(m.meta.schedule.description)}">🕒 gepland</span>` : ''}<time>${timeOf(m.created_at)}</time></div>
+    <div class="who"><span class="av ${isBot ? 'bot' : ''}">${initials(m.author.name)}</span>${esc(m.author.name)}${ownerTag(m.author)}${m.meta && m.meta.via && m.meta.via.client === 'spraak' ? ' <span class="muted" title="Ingesproken">🎙</span>' : ''}${m.meta && m.meta.schedule && m.meta.schedule.description ? ` <span class="muted" title="Geplande opdracht ${m.meta.schedule.id}: ${esc(m.meta.schedule.description)}">🕒 gepland</span>` : ''}${m.meta && m.meta.pr_watch ? ` <span class="muted" title="Automatisch bericht: TeamBots volgt PR ${esc(String(m.meta.pr_watch.pr))} voor de bot">🔔 PR</span>` : ''}<time>${timeOf(m.created_at)}</time></div>
     <div class="body"></div></div>`);
   el.querySelector('.body').innerHTML = md(m.content);
   markAutoMention(el, m);
@@ -1227,28 +1270,45 @@ function pickVoiceBot(anchor, text) {
 }
 
 async function startVoice(bot) {
+  // The AudioContext is made right away, inside the click: made after the microphone prompt it can start
+  // "suspended" (autoplay rules), and then the microphone is never read and nothing is played.
+  const ctx = new AudioContext();
   try {
     V.stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
-  } catch (e) { toast('Geen toegang tot de microfoon', true); return; }
-  V.ctx = new AudioContext();
-  await V.ctx.audioWorklet.addModule(URL.createObjectURL(new Blob([MIC_WORKLET], { type: 'text/javascript' })));
-  const src = V.ctx.createMediaStreamSource(V.stream);
-  const node = new AudioWorkletNode(V.ctx, 'tb-mic');
-  src.connect(node);
-  Object.assign(V, { bot, chatId: S.chatId, next: 0, status: 'verbinden…', heard: '', said: '' });
+  } catch (e) { ctx.close(); toast('Geen toegang tot de microfoon', true); return; }
+  V.ctx = ctx;
+  await ctx.resume();
+  await ctx.audioWorklet.addModule(URL.createObjectURL(new Blob([MIC_WORKLET], { type: 'text/javascript' })));
+  const src = ctx.createMediaStreamSource(V.stream);
+  const node = new AudioWorkletNode(ctx, 'tb-mic');
+  // A node that leads nowhere may not be processed; a muted path to the speakers keeps the worklet running.
+  const mute = ctx.createGain(); mute.gain.value = 0;
+  src.connect(node); node.connect(mute); mute.connect(ctx.destination);
+  Object.assign(V, { bot, chatId: S.chatId, next: 0, status: 'verbinden…', heard: '', said: '', started: Date.now(), loudAt: 0, heardAt: 0, chunks: 0 });
   const ws = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/api/chats/${S.chatId}/voice/ws?bot=${bot.id}`);
   ws.binaryType = 'arraybuffer';
   V.ws = ws;
-  node.port.onmessage = (ev) => { if (ws.readyState === 1) ws.send(ev.data); };
+  node.port.onmessage = (ev) => {
+    const pcm = new Int16Array(ev.data); let peak = 0;
+    for (let i = 0; i < pcm.length; i += 8) peak = Math.max(peak, Math.abs(pcm[i]));
+    V.chunks += 1; V.level = Math.max(peak, (V.level || 0) * 0.7); if (peak > 1500) V.loudAt = Date.now();
+    if (ws.readyState === 1) ws.send(ev.data);
+  };
+  V.timer = setInterval(renderVoiceBar, 1000);
   ws.onmessage = (ev) => {
     if (typeof ev.data !== 'string') { playVoice(ev.data); return; }
     const e = JSON.parse(ev.data);
     if (e.type === 'ready') V.status = 'luistert';
-    else if (e.type === 'heard') { V.heard = (V.heard + e.delta).slice(-160); V.said = ''; }
-    else if (e.type === 'said') V.said = (V.said + e.delta).slice(-160);
+    else if (e.type === 'heard') { V.heard = (V.heard + e.delta).slice(-160); V.said = ''; V.heardAt = Date.now(); }
+    else if (e.type === 'said') { V.said = (V.said + e.delta).slice(-160); V.heardAt = 0; }
     else if (e.type === 'working') V.status = `${bot.name} is bezig…`;
     else if (e.type === 'answered') V.status = 'luistert';
     else if (e.type === 'error') toast(e.message || 'Fout bij spraak', true);
+    else if (e.type === 'hangup') { // hung up by voice: let the goodbye finish playing, then close as the button does
+      V.status = 'opgehangen'; const ctx = V.ctx; const left = ctx ? Math.max(0, V.next - ctx.currentTime) : 0;
+      if (V.ws === ws) V.ws = null;
+      setTimeout(() => { V.ws = ws; stopVoice(); toast('Opgehangen'); }, Math.min(left, 5) * 1000);
+    }
     renderVoiceBar();
   };
   ws.onclose = (ev) => {
@@ -1271,6 +1331,7 @@ function stopVoice() {
   const ws = V.ws; V.ws = null;
   if (ws) { try { ws.send(JSON.stringify({ type: 'stop' })); } catch (e) { /* closed */ } ws.close(); }
   if (V.stream) V.stream.getTracks().forEach((t) => t.stop());
+  clearInterval(V.timer);
   if (V.ctx) V.ctx.close();
   Object.assign(V, { ctx: null, stream: null, bot: null, chatId: null });
   renderVoiceUi();
@@ -1289,10 +1350,22 @@ function renderVoiceBar() {
   let bar = $('#voicebar');
   if (!V.ws) { if (bar) bar.remove(); return; }
   if (!bar) { bar = h(`<div id="voicebar"></div>`); dock.prepend(bar); }
-  bar.innerHTML = `<span class="dot"></span><b>🎙 ${esc(V.bot.name)}</b> <span class="muted">${esc(V.status)} · beta</span>
+  // What goes wrong is said in the bar: no sound from the microphone, or GPT-Live heard something but stays quiet.
+  const now = Date.now(); let hint = '';
+  const track = V.stream && V.stream.getAudioTracks ? V.stream.getAudioTracks()[0] : null;
+  // Microphone level, so you see whether your voice arrives: 0-5 bars on a log scale of the peak.
+  const bars = Math.max(0, Math.min(5, Math.round(Math.log10(Math.max(1, V.level || 0)) * 2 - 3)));
+  const meter = `<span class="muted" title="${esc(track ? track.label : '')}">🎤${'▮'.repeat(bars)}${'▯'.repeat(5 - bars)}</span>`;
+  if (V.ctx && V.ctx.state !== 'running') hint = 'geluid staat uit in de browser, klik op deze balk';
+  else if (V.status === 'luistert' && !V.chunks && now - V.started > 3000) hint = 'microfoon levert niets';
+  else if (track && (track.muted || track.readyState !== 'live')) hint = `microfoon staat uit of op stil (${track.label || 'onbekend'})`;
+  else if (V.status === 'luistert' && now - V.started > 6000 && now - V.loudAt > 6000 && !V.heard) hint = `geen geluid van ${track && track.label ? track.label : 'je microfoon'}; kies een andere via het slotje in de adresbalk`;
+  else if (V.heardAt && now - V.heardAt > 10000) hint = 'geen antwoord ontvangen';
+  bar.innerHTML = `<span class="dot"></span><b>🎙 ${esc(V.bot.name)}</b> <span class="muted">${esc(V.status)} · beta</span> ${meter}${hint ? ` <span class="tag warn">${esc(hint)}</span>` : ''}
     <span class="grow cap">${V.said ? `<span class="muted">${esc(V.bot.name)}:</span> ${esc(V.said)}` : V.heard ? `<span class="muted">Jij:</span> ${esc(V.heard)}` : ''}</span>
     <button class="btn sm danger">Ophangen</button>`;
   bar.querySelector('button').onclick = stopVoice;
+  bar.onclick = () => { if (V.ctx && V.ctx.state !== 'running') V.ctx.resume(); };
 }
 
 function renderComposer() {
@@ -1459,15 +1532,22 @@ function personDialog(m) {
   });
 }
 
+// A personal bot (besluit 031) shows whose it is, so everyone sees that only that person can address it.
+const ownerTag = (a) => (a && a.owner ? ` <span class="muted" title="Persoonlijke bot: alleen ${esc(a.owner.name)} kan hem aanspreken">van ${esc(a.owner.name)}</span>` : '');
+
 async function botDialog(bot) {
   if (!S.models) { try { S.models = await api('/api/models'); } catch (e) { S.models = []; toast(e.message, true); } }
   const kind = bot ? bot.kind : 'chat';
-  const modelsFor = (k) => {
-    const list = S.models.filter((m) => k !== 'coding' || m.format === 'Anthropic').map((m) => m.name);
+  // A personal bot (besluit 031) runs on a GitHub model of your own account; a project bot on the project's Foundry.
+  const canPersonal = S.models.some((m) => m.format === 'GitHub');
+  const modelsFor = (k, personal) => {
+    const list = S.models.filter((m) => (m.format === 'GitHub') === personal && (k !== 'coding' || m.format === 'Anthropic')).map((m) => m.name);
     if (bot && bot.model && !list.includes(bot.model)) list.unshift(bot.model);
     return list;
   };
-  const options = (k) => modelsFor(k).map((m) => `<option ${bot && bot.model === m ? 'selected' : ''}>${esc(m)}</option>`).join('');
+  const opt = (m, sel) => `<option ${sel === m ? 'selected' : ''}>${esc(m)}</option>`;
+  const options = (k, personal) => modelsFor(k, personal).map((m) => opt(m, bot && bot.model)).join('');
+  const personal0 = !!(bot && bot.personal);
   const scm = S.project.scm;
   const linked = !!scm;
   const repoOn = linked && (bot ? bot.scm_enabled : true);  // on by default for a new bot in a linked project
@@ -1477,8 +1557,11 @@ async function botDialog(bot) {
       <option value="chat" ${kind === 'chat' ? 'selected' : ''}>Chatbot</option>
       <option value="coding" ${kind === 'coding' ? 'selected' : ''}>Coding-bot (Claude Code)</option></select>
       <small>Een coding-bot draait Claude Code op de projectcomputer en werkt zelfstandig in /workspace. De soort ligt vast na het aanmaken.</small></label>
-    <label class="field"><span>Model</span><select name="model">${options(kind)}</select>
-      <small>Deployments in AI Foundry tandi-openai.</small></label>
+    ${bot ? (personal0 ? '<p class="muted">Persoonlijke bot: alleen jij ziet, stelt in en spreekt hem aan; hij draait op je eigen GitHub-account. Anderen zien zijn antwoorden in de chat.</p>' : '')
+      : `<label class="check ${canPersonal ? '' : 'off'}"><input type="checkbox" name="personal" ${canPersonal ? '' : 'disabled'}><span>Persoonlijke bot
+      <small>${canPersonal ? 'Alleen voor jou, op je eigen GitHub-account en kosten. Anderen zien zijn antwoorden in de chat, maar kunnen hem niet aanspreken of instellen.' : 'Koppel eerst GitHub (Instellingen) om een persoonlijke bot met je eigen GitHub-modellen te maken.'}</small></span></label>`}
+    <label class="field"><span>Model</span><select name="model">${options(kind, personal0)}</select>
+      <small data-modelhint>${personal0 ? 'GitHub-modellen van je eigen account.' : 'Deployments in AI Foundry tandi-openai, betaald door het project.'}</small></label>
     <label class="field"><span>Instructies</span><textarea name="instructions" rows="5">${esc(bot ? bot.instructions : '')}</textarea></label>
     <label class="check"><input type="checkbox" name="auto_approve" ${bot && bot.auto_approve ? 'checked' : ''}><span>Commando's automatisch goedkeuren
       <small>Terminal-commando's en het schrijven van bestanden vragen dan geen goedkeuring. Dit geldt niet voor pushes en andere wijzigingen in de repo's: die vragen om goedkeuring van wie de bot aanspreekt.</small></span></label>
@@ -1496,7 +1579,7 @@ async function botDialog(bot) {
         instructions: dl.querySelector('[name=instructions]').value,
         auto_approve: dl.querySelector('[name=auto_approve]').checked, scm_enabled: linked ? dl.querySelector('[name=scm_enabled]').checked : undefined,  // unlinked: keep what it was
       };
-      if (!bot) body.kind = dl.querySelector('[name=kind]').value;
+      if (!bot) { body.kind = dl.querySelector('[name=kind]').value; body.personal = !!(dl.querySelector('[name=personal]') || {}).checked; }
       if (!body.model) throw new Error('Kies een model');
       const saved = bot ? await api(`/api/bots/${bot.id}`, { method: 'PATCH', body })
         : await api(`/api/projects/${S.project.id}/bots`, { method: 'POST', body });
@@ -1511,8 +1594,16 @@ async function botDialog(bot) {
     },
   });
   guard(fillSkillPick)(d.querySelector('[data-skills]'), bot);
-  const kindSel = d.querySelector('[name=kind]');
-  kindSel.onchange = () => { d.querySelector('[name=model]').innerHTML = options(kindSel.value); };
+  const kindSel = d.querySelector('[name=kind]'); const modelSel = d.querySelector('[name=model]');
+  const personalCb = d.querySelector('[name=personal]');
+  const refill = () => {
+    const personal = personalCb ? personalCb.checked : personal0;
+    modelSel.innerHTML = options(kindSel.value, personal);
+    d.querySelector('[data-modelhint]').textContent = personal ? 'GitHub-modellen van je eigen account.' : 'Deployments in AI Foundry tandi-openai, betaald door het project.';
+    if (personalCb) { kindSel.querySelector('[value=coding]').disabled = personal; }  // a personal coding bot comes later
+  };
+  kindSel.onchange = refill;
+  if (personalCb) personalCb.onchange = () => { if (personalCb.checked) kindSel.value = 'chat'; refill(); };
   const del = d.querySelector('[data-del]');
   if (del) del.onclick = guard(async () => {
     if (!confirm(`Bot ${bot.name} verwijderen? Zijn berichten blijven staan.`)) return;
@@ -1916,6 +2007,7 @@ function renderSettings() {
       <button class="btn primary">Opslaan</button></form>
     <h2>Skills</h2><div id="skills"></div>
     <h2>Automatische @mention <span class="beta">beta</span></h2><div id="automention"></div>
+    <div id="githubmodels"></div>
     <h2>Spraak <span class="beta">beta</span></h2><p class="muted">${p.voice && p.voice.enabled
       ? 'Staat aan: met 🎙 naast 📎 in een chat praat je met een bot (GPT-Live).'
       : 'Staat uit. Een TeamBots-admin zet het per project aan via Beheer → Spraak (beta).'}${S.me.is_admin ? ' <a href="?view=admin">Naar Beheer</a>' : ''}</p>
@@ -1936,6 +2028,7 @@ function renderSettings() {
   });
   guard(renderSkills)();
   renderAutoMention(owner);
+  renderGithubModels(owner);
   renderCoding(owner);
   guard(renderComputer)();
   guard(renderSecrets)();
@@ -2060,6 +2153,50 @@ function renderAutoMention(owner) {
     await api(`/api/projects/${p.id}`, { method: 'PATCH', body: { auto_mention: cb.checked } });
     await refreshProject(); toast(cb.checked ? 'Automatische mention staat aan' : 'Automatische mention staat uit');
   });
+}
+
+// GitHub models (besluit 030) are paid by the person who addresses the bot, or by the organisation set here; owner only.
+function renderGithubModels(owner) {
+  const p = S.project; const box = $('#githubmodels'); const g = p.github_models;
+  if (!box) return;
+  if (!g || !g.available) { box.innerHTML = ''; return; }
+  box.innerHTML = `<h2>GitHub-modellen</h2>
+    <label class="field"><span>Betalende GitHub-organisatie</span><input name="github_models_org" value="${esc(g.org)}" placeholder="leeg: ieder op eigen abonnement" ${owner ? '' : 'disabled'}>
+      <small>Bots met een GitHub-model draaien op het GitHub-account van wie ze aanspreekt. Met een organisatie gaan de aanroepen via die organisatie: zij betaalt en haar beleid bepaalt de modellen.${owner ? '' : ' Alleen een eigenaar kan dit aanpassen.'}</small></label>
+    ${owner ? '<div class="rowbtns"><button type="button" class="btn sm" data-save>Opslaan</button></div>' : ''}`;
+  renderGithubHosts(box);
+  if (!owner) return;
+  box.querySelector('[data-save]').onclick = guard(async () => {
+    const org = box.querySelector('[name=github_models_org]').value.trim();
+    await api(`/api/projects/${p.id}`, { method: 'PATCH', body: { github_models_org: org } });
+    await refreshProject(); toast(org ? `GitHub-modellen via ${org}` : 'GitHub-modellen op eigen abonnement');
+  });
+}
+
+// GHE hosts (e.g. ictgroup.ghe.com) have no GitHub App: each person pastes their own fine-grained token, per host.
+function renderGithubHosts(box) {
+  guard(async () => {
+    for (const g of await api('/api/github/hosts')) {
+      const howto = `Maak op <a href="${esc(g.token_url)}" target="_blank" rel="noopener">${esc(g.host)}</a> een fine-grained token met Account permissions → <b>Models: Read-only</b>, en plak het hier. Het wordt versleuteld bewaard; verloopt het, dan vraagt een bot om een nieuw.`;
+      const row = h(`<div class="li"><div class="tx">Jouw account op ${esc(g.host)}<small>${g.linked ? `Gekoppeld als <b>@${esc(g.account)}</b>. ` : 'Niet gekoppeld. '}${howto}</small>
+        <input type="password" name="ghe_token" autocomplete="off" placeholder="github_pat_…"></div>
+        <div class="li-act"><button class="btn sm primary" data-save>${g.linked ? 'Vervangen' : 'Koppelen'}</button>${g.linked ? '<button class="btn sm" data-off>Ontkoppel</button>' : ''}</div></div>`);
+      row.querySelector('[data-save]').onclick = guard(async () => {
+        const input = row.querySelector('input'); const token = input.value.trim();
+        if (!token) throw new Error('Plak eerst een token');
+        const r = await api(`/api/github/hosts/${encodeURIComponent(g.host)}/token`, { method: 'PUT', body: { token } });
+        input.value = '';
+        toast(r.models ? `Gekoppeld als @${r.account}` : `Gekoppeld als @${r.account}, maar GitHub Models werkt nog niet op ${g.host} (HTTP ${r.models_status})`, !r.models);
+        renderGithubModels(S.project.role === 'owner');
+      });
+      const off = row.querySelector('[data-off]');
+      if (off) off.onclick = guard(async () => {
+        await api(`/api/github/hosts/${encodeURIComponent(g.host)}/token`, { method: 'DELETE' });
+        renderGithubModels(S.project.role === 'owner');
+      });
+      box.append(row);
+    }
+  })();
 }
 
 // How many coding bots may run at the same time; owner only. Empty follows the advice for the computer's size.

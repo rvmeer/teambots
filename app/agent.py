@@ -89,6 +89,11 @@ reply there. Their next message in this chat comes back to you, also without men
 APPROVAL_RULE = "\n- Some actions wait for approval by {requester}; if they deny it, accept that and continue or explain."
 
 
+def _may_start(bot: db.Bot, user_id: int | None) -> bool:
+    """A personal bot only starts for its owner: for a message of theirs, or a bot chain they started."""
+    return bot.owner_user_id is None or bot.owner_user_id == user_id
+
+
 def parse_mentions(text: str, bots: list) -> list:
     by_handle = {b.handle: b for b in bots if b.deleted_at is None}
     found = []
@@ -103,6 +108,9 @@ def message_out(session: Session, m: db.Message) -> dict:
     if m.author_bot_id:
         bot = session.get(db.Bot, m.author_bot_id)
         author = {"type": "bot", "id": m.author_bot_id, "name": bot.name if bot else "?"}
+        if bot and bot.owner_user_id:  # a personal bot: everyone sees whose it is
+            owner = session.get(db.User, bot.owner_user_id)
+            author["owner"] = {"id": bot.owner_user_id, "name": (owner.name or owner.email) if owner else "?"}
     else:
         user = session.get(db.User, m.author_user_id) if m.author_user_id else None
         author = {"type": "user", "id": m.author_user_id, "name": user.name if user else "?"}
@@ -261,8 +269,9 @@ def on_bot_message(session: Session, ctx: "tools.TurnContext", message: db.Messa
     if depth > MAX_BOT_CHAIN:
         return []
     bots = session.exec(select(db.Bot).where(db.Bot.project_id == ctx.project.id)).all()
-    named = [b for b in parse_mentions(message.content, bots) if b.id != message.author_bot_id]
     owner = (ctx.task_owner or ctx.requester).id
+    named = [b for b in parse_mentions(message.content, bots) if b.id != message.author_bot_id
+             and _may_start(b, owner) and _may_start(b, ctx.requester.id)]
     return [_start_turn(session, ctx.project, b, message, task_by=owner, acting=ctx.requester.id, bot_depth=depth,
                         parent_turn_id=ctx.turn.id) for b in named]
 
@@ -280,7 +289,7 @@ def on_human_message(session: Session, project: db.Project, message: db.Message)
     """Start a queued turn for every bot named in a person's message, or, when it names no bot and no person, for
     the bot that most recently asked this person something here. Must run on the event loop."""
     bots = session.exec(select(db.Bot).where(db.Bot.project_id == project.id)).all()
-    named = parse_mentions(message.content, bots)
+    named = [b for b in parse_mentions(message.content, bots) if _may_start(b, message.author_user_id)]
     open_qs = session.exec(select(db.Question).where(
         db.Question.chat_id == message.chat_id, db.Question.user_id == message.author_user_id,
         db.Question.answered_at == None)  # noqa: E711
@@ -303,7 +312,8 @@ def on_human_message(session: Session, project: db.Project, message: db.Message)
         q.answered_at = db.now()  # one answer closes every open question here
         session.add(q)
     bot = session.get(db.Bot, open_qs[-1].bot_id) if open_qs else None
-    if bot is not None and bot.deleted_at is None:  # only the bot that asked last continues
+    if bot is not None and bot.deleted_at is None and _may_start(bot, message.author_user_id) \
+            and _may_start(bot, open_qs[-1].requester_id):  # only the bot that asked last continues
         turns.append((bot, open_qs[-1].requester_id))
     session.commit()
     return [_start_turn(session, project, bot, message, task_by) for bot, task_by in turns]
@@ -372,7 +382,10 @@ async def skills_prompt(session: Session, ctx: tools.TurnContext) -> str:
 
 
 def via_label(m: db.Message) -> str:
-    """" (via Grok)" for a message posted through the MCP server (meta.via, set by the server, never by the client)."""
+    """" (via Grok)" for a message posted through the MCP server (meta.via, set by the server, never by the client);
+    a PR wake-up (prwatch.py) is marked too, so the bot knows the person did not type it."""
+    if (m.meta or {}).get("pr_watch"):
+        return " (automatisch bericht van TeamBots over een PR)"
     via = (m.meta or {}).get("via") or {}
     return f" (via {via.get('client') or 'MCP'})" if via else ""
 
@@ -622,6 +635,10 @@ async def _run_started(session: Session, turn: db.Turn, bot: db.Bot, chat: db.Ch
         status = await runner(session, tools.TurnContext(turn, bot, chat, project, requester, get_sandbox(),
                                                         task_owner(session, turn)),
                               cancel)
+    except llm.ModelAccessError as e:  # the person lacks access to the bot's model: tell them, no stack trace
+        add_message(session, project.id, chat_id=chat.id, author_bot_id=bot.id, turn_id=turn.id,
+                    kind="error", content=str(e)[:1].upper() + str(e)[1:] + ".")
+        status = "error"
     except Exception as e:
         log.exception("turn %s failed", turn_id)
         telemetry.trace.get_current_span().record_exception(e)
@@ -646,7 +663,8 @@ async def _loop(session: Session, ctx: tools.TurnContext, cancel: asyncio.Event)
         if cancel.is_set() or _archived(session, ctx.project):
             return "stopped"
         set_progress(session, ctx.project.id, ctx.turn, activity="denkt na…", tool=None, since=db.now().isoformat())
-        reply_task = asyncio.ensure_future(llm.chat(ctx.bot.model, messages, tool_defs))
+        reply_task = asyncio.ensure_future(llm.chat(ctx.bot.model, messages, tool_defs, ctx.requester.id,
+                                                    ctx.project.github_models_org))
         cancel_task = asyncio.ensure_future(cancel.wait())
         done, _ = await asyncio.wait([reply_task, cancel_task], return_when=asyncio.FIRST_COMPLETED)
         if reply_task not in done:
