@@ -43,10 +43,10 @@ RUN apt-get update && apt-get install -y --no-install-recommends openssh-server 
 COPY sshd_config /etc/tb-sshd/sshd_config
 COPY tb-sshd /usr/local/bin/tb-sshd
 RUN chmod 644 /etc/tb-sshd/sshd_config && chmod 755 /usr/local/bin/tb-sshd && mkdir -m 755 /etc/tb-ssh
-# ~/.vscode-server is its own volume (tb-p<id>-vscode), so VS Code's server survives a new image; the folder exists
-# here so the new volume gets bot as owner.
-RUN useradd -m -u 1000 bot && mkdir /workspace /home/bot/.vscode-server \
-    && chown bot:bot /workspace /home/bot/.vscode-server
+# ~/.vscode-server (tb-p<id>-vscode) and ~/.copilot (tb-u<person>-copilot, the Copilot login, besluit 033) are their
+# own volumes; the folders exist here so a new volume gets bot as owner (otherwise root, and the login cannot write).
+RUN useradd -m -u 1000 bot && mkdir /workspace /home/bot/.vscode-server /home/bot/.copilot \
+    && chown bot:bot /workspace /home/bot/.vscode-server /home/bot/.copilot
 USER bot
 WORKDIR /workspace
 CMD ["sleep", "infinity"]
