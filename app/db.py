@@ -69,6 +69,7 @@ class Project(SQLModel, table=True):
     max_parallel_coding: Optional[int] = None  # coding runs at the same time; None follows the advice (coding.py)
     auto_mention: bool = False  # a message without @ gets one when the router model is sure enough (router.py)
     voice_beta: bool = False  # talk to bots through GPT-Live (voice.py); set by TeamBots admins
+    ssh_host_key: str = ""  # public host key of the project computer's sshd (ssh_keys.py), for known_hosts
 
 
 class ProjectSecret(SQLModel, table=True):
@@ -81,6 +82,18 @@ class ProjectSecret(SQLModel, table=True):
     values_enc: str = ""  # Fernet(JSON {key: value}), secrets.encrypt
     updated_by: Optional[int] = Field(default=None, foreign_key="user.id")
     updated_at: datetime = Field(default_factory=now)
+
+
+class SshKey(SQLModel, table=True):
+    """A member's public SSH key for the project computer (VS Code Remote-SSH, ssh_keys.py). Only keys of current
+    members go into its authorized_keys."""
+    id: Optional[int] = Field(default=None, primary_key=True)
+    project_id: int = Field(foreign_key="project.id", index=True)
+    user_id: int = Field(foreign_key="user.id", index=True)
+    key: str  # "<type> <base64>", without comment or options
+    label: str = ""
+    fingerprint: str = ""  # SHA256:..., as ssh-keygen -l shows it
+    created_at: datetime = Field(default_factory=now)
 
 
 class Membership(SQLModel, table=True):
@@ -301,6 +314,44 @@ class McpAudit(SQLModel, table=True):
     duration_ms: int = 0
 
 
+class McpServer(SQLModel, table=True):
+    """An external MCP server the project's bots may use (app/mcp_client.py, besluit 027). It runs in the project
+    computer: stdio as a process started per call, http by a request from there. `tools` is the cached tools/list
+    with per tool the team's choice: enabled and access ("read" needs no approval, "write" does)."""
+    id: Optional[int] = Field(default=None, primary_key=True)
+    project_id: int = Field(foreign_key="project.id", index=True)
+    name: str
+    transport: str = "stdio"  # "stdio" | "http"
+    argv: list = Field(default_factory=list, sa_column=Column(JSON))  # stdio: the command and its arguments
+    url: str = ""  # http: the streamable HTTP endpoint
+    headers: dict = Field(default_factory=dict, sa_column=Column(JSON))  # http: values may hold ${KEY} of the secret
+    secret: str = ""  # name of a ProjectSecret; its keys become the env of a stdio server and ${KEY} in headers
+    owner_id: int = Field(foreign_key="user.id")  # who added it
+    owner_only: bool = True  # the tools exist only in turns where the owner is the one who acts
+    enabled: bool = True
+    tools: list = Field(default_factory=list, sa_column=Column(JSON))
+    tools_at: Optional[datetime] = None
+    error: str = ""  # of the last tools/list
+    created_at: datetime = Field(default_factory=now)
+    updated_at: datetime = Field(default_factory=now)
+
+
+class McpCall(SQLModel, table=True):
+    """One row per call of a bot to an external MCP server: who, which tool, how it ended. No arguments or output."""
+    id: Optional[int] = Field(default=None, primary_key=True)
+    created_at: datetime = Field(default_factory=now, index=True)
+    project_id: int = Field(index=True)
+    server_id: Optional[int] = None
+    server: str = ""
+    tool: str = ""
+    bot_id: Optional[int] = None
+    turn_id: Optional[int] = None
+    user_id: Optional[int] = None
+    outcome: str = ""  # ok | error | unavailable
+    detail: str = ""
+    duration_ms: int = 0
+
+
 class PushAllow(SQLModel, table=True):
     """A person lets this bot push to feature branches under their name without asking each time. Pushes to
     protected branches (scm.tools.PROTECTED_BRANCHES) still ask."""
@@ -399,6 +450,24 @@ class ToolCall(SQLModel, table=True):
     content_expires_at: Optional[datetime] = Field(default=None, index=True)
 
 
+class ChatWorkItem(SQLModel, table=True):
+    """A chat linked to an Azure DevOps work item or GitHub issue; its status follows the PRs (workitems.py)."""
+    id: Optional[int] = Field(default=None, primary_key=True)
+    project_id: int = Field(foreign_key="project.id", index=True)
+    chat_id: int = Field(foreign_key="chat.id", index=True)
+    provider: str  # Project.scm_provider when linked
+    ref: str = Field(index=True)  # "123" (Azure DevOps) or "<repo>#12" (GitHub)
+    title: str = ""
+    state: str = ""
+    url: str = ""
+    linked_by: int = Field(foreign_key="user.id")  # whose token reads and updates the item
+    prs: list = Field(default_factory=list, sa_column=Column(JSON))  # [{id, repo, title, status, url}]
+    sync_error: str = ""
+    synced_at: Optional[datetime] = None
+    done_at: Optional[datetime] = None  # done, closed or removed: no longer followed
+    created_at: datetime = Field(default_factory=now)
+
+
 class Schedule(SQLModel, table=True):
     """A planned task (schedules.py): at the planned moment the app posts `content` in the chat as the person who
     created it, with @handle of the bot in front, and the bot starts as if that person had typed it."""
@@ -462,7 +531,8 @@ _ADDED_COLUMNS = {"membership": {"handle": "VARCHAR NOT NULL DEFAULT ''",
                   "bot": {"kind": "VARCHAR NOT NULL DEFAULT 'chat'", "engine": "VARCHAR NOT NULL DEFAULT ''"},
                   "project": {"memory_gb": "INTEGER NOT NULL DEFAULT 2", "max_parallel_coding": "INTEGER",
                               "auto_mention": "BOOLEAN NOT NULL DEFAULT 0",
-                              "voice_beta": "BOOLEAN NOT NULL DEFAULT 0"},
+                              "voice_beta": "BOOLEAN NOT NULL DEFAULT 0",
+                              "ssh_host_key": "VARCHAR NOT NULL DEFAULT ''"},
                   "chat": {"deleted_at": "DATETIME", "created_by": "INTEGER", "archived_at": "DATETIME"},
                   "turn": {"progress": "JSON", "waiting_for": "VARCHAR NOT NULL DEFAULT ''", "task_by": "INTEGER",
                            "bot_depth": "INTEGER NOT NULL DEFAULT 0", "resumes": "INTEGER NOT NULL DEFAULT 0",

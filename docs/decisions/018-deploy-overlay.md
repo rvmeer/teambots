@@ -11,6 +11,6 @@
 - `deploy.sh` herlaadt Caddy met de nieuwe config vóór de app herstart.
 
 ## Gevolgen
-- Een bot die bezig is tijdens een deploy wordt afgebroken; de popup zegt dat erbij.
+- Een bot die bezig is tijdens een deploy gaat sinds [021](021-beurten-overleven-een-herstart.md) na de herstart verder. De popup zegt nog dat bezige bots gestopt worden (`app/static/app.js`); die tekst is verouderd.
 - De popup verschijnt ook bij een storing en zegt dan toch "wordt bijgewerkt".
 - Verwant: het pulserende **bezig-bolletje** bij chats waarin een bot werkt (PR 97452), zie [specs/app-en-ui.md](../specs/app-en-ui.md).

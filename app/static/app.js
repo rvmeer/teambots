@@ -422,6 +422,10 @@ function onEvent(e) {
     guard(refreshProject)();
   } else if (e.type === 'secrets' && S.view === 'settings' && !document.querySelector('#secrets form')) {
     guard(renderSecrets)();
+  } else if (e.type === 'mcp_servers' && S.view === 'settings' && !document.querySelector('#mcpservers form')) {
+    guard(renderMcpServers)(S.project?.role === 'owner');
+  } else if (e.type === 'ssh_keys' && S.view === 'settings' && !document.querySelector('#sshkeys form')) {
+    guard(renderSshKeys)(S.project?.role === 'owner');
   } else if (e.type === 'screen') {
     if (S.screenOn !== !!e.on) { S.screenOn = !!e.on; renderSide(); }
     if (S.screenView) S.screenView(!!e.on);
@@ -795,6 +799,7 @@ function renderTop() {
   const titles = { chat: chat ? `# ${chat.name}${chat.archived ? ' (gearchiveerd)' : ''}` : '', files: 'Bestanden', docs: 'Documenten', settings: 'Instellingen', admin: 'Beheer', overview: 'Overzicht', empty: '' };
   top.innerHTML = `<button class="ib" id="menuBtn" title="Menu">☰</button>
     <span class="title">${esc(titles[S.view] || '')}</span>
+    ${S.view === 'chat' && chat ? workItemChips(chat) : ''}
     <span class="sub grow">${S.view === 'overview' ? esc(S.overviewName || '') : S.project && S.view !== 'admin' ? esc(S.project.name) : ''}</span>
     ${S.view === 'chat' && chat ? '<button class="ib" id="chatMenu" title="Chat-opties">⋯</button>' : ''}`;
   $('#menuBtn').onclick = () => ($('#app').classList.contains('sideopen') ? closeSide() : openSide());
@@ -802,9 +807,39 @@ function renderTop() {
   if (cm) cm.onclick = (ev) => { ev.stopPropagation(); chatMenu(cm, chat); };
 }
 
+// A chat's linked work items or issues: state at a glance, a click opens the item.
+const PR_STATUS = { active: 'open', completed: 'gemerged', abandoned: 'afgebroken' };
+const prText = (x) => `PR ${x.id} ${PR_STATUS[x.status] || x.status}`;
+function workItemChips(chat) {
+  return (chat.work_items || []).map((w) => `<a class="tag wi ${w.done ? 'ok' : ''} ${w.error ? 'warn' : ''}" href="${esc(w.url)}" target="_blank" rel="noopener"
+    title="${esc(`${w.label} ${w.title}\nStatus: ${w.state}${w.prs.length ? `\n${w.prs.map(prText).join(', ')}` : ''}${w.error ? `\nBijwerken mislukt: ${w.error}` : ''}`)}">${esc(w.label)} · ${esc(w.state)}</a>`).join('');
+}
+
+function workItemsDialog(chat) {
+  const scm = S.project.scm;
+  const hint = scm.provider === 'github' ? 'repo#12 of de link naar het issue' : 'AB#123, 123 of de link naar het werkitem';
+  const list = (chat.work_items || []).map((w) => `<div class="li"><div class="tx"><a href="${esc(w.url)}" target="_blank" rel="noopener">${esc(w.label)}</a> ${esc(w.title)}<small>${esc(w.state)}${w.prs.length ? ' · ' + esc(w.prs.map(prText).join(', ')) : ''}${w.error ? ` · <span class="warn">${esc(w.error)}</span>` : ''}</small></div><button type="button" class="btn sm" data-unlink="${w.id}">Ontkoppelen</button></div>`).join('');
+  const d = dialog(`Werkitems van # ${chat.name}`, `${list ? `<div class="list">${list}</div>` : ''}
+    <label class="field"><span>Koppel ${scm.provider === 'github' ? 'een issue' : 'een werkitem'}</span><input name="ref" placeholder="${esc(hint)}" ${chat.archived ? 'disabled' : ''}></label>
+    <p class="muted">De status volgt de pull requests: in behandeling zodra een PR ernaar verwijst${scm.provider === 'github' ? ' (<code>Closes #12</code>)' : ' (<code>AB#123</code>)'}, klaar na de merge. Niet elke chat heeft een item nodig.</p>`, {
+    ok: 'Koppelen',
+    onOk: chat.archived ? null : async (dl) => {
+      const ref = dl.querySelector('[name=ref]').value.trim();
+      if (!ref) return;
+      await api(`/api/chats/${chat.id}/work-items`, { method: 'POST', body: { ref } });
+      await refreshProject();
+    },
+  });
+  if (d) d.querySelectorAll('[data-unlink]').forEach((b) => { b.onclick = guard(async () => {
+    await api(`/api/chats/${chat.id}/work-items/${b.dataset.unlink}`, { method: 'DELETE' });
+    b.closest('.li').remove(); await refreshProject();
+  }); });
+}
+
 function chatMenu(anchor, chat) {
   popMenu(anchor, [
     ['Hernoemen', () => renameChatDialog(chat)],
+    ...(S.project.scm ? [[S.project.scm.provider === 'github' ? 'Issues…' : 'Werkitems…', () => workItemsDialog(chat)]] : []),
     ['Gepland', () => guard(schedulesDialog)(chat)],
     chat.archived ? ['Terughalen', () => unarchiveChat(chat)] : ['Archiveren', () => archiveChatDialog(chat)],
     ...(chat.can_delete ? [['Verwijderen', () => deleteChatDialog(chat)]] : []),
@@ -967,6 +1002,13 @@ function renderMessages() {
   const live = new Set(S.turns.filter(isLive).map((t) => t.id));
   let work = null; let workTurn = null;
   for (const m of S.messages) {
+    if (m.kind === 'notice') {
+      work = null; workTurn = null;
+      const n = h(`<div class="notice"><span class="muted">${timeOf(m.created_at)}</span> <span class="tx"></span></div>`);
+      n.querySelector('.tx').innerHTML = md(m.content);
+      col.append(n);
+      continue;
+    }
     if (m.kind === 'step' || m.kind === 'approval' || m.kind === 'relogin' || m.kind === 'secret_request') {
       if (workTurn !== m.turn_id || !work) {
         const wrap = h(`<div class="msg bot"><div class="who"><span class="av bot">${initials(m.author.name)}</span>${esc(m.author.name)}<time>${timeOf(m.created_at)}</time></div><div class="body"></div></div>`);
@@ -1006,6 +1048,10 @@ function renderStep(m) {
   const [inp, outp] = el.querySelectorAll('pre');
   inp.textContent = JSON.stringify(m.meta.args, null, 2);
   outp.textContent = out;
+  // Claude Code writes an image a tool returned (screenshot, rendered diagram) as `[Image: source: /workspace/…png]`:
+  // show those images under the output.
+  const imgs = [...out.matchAll(/\[Image: source: (\/workspace\/[^\]\n]+?\.(?:png|jpe?g|gif|webp))\]/gi)];
+  if (imgs.length) outp.insertAdjacentHTML('afterend', imgs.map(([, p]) => wsImage('', 'afbeelding', esc(p))).join(''));
   // renderMessages rebuilds the chat on every new step: keep unfolded steps open and where they were scrolled.
   const kept = S.stepOpen[m.id];
   if (kept) {
@@ -1090,7 +1136,7 @@ function mentionPicker(m) {
     return b ? b.name : p ? (p.name || p.email) : o.handle;
   };
   const box = h(`<div class="askbox pick"><span class="t">Je noemde niemand, dus niemand reageert. Bedoelde je:</span>
-    ${opts.map((o) => `<button class="btn sm ${o === opts[0] ? 'primary' : ''}" data-h="${esc(o.handle)}" title="${Math.round(o.confidence * 100)}% volgens het model">@${esc(o.handle)} <small>${esc(name(o))}${o.bot ? ' (bot)' : ''}</small></button>`).join('')}
+    ${opts.map((o) => `<button class="btn sm ${o === opts[0] ? 'primary' : ''}" data-h="${esc(o.handle)}" title="${o.confidence ? `${Math.round(o.confidence * 100)}% volgens het model` : 'Nog geen gesprek om op af te gaan'}">@${esc(o.handle)} <small>${esc(name(o))}${o.bot ? ' (bot)' : ''}</small></button>`).join('')}
     <button class="btn sm" data-h="">Niemand</button></div>`);
   for (const b of box.querySelectorAll('button')) {
     b.onclick = guard(async () => {
@@ -1378,10 +1424,19 @@ function newProjectDialog() {
 }
 
 function newChatDialog() {
-  dialog('Nieuwe chat', `<label class="field"><span>Naam</span><input name="name" required autofocus></label>`, {
+  const scm = S.project.scm;
+  const what = scm && scm.provider === 'github' ? 'issue' : 'werkitem';
+  dialog('Nieuwe chat', `<label class="field"><span>Naam</span><input name="name" autofocus></label>
+    ${scm ? `<label class="field"><span>Of vanuit een ${what}</span><input name="ref" placeholder="${what === 'issue' ? 'repo#12 of link' : 'AB#123 of link'}">
+      <small>Opent de chat die al bij dit ${what} hoort, of maakt er een met de titel ervan en koppelt ze.</small></label>` : ''}`, {
     ok: 'Aanmaken',
     onOk: async (d) => {
-      const c = await api(`/api/projects/${S.project.id}/chats`, { method: 'POST', body: { name: d.querySelector('[name=name]').value } });
+      const ref = scm ? d.querySelector('[name=ref]').value.trim() : '';
+      const name = d.querySelector('[name=name]').value.trim();
+      if (!ref && !name) throw new Error('Geef een naam of een ' + what);
+      const c = ref
+        ? await api(`/api/projects/${S.project.id}/work-item-chat`, { method: 'POST', body: { ref } })
+        : await api(`/api/projects/${S.project.id}/chats`, { method: 'POST', body: { name } });
       await refreshProject(); await openChat(c.id);
     },
   });
@@ -1845,6 +1900,8 @@ function renderSettings() {
     <h2>Coding-runs</h2><div id="coding"></div>
     <h2>Projectcomputer</h2><div id="computer"></div>
     <h2>Geheimen</h2><div id="secrets"></div>
+    <h2>MCP-servers</h2><div id="mcpservers"></div>
+    <h2>SSH (VS Code) <span class="beta">beta</span></h2><div id="sshkeys"></div>
     <h2>Repo-koppeling</h2><div id="scm"></div>
     <h2>Leden</h2><div id="members"></div>
     ${owner ? '<h2>Uitnodigingslinks</h2><div id="invites"></div><div class="rowbtns"><button class="btn" id="newInvite">Nieuwe link</button></div>' : ''}
@@ -1859,6 +1916,8 @@ function renderSettings() {
   renderCoding(owner);
   guard(renderComputer)();
   guard(renderSecrets)();
+  guard(renderMcpServers)(owner);
+  guard(renderSshKeys)(owner);
   renderScm(owner);
   guard(renderMembers)(owner);
   if (owner) { guard(renderInvites)(); $('#newInvite').onclick = guard(async () => { await api(`/api/projects/${p.id}/invites`, { method: 'POST' }); await renderInvites(); }); }
@@ -1986,6 +2045,135 @@ function secretEditor(anchor, sec) {
   });
   anchor.replaceWith(f);
   (f.name || f.querySelector('[data-v]'))?.focus();
+}
+
+// External MCP servers the bots use (app/api/mcp_servers.py, besluit 027). They run in the project computer.
+// Every member sees them and their tools; owners add, change and delete them and choose per tool on/off and
+// read (no approval) or write (asks approval). "Alleen eigenaar": the tools are only there when its owner addresses the bot.
+async function renderMcpServers(owner) {
+  const p = S.project;
+  const list = await api(`/api/projects/${p.id}/mcp-servers`);
+  const box = $('#mcpservers'); if (!box || S.project !== p) return;
+  box.replaceChildren(h(`<small class="muted secnote">Externe MCP-servers waarvan chatbots en coding-bots de tools gebruiken. Ze draaien op de projectcomputer; inloggegevens komen uit een geheim. Een tool op <b>lezen</b> mag zonder goedkeuring, <b>schrijven</b> vraagt eerst goedkeuring.${owner ? '' : ' Alleen een eigenaar kan servers toevoegen of wijzigen.'}</small>`));
+  if (!list.length) box.append(h('<div class="none">Nog geen MCP-servers.</div>'));
+  for (const srv of list) {
+    const where = srv.transport === 'stdio' ? srv.command : srv.url;
+    const row = h(`<div class="mcpsrv"><div class="li"><div class="tx"><code>${esc(srv.name)}</code>${srv.enabled ? '' : ' <small>(uit)</small>'}
+        <small><span class="mono">${esc(where)}</span>${srv.secret ? ` · geheim <code>${esc(srv.secret)}</code>` : ''}<br>
+        van ${esc(srv.owner || '?')}${srv.owner_only ? ' · alleen als die de bot aanspreekt' : ' · voor iedereen in het project'} · ${srv.tools.length} tools</small>
+        ${srv.error ? `<small class="warnnote">Fout bij ophalen van de tools: ${esc(srv.error)}</small>` : ''}</div>
+      <div class="li-act"><button class="btn sm" data-t>Tools</button>${srv.can_edit ? '<button class="btn sm" data-r>Vernieuwen</button><button class="btn sm" data-e>Wijzigen</button><button class="btn sm danger" data-d>Verwijderen</button>' : ''}</div></div>
+      <div class="mcptools" hidden></div></div>`);
+    const toolsBox = row.querySelector('.mcptools');
+    for (const t of srv.tools) {
+      const tr = h(`<div class="mcptool"><label class="check ${srv.can_edit ? '' : 'off'}"><input type="checkbox" ${t.enabled ? 'checked' : ''} ${srv.can_edit ? '' : 'disabled'}><span><code>${esc(t.name)}</code><small>${esc(t.description || '')}</small></span></label>
+        <select ${srv.can_edit ? '' : 'disabled'}><option value="read" ${t.access === 'read' ? 'selected' : ''}>lezen</option><option value="write" ${t.access === 'write' ? 'selected' : ''}>schrijven</option></select></div>`);
+      const patch = (body) => api(`/api/projects/${p.id}/mcp-servers/${encodeURIComponent(srv.name)}/tools/${encodeURIComponent(t.name)}`, { method: 'PATCH', body });
+      tr.querySelector('input').onchange = guard(async (ev) => { await patch({ enabled: ev.target.checked }); toast('Opgeslagen'); });
+      tr.querySelector('select').onchange = guard(async (ev) => { await patch({ access: ev.target.value }); toast('Opgeslagen'); });
+      toolsBox.append(tr);
+    }
+    if (!srv.tools.length) toolsBox.append(h('<div class="none">Geen tools.</div>'));
+    row.querySelector('[data-t]').onclick = () => { toolsBox.hidden = !toolsBox.hidden; };
+    if (srv.can_edit) {
+      row.querySelector('[data-r]').onclick = guard(async (ev) => {
+        ev.target.disabled = true; ev.target.textContent = 'Bezig…';
+        try { await api(`/api/projects/${p.id}/mcp-servers/${encodeURIComponent(srv.name)}/refresh`, { method: 'POST' }); toast('Tools opgehaald'); }
+        finally { await renderMcpServers(owner); }
+      });
+      row.querySelector('[data-e]').onclick = () => mcpEditor(row, srv, owner);
+      row.querySelector('[data-d]').onclick = guard(async () => {
+        if (!confirm(`MCP-server ${srv.name} verwijderen? Bots kunnen de tools dan niet meer gebruiken.`)) return;
+        await api(`/api/projects/${p.id}/mcp-servers/${encodeURIComponent(srv.name)}`, { method: 'DELETE' });
+        toast('Verwijderd'); await renderMcpServers(owner);
+      });
+    }
+    box.append(row);
+  }
+  if (!owner) return;
+  const add = h('<div class="rowbtns"><button class="btn" type="button">Nieuwe MCP-server</button><button class="btn" type="button" data-log>Logboek</button></div>');
+  add.firstElementChild.onclick = () => mcpEditor(add, null, owner);
+  add.querySelector('[data-log]').onclick = guard(async () => {
+    const rows = await api(`/api/projects/${p.id}/mcp-calls`);
+    const old = $('#mcplog'); if (old) { old.remove(); return; }
+    box.append(h(`<div id="mcplog">${rows.length ? rows.map((c) => `<div class="li"><div class="tx"><code>${esc(c.server)}/${esc(c.tool)}</code> ${esc(c.outcome)}<small>${esc(new Date(c.at).toLocaleString('nl-NL'))} · ${esc(c.bot)} voor ${esc(c.user)} · ${c.duration_ms} ms${c.detail ? ' · ' + esc(c.detail) : ''}</small></div></div>`).join('') : '<div class="none">Nog geen aanroepen.</div>'}</div>`));
+  });
+  box.append(add);
+}
+
+function mcpEditor(anchor, srv, owner) {
+  const p = S.project;
+  const open = $('#mcpservers form'); if (open) open.querySelector('[data-cancel]').click();
+  const hdrs = Object.entries(srv?.headers || {}).map(([k, v]) => `${k}: ${v}`).join('\n');
+  const f = h(`<form class="secedit" autocomplete="off">
+    ${srv ? `<div class="sechead"><code>${esc(srv.name)}</code></div>`
+      : '<label class="field"><span>Naam</span><input name="name" required pattern="[a-z0-9][a-z0-9\\-]{0,19}" placeholder="github" autocapitalize="off" spellcheck="false"><small>Kleine letters, cijfers en -. De tools heten mcp__&lt;naam&gt;__&lt;tool&gt;.</small></label>'}
+    <label class="field"><span>Type</span><select name="transport"><option value="stdio">stdio (commando op de projectcomputer)</option><option value="http">http (URL)</option></select></label>
+    <label class="field" data-stdio><span>Commando</span><input name="command" class="mono" placeholder="npx -y @modelcontextprotocol/server-everything" value="${esc(srv?.command || '')}" spellcheck="false"><small>Draait op de projectcomputer, per aanroep. De sleutels van het geheim staan in zijn omgeving.</small></label>
+    <label class="field" data-http><span>URL</span><input name="url" class="mono" placeholder="https://example.org/mcp" value="${esc(srv?.url || '')}" spellcheck="false"></label>
+    <label class="field" data-http><span>Headers</span><textarea name="headers" rows="2" class="mono" placeholder="Authorization: Bearer \${TOKEN}">${esc(hdrs)}</textarea><small>Eén per regel. \${SLEUTEL} wordt de waarde uit het geheim.</small></label>
+    <label class="field"><span>Geheim (optioneel)</span><input name="secret" class="mono" placeholder="naam bij Geheimen" value="${esc(srv?.secret || '')}" autocapitalize="off" spellcheck="false"></label>
+    <label class="check"><input type="checkbox" name="owner_only" ${srv && !srv.owner_only ? '' : 'checked'}><span>Alleen voor de eigenaar<small>De tools zijn er alleen als de eigenaar (${esc(srv?.owner || 'jij')}) de bot aanspreekt. Zet dit aan voor persoonlijke koppelingen, zoals je eigen mail.</small></span></label>
+    <label class="check"><input type="checkbox" name="enabled" ${srv && !srv.enabled ? '' : 'checked'}><span>Aan</span></label>
+    <div class="rowbtns"><button class="btn primary">Opslaan</button><button type="button" class="btn" data-cancel>Annuleren</button></div></form>`);
+  f.transport.value = srv?.transport || 'stdio';
+  const kind = () => { f.querySelectorAll('[data-stdio]').forEach((e) => { e.hidden = f.transport.value !== 'stdio'; }); f.querySelectorAll('[data-http]').forEach((e) => { e.hidden = f.transport.value !== 'http'; }); };
+  f.transport.onchange = kind; kind();
+  f.querySelector('[data-cancel]').onclick = () => f.replaceWith(anchor);
+  f.onsubmit = guard(async (ev) => {
+    ev.preventDefault();
+    const name = srv ? srv.name : f.name.value.trim();
+    const headers = {};
+    for (const line of f.headers.value.split('\n')) { const i = line.indexOf(':'); if (i > 0) headers[line.slice(0, i).trim()] = line.slice(i + 1).trim(); }
+    const btn = f.querySelector('.primary'); btn.disabled = true; btn.textContent = 'Tools ophalen…';
+    try {
+      const r = await api(`/api/projects/${p.id}/mcp-servers/${encodeURIComponent(name)}`, { method: 'PUT', body: {
+        transport: f.transport.value, command: f.command.value, url: f.url.value.trim(), headers,
+        secret: f.secret.value.trim(), owner_only: f.owner_only.checked, enabled: f.enabled.checked } });
+      toast(r.error ? 'Opgeslagen, maar de tools ophalen mislukte' : `Opgeslagen: ${r.tools.length} tools`);
+      await renderMcpServers(owner);
+    } finally { btn.disabled = false; btn.textContent = 'Opslaan'; }
+  });
+  anchor.replaceWith(f);
+  (f.name || f.command)?.focus();
+}
+
+// SSH keys for the project computer (app/api/ssh_keys.py): people open it in VS Code Remote-SSH as user bot.
+// Each member adds their own public keys; everyone sees whose keys there are; an owner can remove any.
+async function renderSshKeys(owner) {
+  const p = S.project;
+  const d = await api(`/api/projects/${p.id}/ssh-keys`);
+  const box = $('#sshkeys'); if (!box || S.project !== p) return;
+  box.replaceChildren(h(`<small class="muted secnote">Met je publieke SSH-sleutel open je de projectcomputer in VS Code (Remote-SSH) als gebruiker <code>bot</code>, poort ${d.port}. Je werkt dan in dezelfde bestanden als de bots. Verbinden kan zodra de projectcomputer een eigen netwerk heeft (Tailscale); de sleutels staan dan al klaar. Agent forwarding staat uit, zodat bots je sleutels niet kunnen gebruiken.</small>`));
+  if (!d.keys.length) box.append(h('<div class="none">Nog geen SSH-sleutels.</div>'));
+  for (const k of d.keys) {
+    const row = h(`<div class="li"><div class="tx">${esc(k.label || k.type)} <small>${esc(k.owner)} · <code>${esc(k.fingerprint)}</code><br>${esc(k.type)}, toegevoegd ${esc(new Date(k.created_at).toLocaleString('nl-NL'))}</small></div>
+      ${k.mine || owner ? '<div class="li-act"><button class="btn sm danger" data-d>Verwijderen</button></div>' : ''}</div>`);
+    const del = row.querySelector('[data-d]');
+    if (del) del.onclick = guard(async () => {
+      if (!confirm(`SSH-sleutel ${k.label || k.fingerprint} verwijderen? Open SSH-sessies op de projectcomputer worden dan gesloten.`)) return;
+      await api(`/api/projects/${p.id}/ssh-keys/${k.id}`, { method: 'DELETE' });
+      toast('Verwijderd'); await renderSshKeys(owner);
+    });
+    box.append(row);
+  }
+  if (d.host_key) box.append(h(`<small class="muted secnote">Hostsleutel van ${esc(d.host)}: <code class="mono">${esc(d.host_key)}</code></small>`));
+  const add = h('<div class="rowbtns"><button class="btn" type="button">SSH-sleutel toevoegen</button></div>');
+  add.firstElementChild.onclick = () => {
+    const f = h(`<form class="secedit" autocomplete="off">
+      <label class="field"><span>Publieke sleutel</span><textarea name="public_key" rows="3" class="mono" required placeholder="ssh-ed25519 AAAA… jij@laptop" spellcheck="false"></textarea>
+        <small>De inhoud van bijvoorbeeld <code>~/.ssh/id_ed25519.pub</code>. Nooit je privésleutel.</small></label>
+      <label class="field"><span>Naam (optioneel)</span><input name="label" maxlength="80" placeholder="laptop"></label>
+      <div class="rowbtns"><button class="btn primary">Toevoegen</button><button type="button" class="btn" data-cancel>Annuleren</button></div></form>`);
+    f.querySelector('[data-cancel]').onclick = () => f.replaceWith(add);
+    f.onsubmit = guard(async (ev) => {
+      ev.preventDefault();
+      await api(`/api/projects/${p.id}/ssh-keys`, { method: 'POST', body: { public_key: f.public_key.value, label: f.label.value } });
+      toast('SSH-sleutel toegevoegd'); await renderSshKeys(owner);
+    });
+    add.replaceWith(f); f.public_key.focus();
+  };
+  box.append(add);
 }
 
 function renderScm(owner) {

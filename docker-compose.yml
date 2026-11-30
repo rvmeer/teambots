@@ -11,6 +11,8 @@ services:
     environment:
       TB_SANDBOX_IMAGE: ${ACR}/teambots-sandbox:${SANDBOX_TAG}
       TB_SANDBOX_NETWORK: tb-sandbox
+      # sshd in the project computers for VS Code (docs/decisions/028-vscode-via-ssh.md); empty = off
+      TB_SSH_LISTEN: ${TB_SSH_LISTEN:-}
       TB_DATA_DIR: /tmp/sandboxd
     volumes:
       - sandboxd-run:/run/teambots

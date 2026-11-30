@@ -1,5 +1,5 @@
 """Traceability: what a turn did, so we can find back later why something went right or wrong
-(docs/decisions/026-herleidbaarheid.md).
+(docs/decisions/029-herleidbaarheid.md).
 
 Per turn: every model call (LlmCall, with the full request and response) and every tool call (ToolCall, with its
 arguments, output and outcome). Content is masked for project secrets before it is stored and wiped after

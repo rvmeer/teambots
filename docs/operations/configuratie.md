@@ -5,7 +5,7 @@
 | --- | --- |
 | `TB_PUBLIC_URL` | Public address; the redirect URI is `{TB_PUBLIC_URL}/auth/callback` |
 | `TB_TENANT_ID`, `TB_CLIENT_ID` | Entra app registration |
-| `TB_KEYVAULT_URL` | Key Vault holding `teambots-admins`, `teambots-secret-key`, `teambots-entra-client-secret`, `teambots-mcp-key-pepper` |
+| `TB_KEYVAULT_URL` | Key Vault holding `teambots-admins`, `teambots-secret-key`, `teambots-entra-client-secret`, `teambots-mcp-key-pepper`, optionally `teambots-voice-key` and `teambots-github-*` |
 | `TB_FOUNDRY_ENDPOINT`, `TB_FOUNDRY_RESOURCE_ID` | AI Foundry for chat and for the list of deployments |
 | `TB_VOICE_ENDPOINT`, `TB_VOICE_MODEL` | Spraak (beta, [spraak.md](../specs/spraak.md)): Azure OpenAI-endpoint met een GPT-Live-deployment (standaard de Foundry-resource en `gpt-live-1`). Key in Key Vault-secret `teambots-voice-key`, anders managed identity. Een admin zet het per project aan |
 | `TB_ROUTER_MODEL` | Microsoft-Decision deployment in the same Foundry resource for the automatic @mention (deploy default `router-decision`; empty: off). Per project an owner switches it on |
@@ -27,12 +27,20 @@
 | `TB_DATA_DIR`, `TB_DB_URL` | Where the app keeps its data and database |
 | `TB_SANDBOXD_SOCKET` | Socket of sandboxd |
 | `TB_SANDBOX_IMAGE`, `TB_SANDBOX_NETWORK`, `TB_SANDBOX_RUNTIME` | Image, Docker network and runtime of the project computers (in sandboxd) |
+| `TB_SSH_LISTEN` | Address sshd in each project computer listens on (port 2222), for VS Code Remote-SSH; empty (default) = no sshd. In sandboxd. See decision 028 |
 | `TB_SCM_URL_PREFIXES` | Git URLs the git-worker may reach (in sandboxd) |
 | `TB_LLM_BASE_URL`, `TB_LLM_API_KEY`, `TB_MODELS` | OpenAI-compatible endpoint instead of Foundry (development, mock LLM) |
 | `TB_MCP_ALLOWED_ORIGINS` | Browser origins allowed on `/mcp` besides the app's own |
 | `TB_MCP_RATE_PER_MINUTE`, `TB_MCP_AUTH_FAILURES_PER_MINUTE`, `TB_MCP_WRITES_PER_MINUTE` | MCP limits: calls per key/grant (60), calls without a valid key per IP (10), `chat_post` per key/grant (10) |
 | `TB_OAUTH_REDIRECT_ALLOWLIST` | Hosts OAuth clients may redirect to (default `grok.com,x.ai,localhost`) |
+| `TB_SCHEDULE_MIN_MINUTES`, `TB_SCHEDULE_MAX_PER_PROJECT` | Planned tasks: minimum minutes between two runs (15) and active tasks per project (20) |
+| `TB_VOICE_VOICE` | Voice of GPT-Live for Spraak (default `marin`) |
+| `TB_NOVNC_DIR` | Directory of the noVNC viewer served at `/novnc/` (default `/opt/novnc`) |
+| `TB_GITHUB_CLIENT_ID`, `TB_GITHUB_APP_SLUG` | Override the Key Vault secrets `teambots-github-client-id` / `-app-slug` |
+| `TB_DEVOPS_BASE_URL`, `TB_GITHUB_API_URL`, `TB_GITHUB_BASE_URL`, `TB_GITHUB_OAUTH_URL` | Replace the DevOps/GitHub URLs (tests) |
 | `TB_SECRET_<NAAM>` | Overrides Key Vault secret `<naam>` (e.g. `TB_SECRET_TEAMBOTS_SECRET_KEY`); for development |
 
 
-Secrets in Key Vault: `teambots-admins`, `teambots-secret-key`, `teambots-entra-client-secret`, `teambots-mcp-key-pepper` (maakt `deploy.sh` aan) en optioneel de drie `teambots-github-*` ([github-app.md](github-app.md)). Wijzigingen in `teambots-admins` en de GitHub-secrets worden binnen 5 minuten opgepakt; de andere pas na een herstart van de app.
+Secrets in Key Vault: `teambots-admins`, `teambots-secret-key`, `teambots-entra-client-secret`, `teambots-mcp-key-pepper` (maakt `deploy.sh` aan), optioneel `teambots-voice-key` (spraak) en de drie `teambots-github-*` ([github-app.md](github-app.md)). Wijzigingen in `teambots-admins` worden binnen 5 minuten opgepakt, net als het *toevoegen* van de GitHub-secrets; een gewijzigde client-id of slug pas na een herstart. `teambots-github-client-secret` en `teambots-voice-key` worden bij elk gebruik gelezen; de rest pas na een herstart van de app.
+
+In de projectcomputer zet de app zelf `TB_CHAT_ID`, `TB_BOT_HANDLE` en `TB_WORKSPACE`; `tb-browser` gebruikt `TB_BROWSER_RUN`, `TB_BROWSER_PROFILE` en `TB_DRAWIO_VIEWER`. Variabelen alleen voor `deploy.sh` (`TB_APP_ONLY`, `TB_FORCE_INFRA`, `TB_FIRST_ADMINS`, `TB_SUBSCRIPTION`, `TB_RG`, `TB_LOCATION`, …) staan in [uitrollen.md](uitrollen.md).

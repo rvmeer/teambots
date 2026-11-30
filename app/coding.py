@@ -133,6 +133,10 @@ def _system(session: Session, ctx: tools.TurnContext, workspace: str) -> str:
         parts.append("## Your instructions\n" + ctx.bot.instructions.strip())
     if ctx.project.agents_md.strip():
         parts.append("## Project instructions (AGENTS.md)\n" + ctx.project.agents_md.strip())
+    from . import workitems
+    items = workitems.prompt(session, ctx.bot, ctx.project, ctx.chat.id)
+    if items:
+        parts.append(items)
     now = datetime.now(ZoneInfo(config.TIMEZONE))
     parts.append(f"Current date and time: {now:%A %d %B %Y %H:%M} ({config.TIMEZONE}).")
     return "\n\n".join(parts)
