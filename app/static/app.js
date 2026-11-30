@@ -1897,6 +1897,9 @@ function renderSettings() {
         <small>Gedeelde instructies voor alle bots in dit project. Elk lid kan dit aanpassen.</small></label>
       <button class="btn primary">Opslaan</button></form>
     <h2>Automatische @mention <span class="beta">beta</span></h2><div id="automention"></div>
+    <h2>Spraak <span class="beta">beta</span></h2><p class="muted">${p.voice && p.voice.enabled
+      ? 'Staat aan: met 🎙 naast 📎 in een chat praat je met een bot (GPT-Live).'
+      : 'Staat uit. Een TeamBots-admin zet het per project aan via Beheer → Spraak (beta).'}${S.me.is_admin ? ' <a href="?view=admin">Naar Beheer</a>' : ''}</p>
     <h2>Coding-runs</h2><div id="coding"></div>
     <h2>Projectcomputer</h2><div id="computer"></div>
     <h2>Geheimen</h2><div id="secrets"></div>
