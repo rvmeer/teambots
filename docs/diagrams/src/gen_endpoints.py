@@ -8,7 +8,7 @@ def escape(t): return _e(t, {'"': '&quot;'})
 
 import os
 OUT = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'endpoints')
-REV = 'main @ 5ec2759'
+REV = 'main @ 6351c6c'
 W, H = 2340, 1030
 LH = 17          # regelhoogte
 HEAD = 44        # ruimte voor titel + subtitel in een box
@@ -42,8 +42,10 @@ Y0 = FY + 50
 
 y = box('g_auth', X1, Y0, CW, 'Login & pagina\'s', 'app/auth.py, github_auth.py, main.py', [
     'GET    /auth/login              Entra OIDC', 'GET    /auth/callback', 'POST   /auth/dev-login          alleen dev',
-    'POST   /auth/logout', 'GET    /auth/github/login', 'GET    /auth/github/callback', 'GET    /api/me',
-    'GET    /api/config', 'GET    /healthz', 'GET    /novnc/*  (VNC-viewer)', 'GET    /   /sw.js   /manifest.webmanifest', 'GET    /static/*'], 'grp')
+    'POST   /auth/logout', 'GET    /auth/github/login  /callback  (koppelen)', 'GET    /auth/login/{provider}  google, github',
+    'GET    /auth/login/{provider}/callback', 'GET    /api/me',
+    'GET    /api/config', 'GET    /healthz', 'GET    /novnc/*  (VNC-viewer)', 'GET    /   /sw.js   /manifest.webmanifest', 'GET    /static/*',
+    'GET    /p/{id}/c/{cid}/resultaten'], 'grp')
 y = box('g_proj', X1, y + G, CW, 'Projecten, leden & uitnodigingen', 'app/api/projects.py', [
     'GET    /api/projects', 'POST   /api/projects', 'GET    /api/projects/{id}', 'PATCH  /api/projects/{id}',
     'GET    /api/projects/{id}/members', 'PATCH  /api/projects/{id}/members/{uid}',
@@ -60,7 +62,9 @@ y = box('g_chat', X2, Y0, CW, 'Chats, berichten & beurten', 'app/api/chats.py', 
     'GET    /api/projects/{id}/chats', 'POST   /api/projects/{id}/chats', 'PATCH  /api/chats/{cid}',
     'DELETE /api/chats/{cid}', 'POST   /api/chats/{cid}/read', 'POST   /api/chats/{cid}/archive',
     'DELETE /api/chats/{cid}/archive', 'GET    /api/chats/{cid}/messages', 'POST   /api/chats/{cid}/messages',
-    'POST   /api/messages/{mid}/mention', 'GET    /api/chats/{cid}/turns', 'POST   /api/approvals/{aid}',
+    'POST   /api/messages/{mid}/mention', 'PUT    /api/projects/{id}/chats/order', 'GET    /api/chats/{cid}/settings',
+    'GET/POST /api/chats/{cid}/deliverables', 'PUT/DELETE .../deliverables/{did}', 'GET    .../deliverables/{did}/content',
+    'GET    /api/chats/{cid}/turns', 'POST   /api/approvals/{aid}',
     'POST   /api/turns/{tid}/stop'], 'grp')
 y = box('g_bots', X2, y + G, CW, 'Bots & modellen', 'app/api/bots.py, models.py', [
     'GET    /api/projects/{id}/bots', 'POST   /api/projects/{id}/bots', 'PATCH  /api/bots/{bid}',
@@ -102,12 +106,22 @@ y = box('g_wi', X4, y + G, CW, 'Werkitems & overzicht', 'app/api/chats.py, overv
     'POST   /api/chats/{cid}/work-items', 'DELETE /api/chats/{cid}/work-items/{item}',
     'POST   /api/projects/{id}/work-item-chat', 'GET    /api/projects/{id}/overview',
     'GET    /api/projects/{id}/overview/scm'], 'grp')
+y = box('g_know', X4, y + G, CW, 'Kennisbank, skills & MCP-servers', 'api/knowledge.py, skills.py, mcp_servers.py', [
+    'GET    /api/projects/{id}/knowledge', 'GET/PUT/DELETE .../knowledge/file',
+    'GET/POST .../skills', 'GET/PUT/DELETE .../skills/{name}', 'POST   .../skills/{name}/rename',
+    'GET    .../skills/{name}/history[/{sha}]', 'GET/PUT /api/bots/{bid}/skills',
+    'GET    .../mcp-servers', 'PUT/DELETE .../mcp-servers/{name}', 'POST   .../mcp-servers/{name}/refresh',
+    'PATCH  .../mcp-servers/{name}/tools/{tool}', 'GET    .../mcp-calls'], 'grp')
+y = box('g_pers', X4, y + G, CW, 'SSH-sleutels & Copilot (persoonlijk)', 'api/ssh_keys.py, copilot_login.py', [
+    'GET/POST .../ssh-keys', 'DELETE .../ssh-keys/{kid}', 'GET    /api/projects/{id}/copilot',
+    'GET    .../copilot/models', 'POST/DELETE .../copilot/{host}/login'], 'grp')
 y = box('g_screen', X4, y + G, CW, 'Scherm, computer & spraak', 'app/api/screen.py, voice.py', [
     'GET    /api/projects/{id}/screen', 'POST   /api/projects/{id}/screen', 'POST   /api/projects/{id}/screen/show',
     'WS     /api/projects/{id}/screen/ws', 'GET    /api/projects/{id}/computer',
     'POST   /api/projects/{id}/computer/restart', 'WS     /api/chats/{cid}/voice/ws  (beta)'], 'grp')
 
 FH = max(b['y'] + b['h'] for b in BOXES if b['id'].startswith('g_')) + 15 - FY
+H = max(H, FY + FH + 40)
 BOXES.insert(0, dict(id='app', x=FX, y=FY, w=FW, h=FH, title='app :8080  (FastAPI)',
                      sub='/api/* vraagt een sessie (behalve openapi.json); projectroutes controleren lidmaatschap',
                      lines=[], color='frame'))
@@ -116,13 +130,16 @@ BOXES.insert(0, dict(id='app', x=FX, y=FY, w=FW, h=FH, title='app :8080  (FastAP
 RX, RW = 1905, 390
 box('bridge', RX, 130, RW, 'bridge :8091  (in het app-proces)', 'alleen vanuit tb-sandbox; token per beurt', [
     'POST   /anthropic/v1/messages   proxy naar Claude', '         (AI Foundry, managed identity)',
+    'POST   /openai/v1/chat/completions  /responses  (OpenCode)',
+    'POST   /copilot/permission      toestemming Copilot CLI',
+    'POST   /opencode/permission     toestemming OpenCode',
     'POST   /mcp   approve, browser_*, screen, drawio_render,', '         list/read/post_chat, request_secret, schedule_*,', '         scm_*, link_work_item, work_item_note/_report'], 'bridge')
 box('sbd', RX, 340, RW, 'sandboxd  (Unix-socket)', 'enige met Docker-socket; app/sandboxd.py', [
     'GET    /health', 'POST   /ensure        container starten', 'POST   /memory', 'POST   /stop',
     'POST   /interrupt', 'POST   /exec_session  tmux-sessie per bot', 'POST   /run', 'POST   /git           git-worker',
     'POST   /read', 'POST   /write', 'POST   /list', 'POST   /delete', 'POST   /outdated      oud image?', 'WS     /vnc/{id}      scherm (VNC)'], 'sbd')
 box('proj', RX, 720, RW, 'Projectcomputers tb-p<id>', 'netwerk tb-sandbox, /workspace', [
-    'coding-agent (Claude Code) praat met de bridge'], 'proj')
+    'coding-agent (Claude Code, OpenCode) praat met de bridge', 'persoonlijke computer tb-p<id>-u<persoon>: Copilot CLI'], 'proj')
 
 B = {b['id']: b for b in BOXES}
 def bot(i): b = B[i]; return b['y'] + b['h']

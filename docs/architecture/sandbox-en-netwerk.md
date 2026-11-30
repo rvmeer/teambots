@@ -2,6 +2,8 @@
 
 ## Nu
 - **Eén projectcomputer per project** (`tb-p<id>`) met volume `/workspace` (`repos/`, `work/`, `uploads/`), gebruiker `bot`, `cap-drop ALL`, `no-new-privileges`, pids-limiet 1024. Geheugen 2/4/8 GB (gekozen door admins), CPU's gaan mee. Stopt na `TB_IDLE_MINUTES` (120) zonder gebruik.
+- **Persoonlijke computer** (`tb-p<id>-u<persoon>`): zelfde image en workspace, eigen processen, geen SSH; de Copilot-login staat in volume `tb-u<persoon>-copilot` ([033](../decisions/033-copilot-cli-voor-persoonlijke-bots.md)).
+- **Image per project**: standaard het sandbox-image, of gebouwd uit de `devcontainer.json` van een repo met ACR Tasks ([034](../decisions/034-devcontainer-projectcomputer.md)).
 - **sandboxd** is het enige proces met de Docker-socket; de app praat ermee via een Unix-socket.
 - **Netwerk `tb-sandbox` (172.30/16)**, afgeschermd met iptables (`deploy/sandbox-net.sh`): geen verkeer tussen projectcomputers, geen Azure-metadata (managed identity), geen Azure WireServer (168.63.129.16, behalve DNS), geen toegang tot `tb-app` (172.31/16), de VNet (10.60/16) of de VM — behalve de bridge (tcp/8091). Internet mag wel (pakketten, docs).
 - **git-worker**: per git-actie een `docker run --rm` met het token via stdin (gebruiker 1000, `cap-drop ALL`, 1 GB, 1 CPU, pids 256), alleen naar `https://`-URL's in `TB_SCM_URL_PREFIXES`; het DevOps/GitHub-token komt nooit in de projectcomputer.
