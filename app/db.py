@@ -115,7 +115,9 @@ class Bot(SQLModel, table=True):
     scm_enabled: bool = False
     kind: str = "chat"  # "chat": TeamBots' own tool loop; "coding": a coding agent (engine) in the project computer
     engine: str = ""    # for kind "coding": "claude-code"
-    fallback_model: str = ""  # opt-in: a Foundry model for people who cannot use the bot's GitHub model (llm.py)
+    # A personal bot: only this person sees, sets and addresses it, and it runs on their own GitHub account
+    # (GitHub models, besluit 026). None: a project bot, for everyone and paid by the project.
+    owner_user_id: Optional[int] = Field(default=None, foreign_key="user.id")
     deleted_at: Optional[datetime] = None
     created_at: datetime = Field(default_factory=now)
 
@@ -368,7 +370,7 @@ def get_engine():
 _ADDED_COLUMNS = {"membership": {"handle": "VARCHAR NOT NULL DEFAULT ''",
                                  "description": "VARCHAR NOT NULL DEFAULT ''"},
                   "bot": {"kind": "VARCHAR NOT NULL DEFAULT 'chat'", "engine": "VARCHAR NOT NULL DEFAULT ''",
-                          "fallback_model": "VARCHAR NOT NULL DEFAULT ''"},
+                          "owner_user_id": "INTEGER"},
                   "project": {"memory_gb": "INTEGER NOT NULL DEFAULT 2", "max_parallel_coding": "INTEGER",
                               "auto_mention": "BOOLEAN NOT NULL DEFAULT 0",
                               "voice_beta": "BOOLEAN NOT NULL DEFAULT 0", "github_models_org": "VARCHAR"},

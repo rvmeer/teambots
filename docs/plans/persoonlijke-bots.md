@@ -1,6 +1,6 @@
 # Plan: persoonlijke bots (eigen account, eigen kosten)
 
-- **Status:** voorstel (ontwerp Ralf, 30-11; uitgewerkt door code). Nog niet gebouwd.
+- **Status:** stap 1-4 gebouwd (besluit [026](../decisions/026-persoonlijke-bots.md)); stap 5-6 (container, Copilot-engine) volgen. Antwoorden Ralf (30-11): alle chats ja, delen nee, geen Foundry ja (inloggen GitHub/ghe.com via de browser), volgorde ja.
 - **Raakt:** `app/db.py` (`Bot.owner_user_id`), `app/agent.py` (wie mag starten), `app/api/bots.py`, `app/coding.py` (Copilot-engine), `app/sandbox/*` + `app/sandboxd.py` (persoonlijke container), `app/static/app.js`
 - **Bouwt voort op:** [025](../decisions/025-github-models-op-eigen-account.md) (GitHub-modellen, tokens per host), spike Copilot CLI in `/workspace/plans/copilot-models-per-user.md`
 

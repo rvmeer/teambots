@@ -1,13 +1,14 @@
 """GitHub Models (besluit 025): models of the GitHub catalog, run on the GitHub token of the person who addresses
 the bot. GitHub's OAuth comes from the mock in test_github; models.github.ai is a mock here."""
 import json
+import time
 
 import httpx
 import pytest
 
-from sqlmodel import Session, select
 
-from app import db, llm
+from app import llm
+from tests import mock_llm
 from tests.helpers import bot_texts, make_bot, messages, setup_project, wait_for
 from tests.test_github import _link_github, gh  # noqa: F401
 
@@ -47,12 +48,27 @@ def ghm(gh, monkeypatch):
     MODELS.clear()
     monkeypatch.setenv("TB_GITHUB_MODELS", "1")
     monkeypatch.setenv("TB_GITHUB_MODELS_URL", "http://ghm/")
-    monkeypatch.setattr(llm, "_transport", httpx.MockTransport(_models_handler))
+    # GitHub Models answered here; Foundry (project bots) by the scripted mock LLM
+    monkeypatch.setenv("TB_LLM_BASE_URL", "http://mock/")
+    monkeypatch.setenv("TB_LLM_API_KEY", "test-key")
+    foundry = httpx.ASGITransport(app=mock_llm.app)
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.host == "mock":
+            r = await foundry.handle_async_request(request)
+            await r.aread()
+            return httpx.Response(r.status_code, headers=r.headers, content=r.content)
+        return _models_handler(request)
+    monkeypatch.setattr(llm, "_transport", httpx.MockTransport(handler))
     llm._github_models_cache.clear()  # user ids repeat across fresh databases
 
 
 def _names(c):
     return [m["name"] for m in c.get("/api/models").json()]
+
+
+def _personal(c, pid, name="Dev", model="github:openai/gpt-4.1", **kw):
+    return make_bot(c, pid, name=name, model=model, personal=True, **kw)
 
 
 def test_github_models_only_for_people_who_linked_github(login, ghm, monkeypatch):
@@ -62,34 +78,65 @@ def test_github_models_only_for_people_who_linked_github(login, ghm, monkeypatch
     assert {"name": "github:openai/gpt-4.1", "model": "openai/gpt-4.1", "format": "GitHub"} in a.get(
         "/api/models").json()
     assert _names(b) == ["gpt-4o"]
-    assert make_bot(a, pid, model="github:openai/gpt-4.1")["model"] == "github:openai/gpt-4.1"
-    r = b.post(f"/api/projects/{pid}/bots", json={"name": "Other", "model": "github:openai/gpt-4.1"})
-    assert r.status_code == 400 and "GitHub-account" in r.json()["detail"]
-    r = a.post(f"/api/projects/{pid}/bots", json={"name": "Code", "model": "github:openai/gpt-4.1",
-                                                  "kind": "coding"})
-    assert r.status_code == 400  # Claude Code needs a Foundry Claude model
     monkeypatch.setenv("TB_GITHUB_MODELS", "")
     llm._github_models_cache.clear()
     assert _names(a) == ["gpt-4o"]  # off: hidden even for linked people
 
 
-def test_bot_runs_on_the_token_of_the_person_who_addresses_it(login, ghm, monkeypatch):
+def test_github_models_only_in_personal_bots(login, ghm):
+    """Project bots run on the project's Foundry; a personal bot on a GitHub model of its owner (besluit 026)."""
+    (a, b), pid, _ = setup_project(login, "a@ict.nl", "b@ict.nl")
+    _link_github(a)
+    r = a.post(f"/api/projects/{pid}/bots", json={"name": "Shared", "model": "github:openai/gpt-4.1"})
+    assert r.status_code == 400 and "persoonlijke bot" in r.json()["detail"]
+    r = a.post(f"/api/projects/{pid}/bots", json={"name": "Mine", "model": "gpt-4o", "personal": True})
+    assert r.status_code == 400 and "GitHub-model" in r.json()["detail"]
+    r = a.post(f"/api/projects/{pid}/bots", json={"name": "Code", "model": "github:openai/gpt-4.1",
+                                                  "kind": "coding", "personal": True})
+    assert r.status_code == 400  # a personal coding bot comes later
+    r = b.post(f"/api/projects/{pid}/bots", json={"name": "Other", "model": "github:openai/gpt-4.1",
+                                                  "personal": True})
+    assert r.status_code == 400 and "GitHub-account" in r.json()["detail"]  # b has no GitHub link
+    assert _personal(a, pid)["personal"] is True
+
+
+def test_a_personal_bot_is_only_for_its_owner(login, ghm):
     (a, b), pid, chat = setup_project(login, "a@ict.nl", "b@ict.nl")
     _link_github(a)
-    make_bot(a, pid, model="github:openai/gpt-4.1")
+    bot = _personal(a, pid)
+    make_bot(b, pid, name="Shared")  # a project bot, for everyone
+    assert [x["name"] for x in a.get(f"/api/projects/{pid}/bots").json()] == ["Dev", "Shared"]
+    assert [x["name"] for x in b.get(f"/api/projects/{pid}/bots").json()] == ["Shared"]
+    assert b.patch(f"/api/bots/{bot['id']}", json={"instructions": "x"}).status_code == 404
+    assert b.delete(f"/api/bots/{bot['id']}").status_code == 404
+
+    a.post(f"/api/chats/{chat}/messages", json={"content": "@dev hoi"})
+    wait_for(lambda: any(t.startswith("GH[openai/gpt-4.1]") for t in bot_texts(a, chat)))
+    reply = next(m for m in messages(b, chat) if m["author"]["type"] == "bot")
+    assert reply["author"]["owner"]["name"] == "a"  # everyone sees whose bot it is
+    call = MODELS["requests"][-1]
+    assert call.headers["authorization"] == "Bearer gh-access-1"
+    assert json.loads(call.content)["max_completion_tokens"] == 8192
+
+    calls = len(MODELS["requests"])
+    b.post(f"/api/chats/{chat}/messages", json={"content": "@dev ook hoi"})  # not b's bot: nothing starts
+    b.post(f"/api/chats/{chat}/messages", json={"content": "@shared zeg @dev hoi"})  # nor through another bot
+    wait_for(lambda: sum(m["author"]["type"] == "bot" and m["kind"] == "text" for m in messages(a, chat)) == 2)
+    time.sleep(0.5)
+    assert len(MODELS["requests"]) == calls
+    assert not [m for m in messages(a, chat) if m["kind"] == "error"]
+
+
+def test_the_project_can_pay_through_an_organisation(login, ghm):
+    (a, b), pid, chat = setup_project(login, "a@ict.nl", "b@ict.nl")
+    _link_github(a)
+    _personal(a, pid)
     assert a.patch(f"/api/projects/{pid}", json={"github_models_org": "ict"}).json()["github_models"] == {
         "available": True, "org": "ict"}
     assert b.patch(f"/api/projects/{pid}", json={"github_models_org": "x"}).status_code == 403  # owner only
     a.post(f"/api/chats/{chat}/messages", json={"content": "@dev hoi"})
     wait_for(lambda: any(t.startswith("GH[openai/gpt-4.1]") for t in bot_texts(a, chat)))
-    call = MODELS["requests"][-1]
-    assert call.url.path == "/orgs/ict/inference/chat/completions"
-    assert call.headers["authorization"] == "Bearer gh-access-1"
-    assert json.loads(call.content)["max_completion_tokens"] == 8192
-
-    b.post(f"/api/chats/{chat}/messages", json={"content": "@dev ook hoi"})  # b has no GitHub link
-    errors = wait_for(lambda: [m["content"] for m in messages(b, chat) if m["kind"] == "error"])
-    assert "koppel GitHub" in errors[0]
+    assert MODELS["requests"][-1].url.path == "/orgs/ict/inference/chat/completions"
 
 
 @pytest.mark.parametrize("status,headers,expected", [
@@ -99,7 +146,7 @@ def test_bot_runs_on_the_token_of_the_person_who_addresses_it(login, ghm, monkey
 def test_refusals_from_github_models(login, ghm, status, headers, expected):
     (a,), pid, chat = setup_project(login, "a@ict.nl")
     _link_github(a)
-    make_bot(a, pid, model="github:openai/gpt-4.1")
+    _personal(a, pid)
     MODELS.update(status=status, headers=headers)
     a.post(f"/api/chats/{chat}/messages", json={"content": "@dev hoi"})
     errors = wait_for(lambda: [m["content"] for m in messages(a, chat) if m["kind"] == "error"])
@@ -109,21 +156,6 @@ def test_refusals_from_github_models(login, ghm, status, headers, expected):
 def test_model_params_of_a_github_model():
     assert llm.model_params("github:openai/gpt-4.1").context_tokens == 1_000_000
     assert llm.model_params("github:anthropic/claude-sonnet-4").use_max_completion_tokens is False
-
-
-def test_fallback_model_for_people_without_access(login, ghm):
-    (a, b), pid, chat = setup_project(login, "a@ict.nl", "b@ict.nl")
-    _link_github(a)
-    r = a.post(f"/api/projects/{pid}/bots", json={"name": "Dev", "model": "github:openai/gpt-4.1",
-                                                  "fallback_model": "github:openai/gpt-4.1"})
-    assert r.status_code == 400  # the fallback must be a Foundry deployment
-    bot = make_bot(a, pid, model="github:openai/gpt-4.1", fallback_model="gpt-4o")
-    assert bot["fallback_model"] == "gpt-4o"
-    b.post(f"/api/chats/{chat}/messages", json={"content": "@dev hoi"})  # b has no GitHub link
-    wait_for(lambda: any(m["kind"] == "step" and "verder met gpt-4o" in m["content"] for m in messages(b, chat)))
-    assert not [m for m in messages(b, chat) if m["kind"] == "error"]
-    # a Foundry model needs no fallback: switching to one clears it
-    assert a.patch(f"/api/bots/{bot['id']}", json={"model": "gpt-4o"}).json()["fallback_model"] == ""
 
 
 def _ghe(monkeypatch):
@@ -150,15 +182,11 @@ def test_link_a_ghe_host_with_a_pasted_token(login, ghm, monkeypatch):
     # linked on acme.ghe.com but not on github.com: only the acme models
     assert [n for n in _names(a) if n.startswith("github:")] == ["github:acme.ghe.com/openai/gpt-4.1"]
     assert _names(b) == ["gpt-4o"]
-    make_bot(a, pid, model="github:acme.ghe.com/openai/gpt-4.1")
+    _personal(a, pid, model="github:acme.ghe.com/openai/gpt-4.1")
     a.post(f"/api/chats/{chat}/messages", json={"content": "@dev hoi"})
     wait_for(lambda: any(t.startswith("GH[openai/gpt-4.1]") for t in bot_texts(a, chat)))
     call = MODELS["requests"][-1]
     assert call.url.host == "ghe-models" and call.headers["authorization"] == "Bearer gh-access-ghe"
-
-    b.post(f"/api/chats/{chat}/messages", json={"content": "@dev ook hoi"})  # b pasted no token
-    errors = wait_for(lambda: [m["content"] for m in messages(b, chat) if m["kind"] == "error"])
-    assert "plak een token van acme.ghe.com" in errors[0]
 
     MODELS.update(status=401)  # the token expired or was revoked: dropped, the person pastes a new one
     a.post(f"/api/chats/{chat}/messages", json={"content": "@dev nog eens"})

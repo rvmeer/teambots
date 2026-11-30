@@ -59,6 +59,8 @@ def _participants(session: Session, project_id: int, author_id: int) -> tuple[li
     bots = session.exec(select(db.Bot).where(db.Bot.project_id == project_id,
                                              db.Bot.deleted_at == None).order_by(db.Bot.id)).all()  # noqa: E711
     for b in bots:
+        if b.owner_user_id is not None and b.owner_user_id != author_id:
+            continue  # someone else's personal bot: the author cannot address it
         about = _short(b.instructions, DESCRIPTION_LIMIT)
         entries.append({"id": b.handle, "naam": b.name, "soort": "bot", "rol": about})
         criteria[b.handle] = (f"Het bericht vraagt de bot {b.name} (@{b.handle}) iets te doen, of beantwoordt een "

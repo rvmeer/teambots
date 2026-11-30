@@ -89,6 +89,11 @@ reply there. Their next message in this chat comes back to you, also without men
 APPROVAL_RULE = "\n- Some actions wait for approval by {requester}; if they deny it, accept that and continue or explain."
 
 
+def _may_start(bot: db.Bot, user_id: int | None) -> bool:
+    """A personal bot only starts for its owner: for a message of theirs, or a bot chain they started."""
+    return bot.owner_user_id is None or bot.owner_user_id == user_id
+
+
 def parse_mentions(text: str, bots: list) -> list:
     by_handle = {b.handle: b for b in bots if b.deleted_at is None}
     found = []
@@ -103,6 +108,9 @@ def message_out(session: Session, m: db.Message) -> dict:
     if m.author_bot_id:
         bot = session.get(db.Bot, m.author_bot_id)
         author = {"type": "bot", "id": m.author_bot_id, "name": bot.name if bot else "?"}
+        if bot and bot.owner_user_id:  # a personal bot: everyone sees whose it is
+            owner = session.get(db.User, bot.owner_user_id)
+            author["owner"] = {"id": bot.owner_user_id, "name": (owner.name or owner.email) if owner else "?"}
     else:
         user = session.get(db.User, m.author_user_id) if m.author_user_id else None
         author = {"type": "user", "id": m.author_user_id, "name": user.name if user else "?"}
@@ -261,8 +269,9 @@ def on_bot_message(session: Session, ctx: "tools.TurnContext", message: db.Messa
     if depth > MAX_BOT_CHAIN:
         return []
     bots = session.exec(select(db.Bot).where(db.Bot.project_id == ctx.project.id)).all()
-    named = [b for b in parse_mentions(message.content, bots) if b.id != message.author_bot_id]
     owner = (ctx.task_owner or ctx.requester).id
+    named = [b for b in parse_mentions(message.content, bots) if b.id != message.author_bot_id
+             and _may_start(b, owner) and _may_start(b, ctx.requester.id)]
     return [_start_turn(session, ctx.project, b, message, task_by=owner, acting=ctx.requester.id, bot_depth=depth)
             for b in named]
 
@@ -280,7 +289,7 @@ def on_human_message(session: Session, project: db.Project, message: db.Message)
     """Start a queued turn for every bot named in a person's message, or, when it names no bot and no person, for
     the bot that most recently asked this person something here. Must run on the event loop."""
     bots = session.exec(select(db.Bot).where(db.Bot.project_id == project.id)).all()
-    named = parse_mentions(message.content, bots)
+    named = [b for b in parse_mentions(message.content, bots) if _may_start(b, message.author_user_id)]
     open_qs = session.exec(select(db.Question).where(
         db.Question.chat_id == message.chat_id, db.Question.user_id == message.author_user_id,
         db.Question.answered_at == None)  # noqa: E711
@@ -303,7 +312,8 @@ def on_human_message(session: Session, project: db.Project, message: db.Message)
         q.answered_at = db.now()  # one answer closes every open question here
         session.add(q)
     bot = session.get(db.Bot, open_qs[-1].bot_id) if open_qs else None
-    if bot is not None and bot.deleted_at is None:  # only the bot that asked last continues
+    if bot is not None and bot.deleted_at is None and _may_start(bot, message.author_user_id) \
+            and _may_start(bot, open_qs[-1].requester_id):  # only the bot that asked last continues
         turns.append((bot, open_qs[-1].requester_id))
     session.commit()
     return [_start_turn(session, project, bot, message, task_by) for bot, task_by in turns]
@@ -625,12 +635,11 @@ async def _loop(session: Session, ctx: tools.TurnContext, cancel: asyncio.Event)
     messages = [{"role": "system", "content": system}] + _history(
         session, ctx.bot, ctx.chat.id, ctx.turn.trigger_message_id, budget)
     tool_defs = tools.definitions(ctx.bot, ctx.project)
-    model = ctx.bot.model
     for _ in range(config.MAX_STEPS):
         if cancel.is_set() or _archived(session, ctx.project):
             return "stopped"
         set_progress(session, ctx.project.id, ctx.turn, activity="denkt na…", tool=None, since=db.now().isoformat())
-        reply_task = asyncio.ensure_future(llm.chat(model, messages, tool_defs, ctx.requester.id,
+        reply_task = asyncio.ensure_future(llm.chat(ctx.bot.model, messages, tool_defs, ctx.requester.id,
                                                     ctx.project.github_models_org))
         cancel_task = asyncio.ensure_future(cancel.wait())
         done, _ = await asyncio.wait([reply_task, cancel_task], return_when=asyncio.FIRST_COMPLETED)
@@ -638,17 +647,7 @@ async def _loop(session: Session, ctx: tools.TurnContext, cancel: asyncio.Event)
             reply_task.cancel()
             return "stopped"
         cancel_task.cancel()
-        try:
-            reply = reply_task.result()
-        except llm.ModelAccessError as e:
-            if not ctx.bot.fallback_model or model == ctx.bot.fallback_model:
-                raise
-            # opt-in: someone without access to the GitHub model gets the bot's Foundry model, and is told so
-            add_message(session, ctx.project.id, chat_id=ctx.chat.id, author_bot_id=ctx.bot.id, turn_id=ctx.turn.id,
-                        kind="step", content=f"{ctx.bot.model} niet beschikbaar ({e}); verder met {ctx.bot.fallback_model}",
-                        meta={"tool": "model", "args": {"model": ctx.bot.fallback_model}, "output": str(e)})
-            model = ctx.bot.fallback_model
-            continue
+        reply = reply_task.result()
         calls = reply.get("tool_calls") or []
         if not calls:
             final = add_message(session, ctx.project.id, chat_id=ctx.chat.id, author_bot_id=ctx.bot.id,
