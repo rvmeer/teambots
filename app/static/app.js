@@ -1906,13 +1906,15 @@ async function botDialog(bot) {
   } catch (e) { /* keep the list without a login */ }
   const kind = bot ? bot.kind : 'chat';
   // A personal bot (besluiten 031, 033) runs on your own account: a GitHub model, or the Copilot CLI (also for coding).
-  // A project bot runs on the project's Foundry; its coding bots on Claude Code.
+  // A project coding bot runs Claude Code or OpenCode on the project's Foundry.
+  let engine = bot && bot.engine === 'opencode' ? 'opencode' : 'claude-code';
   const own = (m) => m.format === 'GitHub' || m.format === 'Copilot';
   const canPersonal = S.models.some(own);
   const modelsFor = (k, personal) => {
     const list = S.models.filter((m) => own(m) === personal
-      && (k !== 'coding' || m.format === (personal ? 'Copilot' : 'Anthropic'))).map((m) => m.name);
-    if (bot && bot.model && !list.includes(bot.model)) list.unshift(bot.model);
+      && (k !== 'coding' || (personal ? m.format === 'Copilot'
+        : engine === 'opencode' ? ['Anthropic', 'OpenAI'].includes(m.format) : m.format === 'Anthropic'))).map((m) => m.name);
+    if (bot && bot.model && !list.includes(bot.model) && !S.models.some((m) => m.name === bot.model)) list.unshift(bot.model);
     return list;
   };
   const opt = (m, sel) => `<option ${sel === m ? 'selected' : ''}>${esc(m)}</option>`;
@@ -1943,10 +1945,14 @@ async function botDialog(bot) {
     <label class="field"><span>Soort</span><select name="kind" ${bot ? 'disabled' : ''}>
       <option value="chat" ${kind === 'chat' ? 'selected' : ''}>Chatbot</option>
       <option value="coding" ${kind === 'coding' ? 'selected' : ''}>Coding-bot</option></select>
-      <small>Een coding-bot werkt zelfstandig in /workspace: als projectbot met Claude Code op de projectcomputer, als persoonlijke bot met jouw GitHub Copilot in je eigen computer. De soort ligt vast na het aanmaken.</small></label>
+      <small>Een coding-bot werkt zelfstandig in /workspace: als projectbot met Claude Code of OpenCode op de projectcomputer, als persoonlijke bot met jouw GitHub Copilot in je eigen computer. De soort ligt vast na het aanmaken.</small></label>
     ${bot ? (personal0 ? '<p class="muted">Persoonlijke bot: alleen jij ziet, stelt in en spreekt hem aan; hij draait op je eigen GitHub-account. Anderen zien zijn antwoorden in de chat.</p>' : '')
       : `<label class="check ${canPersonal ? '' : 'off'}"><input type="checkbox" name="personal" ${canPersonal ? '' : 'disabled'}><span>Persoonlijke bot
       <small>${canPersonal ? 'Alleen voor jou, op je eigen GitHub-account en kosten (GitHub-modellen of Copilot). Anderen zien zijn antwoorden in de chat, maar kunnen hem niet aanspreken of instellen.' : 'Koppel eerst GitHub of log in bij Copilot (Instellingen) om een persoonlijke bot op je eigen account te maken.'}</small></span></label>`}
+    <label class="field" data-engine ${kind === 'coding' && !personal0 ? '' : 'hidden'}><span>Coding-engine</span><select name="engine">
+      <option value="claude-code" ${engine === 'claude-code' ? 'selected' : ''}>Claude Code</option>
+      <option value="opencode" ${engine === 'opencode' ? 'selected' : ''}>OpenCode</option></select>
+      <small>OpenCode gebruikt Claude- en GPT-deployments uit AI Foundry. Wisselen start een nieuwe agentsessie.</small></label>
     <label class="field"><span>Model</span><select name="model">${options(kind, personal0)}</select>
       <small data-modelhint>${modelHint(personal0)}</small></label>
     <label class="field"><span>Instructies</span><textarea name="instructions" rows="5">${esc(bot ? bot.instructions : '')}</textarea></label>
@@ -1965,6 +1971,9 @@ async function botDialog(bot) {
         auto_approve: dl.querySelector('[name=auto_approve]').checked, scm_enabled: linked ? dl.querySelector('[name=scm_enabled]').checked : undefined,  // unlinked: keep what it was
       };
       if (!bot) { body.kind = dl.querySelector('[name=kind]').value; body.personal = !!(dl.querySelector('[name=personal]') || {}).checked; }
+      if (dl.querySelector('[name=kind]').value === 'coding' && !(bot ? bot.personal : body.personal)) {
+        body.engine = dl.querySelector('[name=engine]').value;
+      }
       if (!body.model) throw new Error('Kies een model');
       if (bot) await api(`/api/bots/${bot.id}`, { method: 'PATCH', body });
       else await api(`/api/projects/${S.project.id}/bots`, { method: 'POST', body });
@@ -1977,12 +1986,18 @@ async function botDialog(bot) {
   });
   const kindSel = d.querySelector('[name=kind]'); const modelSel = d.querySelector('[name=model]');
   const personalCb = d.querySelector('[name=personal]');
+  const engineSel = d.querySelector('[name=engine]');
   const refill = () => {
     const personal = personalCb ? personalCb.checked : personal0;
+    const previous = modelSel.value;
+    engine = engineSel.value;
+    d.querySelector('[data-engine]').hidden = kindSel.value !== 'coding' || personal;
     modelSel.innerHTML = options(kindSel.value, personal);
+    if ([...modelSel.options].some((o) => o.value === previous)) modelSel.value = previous;
     d.querySelector('[data-modelhint]').textContent = modelHint(personal);
   };
   kindSel.onchange = refill;
+  engineSel.onchange = refill;
   if (personalCb) personalCb.onchange = refill;
   const del = d.querySelector('[data-del]');
   if (del) del.onclick = guard(async () => {
@@ -3102,7 +3117,7 @@ async function showOverview(pid) {
     }
     if (c.per_model.length > 1) cost.append(h(`<div class="li"><div class="tx">Per model<small>${c.per_model.map((m) => `${esc(m.model)}: ${m.unpriced_calls === m.calls ? 'prijs onbekend' : usd(m.cost_usd)}`).join(' · ')}</small></div></div>`));
     if (c.per_month.length > 1) cost.append(h(`<div class="li"><div class="tx">Per maand<small>${c.per_month.map((m) => `${esc(m.month)}: ${usd(m.cost_usd)}`).join(' · ')}</small></div></div>`));
-    cost.append(h(`<p class="muted" style="font-size:12.5px">Schatting in USD tegen de lijstprijs per model; de factuur van de AI Foundry is leidend. Coding bots: het totaal dat Claude Code per run meldt.</p>`));
+    cost.append(h(`<p class="muted" style="font-size:12.5px">Schatting in USD tegen de lijstprijs per model; de factuur van de AI Foundry is leidend. Claude Code meldt een totaal per run; OpenCode wordt per modelaanroep geteld.</p>`));
   }
   const mem = $('#ovMembers');
   for (const m of o.members) mem.append(h(`<div class="li"><span class="av">${initials(m.name || m.email)}</span><div class="tx">${esc(m.name || m.email)}${m.role === 'owner' ? ' <span class="tag">eigenaar</span>' : ''}<small>${m.handle ? '@' + esc(m.handle) + ' · ' : ''}${esc(m.email)}</small></div></div>`));

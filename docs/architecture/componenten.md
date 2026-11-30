@@ -10,7 +10,8 @@
 | `db.py` | SQLModel-tabellen (Project, Membership, Chat, Message, Bot, Turn, Approval, Question, Mention, …) en tijdhelpers |
 | `people.py` | Handles, rollen per project, team-sectie voor bots, vervolg op vragen |
 | `agent.py` | Beurten: wachtrij en locks per bot per chat, tool-loop van chat-bots, goedkeuringen, vragen (72 uur), bot-ketens |
-| `coding.py` | Runner voor coding-bots: Claude Code met stream-json, sessies, voortgang, max runs per project |
+| `coding.py` | Runner voor coding-bots: Claude Code en OpenCode met JSON-events, sessies, voortgang, max runs per project; Copilot in de persoonlijke computer |
+| `opencode.py` | OpenCode-config en startcommando, permissieplugin naar de bridge en normalisatie van JSON-events naar de gedeelde runner |
 | `bridge.py` | Foundry-proxy en MCP-server (goedkeuring, browser/scherm, chat-tools, `request_secret`, `schedule_*`, SCM- en werkitem-tools) met token per beurt |
 | `llm.py` | Eén client voor chat completions (OpenAI), Responses API (Sol) en Anthropic Messages (Claude); lijst van deployments |
 | `tools.py` | Tools van chat-bots en `needs_approval` (niveaus never/default/always), `summary` |

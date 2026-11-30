@@ -1,11 +1,12 @@
 """The bridge between a coding agent in a project computer and the app.
 
 A second HTTP server in the app process, reachable from the project containers only (published on the
-tb-sandbox gateway, see deploy/sandbox-net.sh). It offers exactly two things, each behind a token that is
+tb-sandbox gateway, see deploy/sandbox-net.sh). Its endpoints are behind a token that is
 valid for one turn:
 
 - POST /anthropic/v1/messages: a proxy to the AI Foundry with the app's managed identity, for Claude
   deployments only. The container never holds a Foundry key or an Entra token.
+- POST /openai/v1/chat/completions and /openai/v1/responses: the same proxy for OpenAI deployments.
 - POST /copilot/permission: the approval hook of a personal bot's Copilot CLI (copilot.py), same rules and card.
 - POST /mcp: an MCP server (JSON over HTTP) with `approve`, Claude Code's permission prompt, which shows the
   usual approval card in the chat, and the bot's `scm_*` tools, which run with the DevOps token of whoever acts in the turn
@@ -16,6 +17,7 @@ import hashlib
 import json
 import logging
 import os
+import re
 import secrets
 import time
 from dataclasses import dataclass
@@ -25,7 +27,7 @@ from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 from sqlmodel import Session
 
-from . import config, db, llm, telemetry, tools, trace
+from . import config, db, llm, telemetry, tools, trace, usage
 
 log = logging.getLogger(__name__)
 
@@ -93,6 +95,20 @@ app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
 
 @app.post("/anthropic/v1/messages")
 async def messages(request: Request):
+    return await _model_proxy(request, "anthropic")
+
+
+@app.post("/openai/v1/chat/completions")
+async def completions(request: Request):
+    return await _model_proxy(request, "openai")
+
+
+@app.post("/openai/v1/responses")
+async def responses(request: Request):
+    return await _model_proxy(request, "responses")
+
+
+async def _model_proxy(request: Request, api: str):
     turn_id = _turn(request).turn_id
     telemetry.trace.get_current_span().set_attribute("teambots.turn.id", turn_id)
     raw = await request.body()
@@ -101,19 +117,32 @@ async def messages(request: Request):
         model = request_body.get("model", "")
     except (ValueError, AttributeError):
         raise HTTPException(400, "invalid body")
-    allowed = {m.name for m in await llm.list_deployments() if m.format == "Anthropic"}
-    if model not in allowed:
+    allowed = {m.name: m for m in await llm.list_deployments()
+               if m.format == ("Anthropic" if api == "anthropic" else "OpenAI")}
+    if not isinstance(model, str) or model not in allowed:
         raise HTTPException(403, f"model {model} is not available here")
+    if api == "openai" and llm.model_params(allowed[model].model).use_max_completion_tokens:
+        if "max_tokens" in request_body:
+            request_body.setdefault("max_completion_tokens", request_body.pop("max_tokens"))
+            raw = json.dumps(request_body).encode()
     base = (os.environ.get("TB_LLM_BASE_URL") or config.FOUNDRY_ENDPOINT).rstrip("/")
-    headers = await llm._auth_headers("x-api-key") | {"content-type": "application/json"}
-    for h in ("anthropic-version", "anthropic-beta"):
+    path = {"anthropic": "/anthropic/v1/messages", "openai": "/openai/v1/chat/completions",
+            "responses": "/openai/v1/responses"}[api]
+    headers = await llm._auth_headers("x-api-key" if api == "anthropic" else "api-key")
+    headers |= {"content-type": "application/json"}
+    for h in ("anthropic-version", "anthropic-beta") if api == "anthropic" else ():
         if request.headers.get(h):
             headers[h] = request.headers[h]
     client = llm._client(timeout=900)
-    upstream = await client.send(client.build_request("POST", f"{base}/anthropic/v1/messages", content=raw,
-                                                      headers=headers, params=request.query_params), stream=True)
-
     started, seen, size = time.monotonic(), [], 0
+    try:
+        upstream = await client.send(client.build_request("POST", f"{base}{path}", content=raw,
+                                                          headers=headers, params=request.query_params), stream=True)
+    except BaseException as e:
+        await client.aclose()
+        await asyncio.to_thread(_trace_call, turn_id, model, request_body, b"", 0, started,
+                                str(e) or type(e).__name__, api)
+        raise
 
     async def body():
         nonlocal size
@@ -131,33 +160,57 @@ async def messages(request: Request):
             await upstream.aclose()
             await client.aclose()
             await asyncio.to_thread(_trace_call, turn_id, model, request_body, b"".join(seen), upstream.status_code,
-                                    started, error)
+                                    started, error, api)
     return StreamingResponse(body(), status_code=upstream.status_code,
-                             media_type=upstream.headers.get("content-type", "application/json"))
+                             media_type=upstream.headers.get("content-type", "application/json"),
+                             headers={h: upstream.headers[h] for h in ("retry-after", "x-request-id")
+                                      if h in upstream.headers})
 
 
-def _trace_call(turn_id: int, model: str, body: dict, raw: bytes, status: int, started: float, error: str) -> None:
-    """One model call of Claude Code, for the trace of its turn (trace.py). Never fails the request."""
+def _trace_call(turn_id: int, model: str, body: dict, raw: bytes, status: int, started: float, error: str,
+                api: str = "anthropic") -> None:
+    """One coding-agent model call, for the trace of its turn (trace.py). Never fails the request."""
     try:
-        _trace_call_unsafe(turn_id, model, body, raw, status, started, error)
+        _trace_call_unsafe(turn_id, model, body, raw, status, started, error, api)
     except Exception:
         log.exception("could not trace a model call of turn %s", turn_id)
 
 
 def _trace_call_unsafe(turn_id: int, model: str, body: dict, raw: bytes, status: int, started: float,
-                       error: str) -> None:
+                       error: str, api: str = "anthropic") -> None:
     with Session(db.get_engine()) as session:
         turn = session.get(db.Turn, turn_id)
         chat = session.get(db.Chat, turn.chat_id) if turn else None
+        bot = session.get(db.Bot, turn.bot_id) if turn else None
     if chat is None:
         return
-    response, tokens = trace.anthropic_stream(raw)
+    if api == "anthropic":
+        response, tokens = trace.anthropic_stream(raw)
+        system, messages, tool_defs, params = trace.anthropic_request(body)
+    else:
+        response, tokens = trace.openai_stream(raw)
+        if api == "responses":
+            system, messages = body.get("instructions", ""), body.get("input") or []
+            if isinstance(messages, str):
+                messages = [{"role": "user", "content": messages}]
+        else:
+            system = "\n\n".join(m["content"] for m in body.get("messages", [])
+                                 if m.get("role") in ("system", "developer") and isinstance(m.get("content"), str))
+            messages = [m for m in body.get("messages", []) if m.get("role") not in ("system", "developer")]
+        tool_defs = body.get("tools")
+        params = {k: v for k, v in body.items() if k not in ("model", "instructions", "input", "messages", "tools")}
     if status >= 400 and not error:
         error = f"HTTP {status}: {raw[:500].decode('utf-8', 'replace')}"
-    system, messages, tool_defs, params = trace.anthropic_request(body)
-    trace.record_llm_call(model=model, api="anthropic", system=system, messages=messages, tools=tool_defs,
+    trace.record_llm_call(model=model, api=api, system=system, messages=messages, tools=tool_defs,
                           params=params, response=response, started=started, error=error, tokens=tokens,
                           turn_id=turn_id, project_id=chat.project_id)
+    if bot is not None and bot.engine == "opencode":
+        context = telemetry._turn_attrs.set({"teambots.turn.id": turn_id, "teambots.project.id": chat.project_id,
+                                             "teambots.bot.id": bot.id})
+        try:
+            usage.record(model, response.get("usage"))
+        finally:
+            telemetry._turn_attrs.reset(context)
 
 
 APPROVE_TOOL = {"name": "approve", "description": "Ask the person who gave the task for permission.",
@@ -216,13 +269,31 @@ async def _call(session: Session, t: _Turn, name: str, args: dict) -> dict:
     return _text(str(result))
 
 
+@app.post("/opencode/permission")
 @app.post("/copilot/permission")
 async def copilot_permission(request: Request):
     """The Copilot CLI's preToolUse hook asks here (copilot.PERMISSION_HOOK). Our own MCP tools approve themselves in
     _call, like Claude Code's mcp__teambots__ tools; everything else goes through the usual approval rules."""
     t = _turn(request)
     body = await request.json()
+    if not isinstance(body, dict):
+        raise HTTPException(400, "invalid body")
     name, args = str(body.get("tool_name") or ""), body.get("input") or {}
+    if request.url.path == "/opencode/permission":
+        from .coding import MAX_WAIT_SECONDS
+        args = args if isinstance(args, dict) else {"value": args}
+        if name == "bash":
+            cmd = str(args.get("command") or "")
+            units = {"": 1, "s": 1, "m": 60, "h": 3600, "d": 86400}
+            waits = [float(n) * units[u] for n, u in re.findall(r"\bsleep\s+(\d+(?:\.\d+)?)([smhd]?)\b", cmd)]
+            if max(waits, default=0) > MAX_WAIT_SECONDS or re.search(r"\btail\s+-[fF]\s+/dev/null", cmd):
+                return {"decision": "deny", "reason": f"Do not wait longer than {MAX_WAIT_SECONDS} seconds for "
+                        "builds, pipelines, deployments or PR autocomplete. Report the state and end your turn."}
+        if name in ("read", "glob", "grep", "list", "todowrite", "todoread"):
+            return {"decision": "allow"}
+        if name.startswith("teambots_"):
+            return {"decision": "allow"}  # the bridge's MCP tools apply their own approval rules
+        name = {"bash": "Bash", "edit": "Edit", "write": "Write", "apply_patch": "Edit"}.get(name, name)
     if body.get("mcp_server") == "teambots" or name.startswith("teambots"):
         return {"decision": "allow"}
     with Session(db.get_engine()) as session:

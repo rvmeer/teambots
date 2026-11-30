@@ -1,4 +1,4 @@
-"""Coding bots: a turn runs a coding agent (Claude Code) in the project computer instead of TeamBots' own
+"""Coding bots: a turn runs Claude Code or OpenCode in the project computer instead of TeamBots' own
 tool loop.
 
 `claude -p` runs in the background in the project container and writes stream-json to
@@ -7,6 +7,7 @@ result becomes the bot's reply. In-between texts, thinking, tool heartbeats and 
 or TodoWrite in older versions) become the turn's progress for the run bar (see db.Turn.progress).
 Claude Code reaches the AI Foundry and TeamBots (approvals, DevOps) only through the bridge, with a token that is
 valid for this turn alone (see bridge.py).
+OpenCode uses the same runner, with its config, approval plugin and event normalization in opencode.py.
 
 Coding runs of a project share its computer, so at most `coding_limit(project)` of them run at the same time;
 the rest wait for a free slot (agent.py). Each chat works in its own git worktree (sandbox/tb-worktree).
@@ -24,10 +25,11 @@ from zoneinfo import ZoneInfo
 
 from sqlmodel import Session, select
 
-from . import bridge, config, copilot, db, people, project_secrets, telemetry, tools, trace, usage
+from . import bridge, config, copilot, db, llm, opencode, people, project_secrets, telemetry, tools, trace, usage
 from .sandbox.base import cpus_for_memory
 
 BRIDGE_URL = os.environ.get("TB_BRIDGE_URL", f"http://172.30.0.1:{bridge.PORT}")
+RUN_ROOT = "/tmp/tb-cc"
 POLL_SECONDS = 1.0
 MAX_MINUTES = 90
 OUTPUT_LIMIT = 4000  # characters of a tool result kept on its step message
@@ -337,7 +339,7 @@ async def run(session: Session, ctx: tools.TurnContext, cancel: asyncio.Event) -
     from . import agent
     from .agent import add_message, set_progress, _publish_message
     pid, bot = ctx.project.id, ctx.bot
-    d = f"/tmp/tb-cc/{ctx.turn.id}"
+    d = f"{RUN_ROOT}/{ctx.turn.id}"
     # After an app restart, take over a claude that kept running (or already ended) in the project computer:
     # its output is read on from where the previous app process stopped, and its bridge token is accepted again.
     reattach = bool(ctx.turn.resumes and ctx.turn.bridge_key) and (await _sh(
@@ -362,8 +364,12 @@ async def run(session: Session, ctx: tools.TurnContext, cancel: asyncio.Event) -
             resume = None
         files = _copilot_setup(ctx, d, workspace, token, resume)[1]
         return await _run_copilot(session, ctx, cancel, d, key, reattach, stored, resume, workspace, conf, files)
-    conf = f"{workspace}/.teambots/claude"  # on the volume, so sessions survive a recreated container
-    if resume and (await _sh(ctx, f"find {shlex.quote(conf)}/projects -name {shlex.quote(resume + '.jsonl')} "
+    is_opencode = bot.engine == "opencode"
+    label = "OpenCode" if is_opencode else "Claude Code"
+    conf = f"{workspace}/.teambots/{'opencode' if is_opencode else 'claude'}"
+    if is_opencode and resume and not reattach and (await _sh(ctx, opencode.session_exists(conf, resume))).exit_code:
+        resume = None
+    if not is_opencode and resume and (await _sh(ctx, f"find {shlex.quote(conf)}/projects -name {shlex.quote(resume + '.jsonl')} "
                                   "2>/dev/null | grep -q .")).exit_code:
         resume = None  # Claude Code no longer has that session: start a new one with the chat as context
     flags = ["--output-format", "stream-json", "--verbose", "--model", bot.model, "--mcp-config", f"{d}/mcp.json"]
@@ -389,11 +395,36 @@ async def run(session: Session, ctx: tools.TurnContext, cancel: asyncio.Event) -
         {"type": "command", "command": f"python3 {d}/no_wait.py {MAX_WAIT_SECONDS}", "timeout": 10}]}]}}
     mcp = {"mcpServers": {"teambots": {"type": "http", "url": f"{BRIDGE_URL}/mcp",
                                        "headers": {"Authorization": f"Bearer {token}"}}}}
+    files = [("mcp.json", json.dumps(mcp)), ("settings.json", json.dumps(settings)), ("no_wait.py", NO_WAIT_HOOK)]
+    events = opencode.Events() if is_opencode else None
+    if is_opencode and not reattach:
+        try:
+            info = next((m for m in await llm.list_deployments() if m.name == bot.model), None)
+            if info is None:
+                raise RuntimeError(f"OpenCode-model {bot.model} is niet meer beschikbaar in AI Foundry")
+            oc_config = opencode.configuration(info, BRIDGE_URL, token, d)
+            script = opencode.script(workspace, d, conf, BRIDGE_URL, bot.model, resume, ctx.chat.id, bot.handle)
+            files = [("opencode.json", json.dumps(oc_config)), ("permission.mjs", opencode.PERMISSION_PLUGIN)]
+        except BaseException:
+            bridge.drop(key)
+            raise
     steps: dict[str, db.Message] = {}
     calls: dict[str, db.ToolCall] = {}  # tool_use id -> its row in the trace (trace.py)
     final, session_id, offset, buffer = None, None, 0, ""
     if reattach:
         offset = ctx.turn.cc_offset
+        if events:
+            previous = (await _sh(ctx, f"head -c {offset} {d}/out.jsonl 2>/dev/null")).output
+            for line in previous.splitlines():
+                try:
+                    for event in events.handle(json.loads(line)):
+                        if event.get("type") == "result":
+                            final = event.get("result") or ""
+                            if event.get("is_error"):
+                                ctx.turn.error = final[:2000]
+                except ValueError:
+                    continue
+            session_id = events.session_id
         for m in session.exec(select(db.Message).where(db.Message.turn_id == ctx.turn.id, db.Message.kind == "step")):
             if (m.meta or {}).get("tool_use_id"):
                 steps[m.meta["tool_use_id"]] = m
@@ -402,6 +433,8 @@ async def run(session: Session, ctx: tools.TurnContext, cancel: asyncio.Event) -
             if c.tool_use_id:
                 calls[c.tool_use_id] = c
     progress = Progress((ctx.turn.progress or {}).get("started"))
+    if is_opencode:
+        progress.set(activity="start OpenCode…")
     note = None  # the latest in-between text; it becomes a step once more work follows (else it is the answer)
     try:
         if not reattach:
@@ -409,9 +442,8 @@ async def run(session: Session, ctx: tools.TurnContext, cancel: asyncio.Event) -
             system = _system(session, ctx, workspace)
             if ctx.turn.resumes:  # resumed, but its claude was gone: a new run that knows what was done
                 system += "\n\n" + agent.resume_note(session, ctx.turn)
-            for name, data in (("prompt.txt", _prompt(session, ctx, fresh=resume is None)), ("system.txt", system),
-                               ("mcp.json", json.dumps(mcp)), ("settings.json", json.dumps(settings)),
-                               ("no_wait.py", NO_WAIT_HOOK), ("run.sh", script)):
+            for name, data in [("prompt.txt", _prompt(session, ctx, fresh=resume is None)), ("system.txt", system),
+                               *files, ("run.sh", script)]:
                 await _sh(ctx, f"cat > {d}/{name}", data.encode())
             # A new session (process group), so a stop ends claude and everything it started. python3 is in the
             # sandbox image and works the same on a development machine without setsid.
@@ -435,11 +467,14 @@ async def run(session: Session, ctx: tools.TurnContext, cancel: asyncio.Event) -
             offset += len(chunk.encode("utf-8", "surrogateescape"))
             buffer += chunk
             *lines, buffer = buffer.split("\n")
+            parsed = []
             for line in lines:
                 try:
                     event = json.loads(line)
                 except ValueError:
                     continue
+                parsed.extend(events.handle(event) if events else [event])
+            for event in parsed:
                 session_id = event.get("session_id") or session_id
                 kind = event.get("type")
                 if kind == "tool_progress":
@@ -488,7 +523,8 @@ async def run(session: Session, ctx: tools.TurnContext, cancel: asyncio.Event) -
                     final = event.get("result") or ""
                     if not final and event.get("is_error"):
                         err = (await _sh(ctx, f"tail -c 1500 {d}/err.log 2>/dev/null")).output.strip()
-                        final = "Claude Code stopte met een fout." + (f"\n\n```\n{err}\n```" if err else "")
+                        final = f"{label} stopte met een fout." + (f"\n\n```\n{err}\n```" if err else "")
+                    if event.get("is_error"):
                         ctx.turn.error = final[:2000]
             read = offset - len(buffer.encode("utf-8", "surrogateescape"))  # up to the last whole line
             if read != ctx.turn.cc_offset:
@@ -501,7 +537,8 @@ async def run(session: Session, ctx: tools.TurnContext, cancel: asyncio.Event) -
             if done and final is None and not chunk:
                 telemetry.trace.get_current_span().set_attribute("teambots.coding.exit_code", exit_code)
                 err = (await _sh(ctx, f"tail -c 1500 {d}/err.log 2>/dev/null")).output.strip()
-                final = (_oom_text(ctx.project) if exit_code == str(OOM_EXIT) else "Claude Code stopte zonder antwoord."
+                final = (_oom_text(ctx.project).replace("Claude Code", label) if exit_code == str(OOM_EXIT)
+                         else f"{label} stopte zonder antwoord."
                          ) + (f"\n\n```\n{err}\n```" if err else "")
                 ctx.turn.error = final[:2000]
             if final is not None and (done or not chunk):

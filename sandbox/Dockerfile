@@ -11,6 +11,9 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && command -v tmux && command -v git
 # Claude Code for coding bots. It reaches the AI Foundry only through the app's bridge (see app/bridge.py).
 RUN npm install -g @anthropic-ai/claude-code && claude --version
+# OpenCode for project bots on Foundry; its config, plugin hooks and JSON events are pinned together.
+RUN npm install -g opencode-ai@1.19.6 && opencode --version
+RUN npm install --prefix /opt/tb-opencode --save-exact --no-audit --no-fund @opencode-ai/plugin@1.19.6
 # GitHub Copilot CLI for personal bots (app/copilot.py): runs only in a person's own computer, on their own login.
 # Pinned: its JSON events and hooks are what app/copilot.py reads.
 RUN npm install -g @github/copilot@1.0.117 && copilot --version

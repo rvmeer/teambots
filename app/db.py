@@ -133,7 +133,7 @@ class Bot(SQLModel, table=True):
     auto_approve: bool = False
     scm_enabled: bool = False
     kind: str = "chat"  # "chat": TeamBots' own tool loop; "coding": a coding agent (engine) in the project computer
-    engine: str = ""    # for kind "coding": "claude-code"
+    engine: str = ""    # for kind "coding": "claude-code", "opencode", or personal "copilot"
     # A personal bot: only this person sees, sets and addresses it, and it runs on their own GitHub account
     # (GitHub models, besluit 031). None: a project bot, for everyone and paid by the project.
     owner_user_id: Optional[int] = Field(default=None, foreign_key="user.id")
