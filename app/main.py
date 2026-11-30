@@ -9,7 +9,7 @@ from fastapi import FastAPI
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
-from . import agent, auth, config, db, github_auth, telemetry
+from . import agent, auth, config, db, github_auth, social_login, telemetry
 from .api import (admin, bots, chats, copilot_login, discovery, docs, events, files, mcp_servers, models, overview,
                   project_secrets, projects, schedules, scm, screen, ssh_keys, tree, v1, voice)
 from .mcp import keys as mcp_keys, oauth as mcp_oauth, server as mcp_server
@@ -124,6 +124,7 @@ def create_app() -> FastAPI:
     agent.abandon_unfinished_turns()
     app.include_router(auth.router)
     app.include_router(github_auth.router)
+    app.include_router(social_login.router)
     for module in (projects, project_secrets, mcp_servers, ssh_keys, admin, events, models, bots, chats, schedules,
                    copilot_login,
                    files, docs, scm, tree, screen, v1, voice, overview):
@@ -155,7 +156,8 @@ def create_app() -> FastAPI:
 
     @app.get("/api/config")
     def public_config():
-        return {"dev_login": config.DEV_LOGIN}
+        microsoft = ["microsoft"] if config.CLIENT_ID and config.TENANT_ID else []
+        return {"dev_login": config.DEV_LOGIN, "login_providers": microsoft + social_login.enabled()}
 
     # The results page of a chat (plan docs/plans/chat-instellingen.md): a stable link that opens the app there.
     @app.get("/p/{project_id}/c/{chat_id}/resultaten", include_in_schema=False)

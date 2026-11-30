@@ -42,11 +42,14 @@
 | `TB_SCHEDULE_MIN_MINUTES`, `TB_SCHEDULE_MAX_PER_PROJECT` | Planned tasks: minimum minutes between two runs (15) and active tasks per project (20) |
 | `TB_VOICE_VOICE` | Voice of GPT-Live for Spraak (default `marin`) |
 | `TB_NOVNC_DIR` | Directory of the noVNC viewer served at `/novnc/` (default `/opt/novnc`) |
+| `TB_LOGIN_ALLOW` | Wie zonder uitnodiging mag inloggen met Google of GitHub: e-mailadressen, `@domein` of `*` (kommagescheiden). Admins, bekende accounts en uitnodigingslinks mogen altijd ([inloggen-google-github.md](inloggen-google-github.md)) |
+| `TB_GOOGLE_ALLOWED_HD` | Alleen Google Workspace-accounts van deze domeinen (kommagescheiden); leeg: ook gmail.com |
+| `TB_GOOGLE_CLIENT_ID`, `TB_GITHUB_LOGIN_CLIENT_ID` | Overschrijven de Key Vault-secrets `teambots-google-client-id` / `teambots-github-login-client-id` |
 | `TB_GITHUB_CLIENT_ID`, `TB_GITHUB_APP_SLUG` | Override the Key Vault secrets `teambots-github-client-id` / `-app-slug` |
 | `TB_DEVOPS_BASE_URL`, `TB_GITHUB_API_URL`, `TB_GITHUB_BASE_URL`, `TB_GITHUB_OAUTH_URL` | Replace the DevOps/GitHub URLs (tests) |
 | `TB_SECRET_<NAAM>` | Overrides Key Vault secret `<naam>` (e.g. `TB_SECRET_TEAMBOTS_SECRET_KEY`); for development |
 
 
-Secrets in Key Vault: `teambots-admins`, `teambots-secret-key`, `teambots-entra-client-secret`, `teambots-mcp-key-pepper` (maakt `deploy.sh` aan), optioneel `teambots-voice-key` (spraak) en de drie `teambots-github-*` ([github-app.md](github-app.md)). Wijzigingen in `teambots-admins` worden binnen 5 minuten opgepakt, net als het *toevoegen* van de GitHub-secrets; een gewijzigde client-id of slug pas na een herstart. `teambots-github-client-secret` en `teambots-voice-key` worden bij elk gebruik gelezen; de rest pas na een herstart van de app.
+Secrets in Key Vault: `teambots-admins`, `teambots-secret-key`, `teambots-entra-client-secret`, `teambots-mcp-key-pepper` (maakt `deploy.sh` aan), optioneel `teambots-voice-key` (spraak), de drie `teambots-github-*` ([github-app.md](github-app.md)) en voor inloggen met Google/GitHub `teambots-google-client-id`/`-secret` en `teambots-github-login-client-id`/`-secret` ([inloggen-google-github.md](inloggen-google-github.md)). Wijzigingen in `teambots-admins` worden binnen 5 minuten opgepakt, net als het *toevoegen* van de GitHub-secrets; een gewijzigde client-id of slug pas na een herstart. `teambots-github-client-secret` en `teambots-voice-key` worden bij elk gebruik gelezen; de rest pas na een herstart van de app.
 
 In de projectcomputer zet de app zelf `TB_CHAT_ID`, `TB_BOT_HANDLE` en `TB_WORKSPACE`; `tb-browser` gebruikt `TB_BROWSER_RUN`, `TB_BROWSER_PROFILE` en `TB_DRAWIO_VIEWER`. Variabelen alleen voor `deploy.sh` (`TB_APP_ONLY`, `TB_FORCE_INFRA`, `TB_FIRST_ADMINS`, `TB_SUBSCRIPTION`, `TB_RG`, `TB_LOCATION`, …) staan in [uitrollen.md](uitrollen.md).

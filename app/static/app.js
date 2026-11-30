@@ -711,6 +711,19 @@ document.addEventListener('pointerdown', (ev) => {
 });
 document.addEventListener('dblclick', (ev) => { if (ev.target.id === 'sideGrip') setSideWidth(SIDE_W.def, true); });
 
+const LOGIN_PROVIDERS = { microsoft: ['Microsoft', '/auth/login'], google: ['Google', '/auth/login/google'],
+  github: ['GitHub', '/auth/login/github'] };
+
+// One button per sign-in the server offers (/api/config login_providers); the first is the primary one.
+function loginButtons(next, retry) {
+  const list = (S.config.login_providers || ['microsoft']).filter((p) => LOGIN_PROVIDERS[p]);
+  return list.map((p, i) => {
+    const [label, url] = LOGIN_PROVIDERS[p];
+    const text = retry && list.length === 1 ? 'Opnieuw inloggen' : `Inloggen met ${label}`;
+    return `<a class="btn${i ? '' : ' primary'} authbtn" href="${url}?next=${encodeURIComponent(next)}">${text}</a>`;
+  }).join('');
+}
+
 function renderAuth() {
   const qs = new URLSearchParams(location.search);
   const invite = qs.get('invite');
@@ -722,7 +735,7 @@ function renderAuth() {
     <h1>TeamBots</h1>
     <p>${invite ? 'Je bent uitgenodigd voor een project. Log in om mee te doen.' : 'Werk samen met AI-bots in gedeelde projecten.'}</p>
     ${loginError ? `<p class="autherr">${esc(loginError)}</p>` : ''}
-    <a class="btn primary" href="/auth/login?next=${encodeURIComponent(next)}">${loginError ? 'Opnieuw inloggen' : 'Inloggen met Microsoft'}</a>
+    ${loginButtons(next, !!loginError)}
     ${S.config.dev_login ? `<div class="authsep">ontwikkeling</div>
       <form id="devlogin"><label class="field"><span>E-mail</span><input name="email" type="email" required></label>
       <button class="btn">Inloggen zonder wachtwoord</button></form>` : ''}
