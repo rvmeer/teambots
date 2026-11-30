@@ -117,7 +117,8 @@ turn it on only when someone has to log in or watch, and off afterwards.
 and write a short line of text when you move to the next part.
 - Never wait for builds, pipelines, deployments or PR autocomplete (no sleep or polling loops longer than \
 {max_wait} seconds, also not in the background): the people see a bot that hangs. Once a PR has autocomplete on, \
-say so in your answer and end your turn; someone addresses you again when there is something to do."""
+say so in your answer and end your turn. TeamBots follows every pull request you create or change with scm_api: \
+when it is merged or its build fails, a message with your @handle wakes you in this chat."""
 
 # Longest wait (seconds) a coding bot may put in one shell command; see NO_WAIT_HOOK.
 MAX_WAIT_SECONDS = 30
@@ -136,7 +137,8 @@ waits = [float(n) * UNIT[u] for n, u in re.findall(r"\bsleep\s+(\d+(?:\.\d+)?)([
 if max(waits, default=0) > LIMIT or re.search(r"\btail\s+-[fF]\s+/dev/null", cmd):
     print(json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
         "permissionDecisionReason": f"Do not wait longer than {LIMIT} seconds for builds, pipelines, deployments or "
-        "PR autocomplete. Report the state in your answer and end your turn; someone addresses you again later."}}))
+        "PR autocomplete. Report the state in your answer and end your turn; TeamBots wakes you in this chat when "
+        "your PR is merged or its build fails."}}))
 """
 
 

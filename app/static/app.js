@@ -1163,7 +1163,7 @@ function renderMessage(m) {
   const isBot = m.author.type === 'bot';
   const mine = !isBot && m.author.id === S.me.id;
   const el = h(`<div data-mid="${m.id}" class="msg ${isBot ? 'bot' : 'user'} ${mine ? 'mine' : ''} ${m.kind === 'error' ? 'error' : ''} ${!mine && mentionsMe(m.content) ? 'tome' : ''}">
-    <div class="who"><span class="av ${isBot ? 'bot' : ''}">${initials(m.author.name)}</span>${esc(m.author.name)}${ownerTag(m.author)}${m.meta && m.meta.via && m.meta.via.client === 'spraak' ? ' <span class="muted" title="Ingesproken">🎙</span>' : ''}${m.meta && m.meta.schedule && m.meta.schedule.description ? ` <span class="muted" title="Geplande opdracht ${m.meta.schedule.id}: ${esc(m.meta.schedule.description)}">🕒 gepland</span>` : ''}<time>${timeOf(m.created_at)}</time></div>
+    <div class="who"><span class="av ${isBot ? 'bot' : ''}">${initials(m.author.name)}</span>${esc(m.author.name)}${ownerTag(m.author)}${m.meta && m.meta.via && m.meta.via.client === 'spraak' ? ' <span class="muted" title="Ingesproken">🎙</span>' : ''}${m.meta && m.meta.schedule && m.meta.schedule.description ? ` <span class="muted" title="Geplande opdracht ${m.meta.schedule.id}: ${esc(m.meta.schedule.description)}">🕒 gepland</span>` : ''}${m.meta && m.meta.pr_watch ? ` <span class="muted" title="Automatisch bericht: TeamBots volgt PR ${esc(String(m.meta.pr_watch.pr))} voor de bot">🔔 PR</span>` : ''}<time>${timeOf(m.created_at)}</time></div>
     <div class="body"></div></div>`);
   el.querySelector('.body').innerHTML = md(m.content);
   markAutoMention(el, m);

@@ -473,6 +473,26 @@ class ChatWorkItem(SQLModel, table=True):
     created_at: datetime = Field(default_factory=now)
 
 
+class PrWatch(SQLModel, table=True):
+    """A pull request a bot created or set autocomplete on (prwatch.py): TeamBots wakes the bot in its chat when the
+    PR is merged or its build fails, so the bot never has to wait for it in its turn."""
+    id: Optional[int] = Field(default=None, primary_key=True)
+    project_id: int = Field(foreign_key="project.id", index=True)
+    chat_id: int = Field(foreign_key="chat.id", index=True)
+    bot_id: int = Field(foreign_key="bot.id")
+    user_id: int = Field(foreign_key="user.id")  # whose token reads the PR; the wake-up message is theirs
+    provider: str  # Project.scm_provider
+    repo: str = ""
+    pr_id: int
+    url: str = ""
+    seen: list = Field(default_factory=list, sa_column=Column(JSON))  # events already reported, e.g. "build:123"
+    wakes: int = 0
+    sync_error: str = ""
+    synced_at: Optional[datetime] = None
+    done_at: Optional[datetime] = None  # merged, abandoned, given up: no longer followed
+    created_at: datetime = Field(default_factory=now)
+
+
 class Schedule(SQLModel, table=True):
     """A planned task (schedules.py): at the planned moment the app posts `content` in the chat as the person who
     created it, with @handle of the bot in front, and the bot starts as if that person had typed it."""

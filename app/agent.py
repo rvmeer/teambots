@@ -370,7 +370,10 @@ def _system_prompt(session: Session, bot: db.Bot, project: db.Project, requester
 
 
 def via_label(m: db.Message) -> str:
-    """" (via Grok)" for a message posted through the MCP server (meta.via, set by the server, never by the client)."""
+    """" (via Grok)" for a message posted through the MCP server (meta.via, set by the server, never by the client);
+    a PR wake-up (prwatch.py) is marked too, so the bot knows the person did not type it."""
+    if (m.meta or {}).get("pr_watch"):
+        return " (automatisch bericht van TeamBots over een PR)"
     via = (m.meta or {}).get("via") or {}
     return f" (via {via.get('client') or 'MCP'})" if via else ""
 
