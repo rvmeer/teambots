@@ -28,6 +28,7 @@ MODEL = os.environ.get("TB_VOICE_MODEL", "gpt-live-1")
 ENDPOINT = (os.environ.get("TB_VOICE_ENDPOINT") or config.FOUNDRY_ENDPOINT).rstrip("/")
 VOICE = os.environ.get("TB_VOICE_VOICE", "marin")
 TRANSCRIPT_SETTLE = 0.8   # seconds: the last words of the person arrive just after the delegation event
+TRANSCRIPT_MAX = 4.0     # seconds to wait at most for that transcript
 TURN_POLL = 0.5
 TURN_TIMEOUT = 15 * 60
 QUIET_EVENTS = {"session.usage.updated", "session.updated", "session.commentary.appended"}
@@ -156,10 +157,19 @@ class Relay:
                 log.info("voice: unhandled GPT-Live event %s: %s", t, json.dumps(ev)[:500])
 
     async def delegate(self, delegation_id: str) -> None:
+        # The transcript of what the person said trails the delegation event: wait until it stops growing.
         await asyncio.sleep(TRANSCRIPT_SETTLE)
+        waited, last = TRANSCRIPT_SETTLE, None
+        while waited < TRANSCRIPT_MAX and (not self.heard.strip() or self.heard != last):
+            last = self.heard
+            await asyncio.sleep(TRANSCRIPT_SETTLE / 2)
+            waited += TRANSCRIPT_SETTLE / 2
         text, self.heard = self.heard.strip(), ""
-        if not text:
-            text = "(niet verstaan)"
+        if not text:  # no transcript at all: ask again instead of giving the bot an empty task
+            log.info("voice: delegation without a transcript (chat %s)", self.chat_id)
+            await self.up.send(json.dumps({"type": "session.commentary.append", "delegation_id": delegation_id,
+                                           "content": "Ik heb de vraag niet goed verstaan. Kun je hem herhalen?"}))
+            return
         with Session(db.get_engine()) as session:
             project, bot = session.get(db.Project, self.project_id), session.get(db.Bot, self.bot_id)
             user = session.get(db.User, self.user_id)

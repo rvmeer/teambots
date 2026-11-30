@@ -55,6 +55,7 @@ def live(monkeypatch):
 
     monkeypatch.setattr(voice, "_connect", connect)
     monkeypatch.setattr(voice, "TRANSCRIPT_SETTLE", 0.05)
+    monkeypatch.setattr(voice, "TRANSCRIPT_MAX", 0.3)
     monkeypatch.setattr(voice, "TURN_POLL", 0.05)
     monkeypatch.setenv("TB_SECRET_TEAMBOTS_VOICE_KEY", "voice-key")
     return fake
@@ -132,3 +133,27 @@ def test_long_answers_are_cut_for_speech():
     assert voice.spoken("") == "De bot gaf geen antwoord."
     long = voice.spoken("woord " * 1000)
     assert len(long) < voice.SPOKEN_LIMIT + 60 and long.endswith("Het volledige antwoord staat in de chat.")
+
+
+def test_delegation_without_transcript_asks_again(login, live, agent_env):  # noqa: F811
+    (a,), pid, chat = setup_project(login, "a@ict.nl")
+    bot = make_bot(a, pid, name="Dev")
+    _enable(login, pid)
+    real_send = live.send
+
+    async def no_transcript(raw):  # GPT-Live delegates but never sends what it heard
+        ev = json.loads(raw)
+        if ev["type"] == "session.input_audio.append" and not any("audio" in e for e in live.sent):
+            live.sent.append(ev)
+            await live.out.put({"type": "session.delegation.created", "delegation": {"id": "del_2"}})
+            return
+        await real_send(raw)
+    live.send = no_transcript
+    with a.websocket_connect(f"/api/chats/{chat}/voice/ws?bot={bot['id']}", headers=ORIGIN) as ws:
+        assert json.loads(ws.receive_text())["type"] == "ready"
+        ws.send_bytes(b"\x00\x00" * 240)
+        wait_for(lambda: any(e["type"] == "session.commentary.append" for e in live.sent), timeout=5)
+        ws.send_text(json.dumps({"type": "stop"}))
+    said = next(e for e in live.sent if e["type"] == "session.commentary.append")
+    assert said["delegation_id"] == "del_2" and "herhalen" in said["content"]
+    assert not [m for m in messages(a, chat) if m["author"]["type"] == "user"]  # no empty task for the bot
