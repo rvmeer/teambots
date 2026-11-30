@@ -412,3 +412,8 @@ dialog.dlg h3 { font-size:15px; margin:6px 0 12px; }
 .mcptool select { width:auto; flex:none; height:30px; padding:2px 8px; font-size:13px; }
 .micsel { border:0; background:none; color:var(--ink2); font-size:13px; cursor:pointer; padding:2px 4px; border-radius:6px; }
 .micsel:hover { background:var(--s1, rgba(0,0,0,.06)); color:var(--ink); }
+/* chat settings (chatSettingsDialog) */
+dialog.dlg .setrow { display:flex; gap:12px; align-items:flex-start; justify-content:space-between; margin:0 0 14px; }
+dialog.dlg .setrow > span { flex:1; min-width:0; line-height:1.5; overflow-wrap:anywhere; }
+dialog.dlg .kv { margin:0 0 14px; line-height:1.6; font-size:13px; }
+dialog.dlg .setrow > span { font-size:13px; }

@@ -7,7 +7,7 @@ from pydantic import BaseModel
 from sqlalchemy import func
 from sqlmodel import Session, select
 
-from .. import access, agent, auth, db, deliverables, events, router as mention_router, tools, workitems
+from .. import access, agent, auth, chat_notes, db, deliverables, events, router as mention_router, tools, workitems
 from ..auth import current_user
 
 log = logging.getLogger(__name__)
@@ -17,6 +17,13 @@ router = APIRouter(prefix="/api")
 
 class ChatIn(BaseModel):
     name: str
+
+
+class ChatPatch(BaseModel):
+    """Chat settings; a field left out stays as it is."""
+    name: str | None = None
+    intent: str | None = None
+    notes: str | None = None
 
 
 class MessageIn(BaseModel):
@@ -125,16 +132,34 @@ def create_chat(project_id: int, body: ChatIn, user: db.User = Depends(current_u
 
 
 @router.patch("/chats/{chat_id}")
-def rename_chat(chat_id: int, body: ChatIn, user: db.User = Depends(current_user),
+def update_chat(chat_id: int, body: ChatPatch, user: db.User = Depends(current_user),
                 session: Session = Depends(db.get_session)):
+    """Name, intent and notes (chat_notes.py); every member may, like renaming. Bots change neither name nor intent:
+    they have no token for this API, and their notes tools are in chat_tools.py."""
     c, p = access.member_chat(session, user, chat_id)
-    if not body.name.strip():
-        raise HTTPException(400, "Naam is verplicht")
-    c.name = body.name.strip()
+    if body.name is not None:
+        if not body.name.strip():
+            raise HTTPException(400, "Naam is verplicht")
+        c.name = body.name.strip()
+    try:
+        if body.intent is not None and body.intent.strip() != c.intent:
+            chat_notes.set_intent(session, c, body.intent)
+        if body.notes is not None:
+            chat_notes.set_notes(session, c, body.notes, user=user)
+    except ValueError as e:
+        raise HTTPException(409 if c.archived_at else 400, str(e))
     session.add(c)
     session.commit()
     events.publish(p.id, {"type": "chats"})
+    if body.intent is not None or body.notes is not None:
+        chat_notes.changed(c)
     return chat_out(session, c, user)
+
+
+@router.get("/chats/{chat_id}/settings")
+def chat_settings(chat_id: int, user: db.User = Depends(current_user), session: Session = Depends(db.get_session)):
+    c, p = access.member_chat(session, user, chat_id)
+    return chat_notes.settings(session, c)
 
 
 @router.delete("/chats/{chat_id}")

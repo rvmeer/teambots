@@ -996,13 +996,66 @@ function workItemsDialog(chat) {
 
 function chatMenu(anchor, chat) {
   popMenu(anchor, [
-    ['Hernoemen', () => renameChatDialog(chat)],
-    ['Resultaat…', () => deliverableDialog(chat)],
-    ...(S.project.scm ? [[S.project.scm.provider === 'github' ? 'Issues…' : 'Werkitems…', () => workItemsDialog(chat)]] : []),
-    ['Gepland', () => guard(schedulesDialog)(chat)],
+    ...(chat.deliverable ? [['Resultaten ↗', () => openResults(chat)]] : []),
+    ['Instellingen…', () => guard(chatSettingsDialog)(chat)],
     chat.archived ? ['Terughalen', () => unarchiveChat(chat)] : ['Archiveren', () => archiveChatDialog(chat)],
-    ...(chat.can_delete ? [['Verwijderen', () => deleteChatDialog(chat)]] : []),
   ]);
+}
+
+// The chat's result in a new tab: markdown in the document editor, any other file in Bestanden. (Step 3 of
+// docs/plans/chat-instellingen.md replaces this with a results page for all results of the chat.)
+function openResults(chat) {
+  const p = chat.deliverable.path;
+  const q = new URLSearchParams({ project: S.project.id });
+  if (/\.md$/i.test(p)) { q.set('view', 'docs'); q.set('doc', p); } else {
+    q.set('view', 'files'); q.set('path', p.includes('/') ? p.slice(0, p.lastIndexOf('/')) : '.'); q.set('open', p);
+  }
+  window.open(`/?${q}`, '_blank', 'noopener');
+}
+
+const dateTimeOf = (iso) => { if (!iso) return '–'; try { return new Date(iso.endsWith('Z') || iso.includes('+') ? iso : iso + 'Z').toLocaleString('nl-NL', { day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' }); } catch (e) { return iso; } };
+
+// Chat settings (app/chat_notes.py): name and intent (people only), notes (people and bots), info, and the
+// result, work items, planned tasks and delete that used to be separate menu items.
+async function chatSettingsDialog(chat) {
+  const st = await api(`/api/chats/${chat.id}/settings`);
+  const dis = chat.archived ? 'disabled' : '';
+  const scm = S.project.scm;
+  const res = chat.deliverable;
+  const items = chat.work_items || [];
+  const sched = await api(`/api/projects/${S.project.id}/schedules?chat_id=${chat.id}`).catch(() => []);
+  const d = dialog(`Instellingen van # ${chat.name}`, `
+    <h3>Algemeen</h3>
+    <label class="field"><span>Naam</span><input name="name" required value="${esc(st.name)}" ${dis}></label>
+    <label class="field"><span>Intentie</span><textarea name="intent" rows="4" maxlength="${st.intent_max}" placeholder="Waar is deze chat voor en wat moet hij opleveren? Bijv. een actueel kostenoverzicht van Azure, wekelijks bijgewerkt." ${dis}>${esc(st.intent)}</textarea>
+      <small>Elke bot in deze chat houdt hier rekening mee. Alleen mensen kunnen de intentie wijzigen.</small></label>
+    <h3>Notities</h3>
+    <label class="field"><textarea name="notes" rows="5" maxlength="${st.notes_max}" placeholder="Bijv. opgeloste PR's, besluiten of een samenvatting" ${dis}>${esc(st.notes)}</textarea>
+      <small>Mensen en bots vullen dit aan; bots voegen zelf regels toe, bijvoorbeeld na een merge.${st.notes_updated_at ? ` Laatst gewijzigd ${esc(dateTimeOf(st.notes_updated_at))} door ${esc(st.notes_updated_by || '?')}.` : ''}</small></label>
+    <h3>Info</h3>
+    <div class="kv muted small">
+      <div>Aangemaakt door <b>${esc(st.created_by || 'onbekend')}</b> op ${esc(dateTimeOf(st.created_at))}</div>
+      <div>Laatste bericht: ${st.last_message_at ? `${esc(dateTimeOf(st.last_message_at))} door <b>${esc(st.last_message_by || '?')}</b>` : 'nog geen'} · ${st.messages} berichten</div>
+    </div>
+    <h3>Resultaat</h3>
+    <div class="setrow"><span class="muted small">${res ? `🎯 ${esc(res.title)} · <code>${esc(res.path)}</code>` : 'Nog geen resultaat.'}</span><button type="button" class="btn sm" data-open="result">${res ? 'Wijzigen…' : 'Instellen…'}</button></div>
+    ${scm ? `<h3>${scm.provider === 'github' ? 'Issues' : 'Werkitems'}</h3>
+    <div class="setrow"><span class="muted small">${items.length ? items.map((w) => `<a href="${esc(w.url)}" target="_blank" rel="noopener">${esc(w.label)}</a> ${esc(w.title)}`).join('<br>') : 'Niets gekoppeld.'}</span><button type="button" class="btn sm" data-open="items">Beheren…</button></div>` : ''}
+    <h3>Gepland</h3>
+    <div class="setrow"><span class="muted small">${sched.length ? sched.map((x) => `@${esc(x.bot ? x.bot.handle : '?')} · ${esc(x.cron ? x.description : `eenmalig ${x.run_at}`)}${x.enabled ? '' : ' (uit)'}`).join('<br>') : 'Niets gepland.'}</span><button type="button" class="btn sm" data-open="sched">Beheren…</button></div>
+    ${chat.can_delete ? `<h3>Gevarenzone</h3><div class="setrow"><span class="muted small">Verwijder deze gearchiveerde chat definitief.</span><button type="button" class="btn sm danger" data-open="delete">Verwijderen…</button></div>` : ''}`, {
+    onOk: chat.archived ? null : async (el) => {
+      const v = (n) => el.querySelector(`[name=${n}]`).value;
+      const body = { name: v('name') };
+      if (v('intent').trim() !== st.intent) body.intent = v('intent');
+      if (v('notes').trim() !== st.notes) body.notes = v('notes');
+      await api(`/api/chats/${chat.id}`, { method: 'PATCH', body });
+      await refreshProject();
+      toast('Opgeslagen');
+    },
+  });
+  const sub = { result: () => deliverableDialog(chat), items: () => workItemsDialog(chat), sched: () => guard(schedulesDialog)(chat), delete: () => deleteChatDialog(chat) };
+  for (const b of d.querySelectorAll('[data-open]')) b.onclick = () => { d.close(); sub[b.dataset.open](); };
 }
 
 // ---------------------------------------------------------------- planned tasks (app/schedules.py)
@@ -1110,12 +1163,6 @@ function deleteChatDialog(chat) {
   dialog('Chat verwijderen', `<p>Chat <b># ${esc(chat.name)}</b> verwijderen? De chat verdwijnt voor iedereen in het project; lopende bot-beurten worden gestopt.</p>`, {
     ok: 'Verwijderen', danger: true,
     onOk: async () => { await api(`/api/chats/${chat.id}`, { method: 'DELETE' }); await refreshProject(); },
-  });
-}
-
-function renameChatDialog(chat) {
-  dialog('Chat hernoemen', `<label class="field"><span>Naam</span><input name="name" required value="${esc(chat.name)}"></label>`, {
-    onOk: async (d) => { await api(`/api/chats/${chat.id}`, { method: 'PATCH', body: { name: d.querySelector('[name=name]').value } }); await refreshProject(); },
   });
 }
 
