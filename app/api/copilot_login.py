@@ -52,12 +52,21 @@ async def logins(project_id: int, user: db.User = Depends(current_user), session
     return [await _state(p.id, user.id, h) for h in copilot.hosts()]
 
 
+@router.get("/projects/{project_id}/copilot/models")
+async def models(project_id: int, user: db.User = Depends(current_user), session: Session = Depends(db.get_session)):
+    """The Copilot models for this person's personal bots: per host those of their own plan once logged in there."""
+    p = access.member_project(session, user, project_id)
+    return [{"name": m, "model": m[len(copilot.PREFIX):], "format": "Copilot"}
+            for m in await copilot.models_for(p.id, user.id)]
+
+
 @router.post("/projects/{project_id}/copilot/{host}/login")
 async def start_login(project_id: int, host: str, user: db.User = Depends(current_user),
                       session: Session = Depends(db.get_session)):
     """Starts `copilot login --device-code` in the person's own computer and returns the code to enter."""
     p = access.member_project(session, user, project_id)
     _host_or_404(host)
+    copilot.forget(user.id, host)
     home = copilot.home(host)
     await _sh(p.id, user.id, "sh -c " + shlex.quote(copilot.LOGIN_SCRIPT) + " tb-login "
               + " ".join(shlex.quote(a) for a in (home, "" if host == copilot.DEFAULT_HOST else host,
@@ -76,6 +85,7 @@ async def logout(project_id: int, host: str, user: db.User = Depends(current_use
                  session: Session = Depends(db.get_session)):
     p = access.member_project(session, user, project_id)
     _host_or_404(host)
+    copilot.forget(user.id, host)
     home = copilot.home(host)
     env = f"COPILOT_HOME={home} COPILOT_AUTO_UPDATE=false" + ("" if host == copilot.DEFAULT_HOST else f" GH_HOST={host}")
     await _sh(p.id, user.id, f"{env} timeout 20 copilot logout >/dev/null 2>&1; "
