@@ -635,6 +635,8 @@ async def _run_started(session: Session, turn: db.Turn, bot: db.Bot, chat: db.Ch
     session.add(project)
     session.commit()
     _publish_turn(project.id, turn)
+    from . import knowledge
+    await knowledge.restore(project.id, requester.id if requester else None)
     try:
         from . import coding
         runner = coding.run if bot.kind == "coding" or bot.engine == "copilot" else _loop
@@ -658,6 +660,7 @@ async def _run_started(session: Session, turn: db.Turn, bot: db.Bot, chat: db.Ch
     except Exception:
         log.exception("could not check the results after turn %s", turn_id)
     _finish(session, turn, status)
+    knowledge.schedule(project.id, requester.id if requester else None)
 
 
 async def _loop(session: Session, ctx: tools.TurnContext, cancel: asyncio.Event) -> str:

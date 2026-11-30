@@ -6,7 +6,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 from sqlmodel import Session
 
-from .. import access, db, events, skills
+from .. import access, db, events, knowledge, skills
 from ..auth import current_user
 from ..sandbox import get_sandbox
 
@@ -82,8 +82,10 @@ class RenameIn(BaseModel):
     base_version: str
 
 
-def _changed(project_id: int) -> None:
+def _changed(project_id: int, user_id: int | None = None) -> None:
     events.publish(project_id, {"type": "skills"})
+    if user_id:  # a skill file changed: back up the knowledge base (as this person)
+        knowledge.schedule(project_id, user_id)
 
 
 @router.post("/projects/{project_id}/skills")
@@ -102,7 +104,7 @@ async def create_skill(project_id: int, body: SkillIn, user: db.User = Depends(c
         _fail(e)
     for i in body.bots:
         skills.link(session, i, name)
-    _changed(project_id)
+    _changed(project_id, user.id)
     return {"name": name, "version": out["version"]}
 
 
@@ -116,7 +118,7 @@ async def update_skill(project_id: int, name: str, body: SkillPut, user: db.User
                                        skills.Author.person(user), force=body.force)
     except skills.SkillError as e:
         _fail(e)
-    _changed(project_id)
+    _changed(project_id, user.id)
     return {"name": name, "version": out["version"]}
 
 
@@ -129,7 +131,7 @@ async def delete_skill(project_id: int, name: str, base_version: str, user: db.U
     except skills.SkillError as e:
         _fail(e)
     skills.unlink_all(session, project_id, name)
-    _changed(project_id)
+    _changed(project_id, user.id)
     return {"ok": True}
 
 
@@ -144,7 +146,7 @@ async def rename_skill(project_id: int, name: str, body: RenameIn, user: db.User
     except skills.SkillError as e:
         _fail(e)
     skills.rename_links(session, project_id, name, new)
-    _changed(project_id)
+    _changed(project_id, user.id)
     return {"name": new, "version": out["version"]}
 
 

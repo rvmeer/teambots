@@ -39,3 +39,4 @@ Elk besluit is een los bestand: context, besluit, gevolgen, en waar het in de co
 | [033](033-copilot-cli-voor-persoonlijke-bots.md) | *Achter vlag:* persoonlijke bots op de eigen Copilot CLI, in een eigen computer | 30-11 | 333501 |
 | [034](034-devcontainer-projectcomputer.md) | Projectcomputer uit de devcontainer.json van een repo (ACR Tasks, vaste TeamBots-laag) | 30-11 | devcontainers |
 | [036](036-skills-per-bot.md) | Skills centraal per project, per bot te kiezen | 30-11 | skills support |
+| [037](037-kennisbank-sync.md) | Kennisbank per project bewaard in één repo, branch per project | 30-11 | Vibe-context |

@@ -44,3 +44,11 @@ Elk lid van het project mag alles hierboven. Wijzigingen sturen het event `skill
 ## UI
 - **Context › Skills:** lijst met naam, beschrijving en bots; *Bewerken* (beschrijving, stappen, bots met deze skill), *Historie* (commits en per commit de diff), ⋯ *Hernoemen* en *Verwijderen*, *Nieuwe skill*. Bij een conflict toont de app wie de skill veranderde en de diff, met *Toch opslaan*.
 - **Bot-dialoog:** vinkjes per skill van het project.
+
+## Back-up van de kennisbank
+Besluit [037](../decisions/037-kennisbank-sync.md), code `app/knowledge.py`.
+- **Remote:** `TB_KNOWLEDGE_REPO` = `<org>/<project>/<repo>` in Azure DevOps (productie: `ictnv/Center of Innovation/teambots-knowledge`). Leeg: geen sync.
+- **Branch per project:** `project/<id>-<slug>`, vastgelegd in `Project.knowledge_branch` bij de eerste sync. TeamBots weigert een branch die niet met `project/<eigen id>` begint.
+- **Herstel:** voor de eerste beurt van een project (per proces) en altijd als `/workspace/knowledge/.git` ontbreekt. Bestaat de branch niet, dan wordt hij aangemaakt met de inhoud van de projectcomputer.
+- **Back-up:** na elke beurt en na elke skill-wijziging in de app, gebundeld (20 s). Losse wijzigingen worden een commit van *TeamBots*; een nieuwere remote branch wordt samengevoegd; daarna push (geen force). Fout: log, opnieuw na 5 min (max. 3 keer), daarna bij de volgende beurt.
+- **Rechten:** git draait met het DevOps-token van wie de beurt of wijziging deed, alleen in een tijdelijke repo; op de projectcomputer staan geen remote en geen token.
