@@ -13,7 +13,7 @@
 | `TB_SANDBOX` | `docker` (production, via sandboxd) or `local` (development) |
 | `TB_IDLE_MINUTES` | Stop a project computer after this long without use (default 120) |
 | `TB_APPROVALS` | `1`: bots ask for approval before commands, file writes, DevOps writes and pushes (rules in `app/tools.py`). Off by default (every action allowed), also on the VM via `deploy.sh` (since 30-11-2026); pass `TB_APPROVALS=1` to `deploy.sh` to turn them on |
-| `TB_KNOWLEDGE_REPO` | Back-up of every project's `/workspace/knowledge`: `<org>/<project>/<repo>` in Azure DevOps, one branch `project/<id>-<slug>` per project (`app/knowledge.py`, besluit 034). Empty (default): no sync. `deploy.sh` sets `ictnv/Center of Innovation/teambots-knowledge` |
+| `TB_KNOWLEDGE_REPO` | Back-up of every project's `/workspace/knowledge`: `<org>/<project>/<repo>` in Azure DevOps, one branch `project/<id>-<slug>` per project (`app/knowledge.py`, besluit 037). Empty (default): no sync. `deploy.sh` sets `ictnv/Center of Innovation/teambots-knowledge` |
 | `TB_DEVOPS_ORG` | Default DevOps organisation (`ictnv`) |
 | `TB_DEV_LOGIN` | `1` enables the development login. Never on a server |
 | `TB_BRIDGE`, `TB_BRIDGE_PORT` | `1` starts the bridge for coding agents (default port 8091) |
