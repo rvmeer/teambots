@@ -164,6 +164,8 @@ def _usable_chat(chat: Optional[db.Chat], project: db.Project) -> db.Chat:
 def _usable_bot(bot: Optional[db.Bot], project: db.Project) -> db.Bot:
     if bot is None or bot.deleted_at is not None or bot.project_id != project.id:
         raise ValueError("bot niet gevonden in dit project")
+    if bot.disabled_at is not None:
+        raise ValueError(f"bot @{bot.handle} staat uit")
     return bot
 
 
@@ -274,6 +276,8 @@ def _blocked(session: Session, s: db.Schedule) -> Optional[str]:
     bot = session.get(db.Bot, s.bot_id)
     if bot is None or bot.deleted_at is not None:
         return "de bot is verwijderd"
+    if bot.disabled_at is not None:
+        return f"bot @{bot.handle} staat uit"
     creator = session.get(db.User, s.created_by)
     if creator is None or access.membership(session, creator, s.project_id) is None:
         return "wie de opdracht maakte is geen lid meer van het project"

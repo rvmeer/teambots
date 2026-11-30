@@ -133,3 +133,35 @@ def test_archive_chat(login):
     assert c.delete(f"/api/chats/{ch['id']}").status_code == 403  # deleting stays creator/owner only
     assert b.delete(f"/api/chats/{ch['id']}").status_code == 200  # an archived chat can still be deleted
     assert a.get(f"/api/chats/{ch['id']}/messages").status_code == 404
+
+
+def test_disabled_bot_does_not_start_and_comes_back(login, monkeypatch):
+    from app import agent
+    monkeypatch.setattr(agent, "_schedule", lambda turn_id: None)
+    (a, b), pid, chat = setup_project(login, "a@ict.nl", "b@ict.nl")
+    bot = make_bot(a, pid)
+    r = b.patch(f"/api/bots/{bot['id']}", json={"disabled": True})
+    assert r.status_code == 200 and r.json()["disabled"] is True
+    assert a.get(f"/api/projects/{pid}/bots").json()[0]["disabled"] is True
+    a.post(f"/api/chats/{chat}/messages", json={"content": "@dev hallo"})
+    assert a.get(f"/api/chats/{chat}/turns").json() == []
+    # planning for a bot that is off is refused
+    r = a.post(f"/api/chats/{chat}/schedules", json={"bot_id": bot["id"], "content": "x", "cron": "0 8 * * *"})
+    assert r.status_code == 400 and "staat uit" in r.json()["detail"]
+    # switched on again: same settings, starts again
+    a.patch(f"/api/bots/{bot['id']}", json={"disabled": False})
+    a.post(f"/api/chats/{chat}/messages", json={"content": "@dev hallo"})
+    assert len(a.get(f"/api/chats/{chat}/turns").json()) == 1
+
+
+def test_disabled_bot_is_not_started_by_other_bots_or_routed(login):
+    from app import agent, db, router
+    from sqlmodel import Session
+    (a,), pid, _ = setup_project(login, "a@ict.nl")
+    one, two = make_bot(a, pid, "Een"), make_bot(a, pid, "Twee")
+    a.patch(f"/api/bots/{two['id']}", json={"disabled": True})
+    with Session(db.get_engine()) as s:
+        bots = s.exec(__import__("sqlmodel").select(db.Bot)).all()
+        assert [x.handle for x in agent.parse_mentions("@een @twee", bots)] == ["een"]
+        entries, _, kinds = router._participants(s, pid, 0)
+    assert "twee" not in kinds and "een" in kinds

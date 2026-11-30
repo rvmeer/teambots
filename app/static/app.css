@@ -425,6 +425,7 @@ dialog.dlg.screen .screenmsg { margin:auto; max-width:460px; padding:24px; text-
 .schedlist { display:flex; flex-direction:column; gap:10px; margin-bottom:14px; }
 .sched { border:1px solid var(--line); border-radius:12px; padding:10px 12px; }
 .sched.off { opacity:.65; }
+.item.off { opacity:.55; }
 .sched .small, p.small { font-size:12.5px; margin-top:3px; }
 .sched-act { display:flex; gap:6px; flex-wrap:wrap; margin-top:8px; }
 .sched-act .btn { padding:4px 10px; font-size:13px; }

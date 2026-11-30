@@ -277,3 +277,16 @@ def test_bots_plan_tasks_with_approval(login, agent_env, monkeypatch):
     a.post(f"/api/chats/{chat}/messages", json={"content": "@dev " + tool("schedule_delete", id=row.id)})
     wait_for(lambda: [t for t in bot_texts(a, chat) if "verwijderd" in t])
     assert a.get(f"/api/projects/{pid}/schedules").json() == []
+
+
+def test_task_pauses_when_its_bot_is_switched_off(login, no_start):
+    (a,), pid, chat = setup_project(login, "a@ict.nl")
+    bot = make_bot(a, pid)
+    s = _plan(a, chat, bot["id"], cron="0 8 * * *")
+    a.patch(f"/api/bots/{bot['id']}", json={"disabled": True})
+    now = schedules._utc_now()
+    _due(s["id"], now)
+    _run(schedules.fire_due, now)
+    row = _get(s["id"])
+    assert not row.enabled and "staat uit" in row.note
+    assert a.get(f"/api/chats/{chat}/turns").json() == []

@@ -95,7 +95,7 @@ def _may_start(bot: db.Bot, user_id: int | None) -> bool:
 
 
 def parse_mentions(text: str, bots: list) -> list:
-    by_handle = {b.handle: b for b in bots if b.deleted_at is None}
+    by_handle = {b.handle: b for b in bots if b.deleted_at is None and b.disabled_at is None}
     found = []
     for handle in _MENTION.findall(text or ""):
         bot = by_handle.get(handle.lower())
@@ -313,7 +313,7 @@ def on_human_message(session: Session, project: db.Project, message: db.Message)
         q.answered_at = db.now()  # one answer closes every open question here
         session.add(q)
     bot = session.get(db.Bot, open_qs[-1].bot_id) if open_qs else None
-    if bot is not None and bot.deleted_at is None and _may_start(bot, message.author_user_id) \
+    if bot is not None and bot.deleted_at is None and bot.disabled_at is None and _may_start(bot, message.author_user_id) \
             and _may_start(bot, open_qs[-1].requester_id):  # only the bot that asked last continues
         turns.append((bot, open_qs[-1].requester_id))
     session.commit()

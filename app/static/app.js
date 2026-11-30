@@ -155,7 +155,7 @@ function mentionAuto(ta, host, after = () => {}) {
     const q = at(); close();
     if (q === null) return;
     const people = (S.members || []).filter((m) => m.handle && (!S.me || m.user_id !== S.me.id)).map((m) => ({ handle: m.handle, name: m.name || m.email, person: true }));
-    const bots = (S.bots || []).filter((b) => !b.deleted_at);
+    const bots = (S.bots || []).filter((b) => !b.deleted_at && !b.disabled);
     matches = [...bots, ...people].filter((b) => b.handle.startsWith(q) || b.name.toLowerCase().includes(q));
     if (!matches.length) return;
     sel = Math.min(sel, matches.length - 1);
@@ -887,8 +887,8 @@ function buildSide() {
     sc.append(h(`<div class="sec">Bots <button class="ib" id="newBot" title="Nieuwe bot">+</button></div>`));
     if (!S.bots.length) sc.append(h(`<div class="emptyhint">Nog geen bots.</div>`));
     for (const bot of S.bots) {
-      const it = h(`<div class="item"><span class="av bot" style="width:20px;height:20px;font-size:10px">${initials(bot.name)}</span>
-        <span class="grow">${esc(bot.name)} <span class="muted">@${esc(bot.handle)}${bot.personal ? ' · van jou' : ''}</span></span></div>`);
+      const it = h(`<div class="item ${bot.disabled ? 'off' : ''}"><span class="av bot" style="width:20px;height:20px;font-size:10px">${initials(bot.name)}</span>
+        <span class="grow">${esc(bot.name)} <span class="muted">@${esc(bot.handle)}${bot.personal ? ' · van jou' : ''}${bot.disabled ? ' · uit' : ''}</span></span></div>`);
       if (bot.personal) it.title = 'Persoonlijke bot: alleen jij ziet en spreekt hem aan, op je eigen GitHub-account';
       it.onclick = () => botDialog(bot);
       sc.append(it);
@@ -1258,7 +1258,7 @@ const SCHEDULE_PRESETS = [
 
 async function schedulesDialog(chat) {
   const rows = await api(`/api/projects/${S.project.id}/schedules?chat_id=${chat.id}`);
-  const bots = S.bots.filter((b) => !b.deleted_at);
+  const bots = S.bots.filter((b) => !b.deleted_at && !b.disabled);
   const item = (s) => `<div class="sched ${s.enabled ? '' : 'off'}" data-sid="${s.id}">
       <div><b>@${esc(s.bot ? s.bot.handle : '?')}</b> · ${esc(s.cron ? s.description : `eenmalig ${s.run_at}`)}${s.enabled ? '' : ' · <i>uit</i>'}</div>
       <div class="muted small">${esc(s.content.length > 160 ? s.content.slice(0, 160) + '…' : s.content)}</div>
@@ -1607,14 +1607,15 @@ registerProcessor('tb-mic', Mic);`;
 
 function pickVoiceBot(anchor, text) {
   if (V.ws) { stopVoice(); return; }
-  const named = S.bots.find((b) => new RegExp(`(^|\\s)@${b.handle}\\b`, 'i').test(text || ''));
-  if (named || S.bots.length === 1) { startVoice(named || S.bots[0]); return; }
-  if (!S.bots.length) { toast('Er is nog geen bot in dit project', true); return; }
+  const live = S.bots.filter((b) => !b.disabled);
+  const named = live.find((b) => new RegExp(`(^|\\s)@${b.handle}\\b`, 'i').test(text || ''));
+  if (named || live.length === 1) { startVoice(named || live[0]); return; }
+  if (!live.length) { toast('Er is nog geen bot in dit project', true); return; }
   const menu = h(`<div class="mmenu"><div class="voice-pick-help">
     <b>Met welke bot wil je praten?</b>
     <p>Je kiest de bot die je vragen en opdrachten oppakt, niet het spraakmodel. GPT-Live verzorgt het luisteren en spreken; de gekozen bot gebruikt zijn eigen model en tools.</p>
     </div></div>`);
-  for (const b of S.bots) {
+  for (const b of live) {
     const r = h(`<button type="button" class="mrow"><span class="av bot" style="width:22px;height:22px;font-size:10px">${initials(b.name)}</span><b>@${esc(b.handle)}</b><span class="md">${esc(b.name)}</span></button>`);
     r.onmousedown = (ev) => { ev.preventDefault(); menu.remove(); startVoice(b); };
     menu.append(r);
@@ -1954,6 +1955,8 @@ async function botDialog(bot) {
       <small>Terminal-commando's en het schrijven van bestanden vragen dan geen goedkeuring. Dit geldt niet voor pushes en andere wijzigingen in de repo's: die vragen om goedkeuring van wie de bot aanspreekt.</small></span></label>
     <label class="check ${linked ? '' : 'off'}"><input type="checkbox" name="scm_enabled" ${repoOn ? 'checked' : ''} ${linked ? '' : 'disabled'}><span>Repo's gebruiken
       <small>${linked ? `De bot werkt in ${esc(scm.org)} / ${esc(scm.project)} (${esc(scm.label || scm.provider)}), altijd namens wie hem aanspreekt.` : 'Dit project heeft geen repo-koppeling (Instellingen).'}</small></span></label>
+    ${bot ? `<label class="check"><input type="checkbox" name="disabled" ${bot.disabled ? 'checked' : ''}><span>Bot uitzetten
+      <small>Een bot die uit staat reageert niet op @${esc(bot.handle)}, wordt niet gekozen bij automatisch noemen en start niet via andere bots of geplande opdrachten. Instellingen en geschiedenis blijven bewaard.</small></span></label>` : ''}
     ${bot ? `<label class="check"><input type="checkbox" name="push_auto" ${bot.my_push_auto ? 'checked' : ''}><span>Mijn pushes naar feature-branches automatisch toestaan
       <small>Alleen voor jou: pusht deze bot in jouw opdracht naar een feature-branch, dan vraagt hij niet om je goedkeuring. Pushes naar main en master en andere wijzigingen in de repo's vragen wel om goedkeuring.</small></span></label>` : ''}
     ${bot ? '<div class="rowbtns"><button type="button" class="btn sm danger" data-del>Bot verwijderen</button></div>' : ''}`, {
@@ -1964,6 +1967,7 @@ async function botDialog(bot) {
         instructions: dl.querySelector('[name=instructions]').value,
         auto_approve: dl.querySelector('[name=auto_approve]').checked, scm_enabled: linked ? dl.querySelector('[name=scm_enabled]').checked : undefined,  // unlinked: keep what it was
       };
+      if (bot) body.disabled = dl.querySelector('[name=disabled]').checked;
       if (!bot) { body.kind = dl.querySelector('[name=kind]').value; body.personal = !!(dl.querySelector('[name=personal]') || {}).checked; }
       if (!body.model) throw new Error('Kies een model');
       if (bot) await api(`/api/bots/${bot.id}`, { method: 'PATCH', body });
@@ -3207,7 +3211,7 @@ function csvTable(text) {
 // Shortcut in the chat settings: a planned task (app/schedules.py) that has a bot update the chat's results.
 const REFRESH_TEXT = 'Werk de resultaten van deze chat bij volgens de intentie en de opdracht per resultaat. Zet daarna in één regel in de notities wat er veranderde (chat_notes_append); is er niets veranderd, zeg dat dan kort.';
 function refreshResultsDialog(chat) {
-  const bots = S.bots.filter((b) => !b.deleted_at);
+  const bots = S.bots.filter((b) => !b.deleted_at && !b.disabled);
   if (!bots.length) { toast('Dit project heeft nog geen bots', true); return; }
   const when = [['0 8 * * 1-5', 'Elke werkdag om 08:00'], ['0 8 * * *', 'Elke dag om 08:00'], ['0 8 * * 1', 'Elke maandag om 08:00'], ['0 8-18 * * 1-5', 'Elk uur (werkdagen 8-18)']];
   dialog(`Resultaten van # ${chat.name} bijwerken`, `
