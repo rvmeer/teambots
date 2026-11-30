@@ -242,6 +242,7 @@ def accept_invite(code: str, user: db.User = Depends(current_user), session: Ses
         session.add(db.Membership(project_id=p.id, user_id=user.id, role="member"))
     elif m.removed_at is not None:
         m.removed_at = None
+        m.role = "member"  # an invite always makes a member (decision 010), also for a removed owner
         session.add(m)
     session.commit()
     events.publish(p.id, {"type": "members"})
