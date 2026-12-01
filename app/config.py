@@ -22,6 +22,12 @@ FOUNDRY_RESOURCE_ID = os.environ.get("TB_FOUNDRY_RESOURCE_ID", "")
 # "local" runs project computers as plain subprocesses (development and tests only); "docker" goes through sandboxd.
 SANDBOX_BACKEND = os.environ.get("TB_SANDBOX", "local")
 SANDBOXD_SOCKET = os.environ.get("TB_SANDBOXD_SOCKET", "")
+# sandboxd on another host (a separate sandbox VM, or e.g. Hetzner over WireGuard): https://<host>:8443. Set, it
+# wins over the socket. The token must match sandboxd's TB_SANDBOXD_TOKEN; SANDBOXD_CA is the CA file that signed
+# sandboxd's certificate (empty: the system CAs).
+SANDBOXD_URL = os.environ.get("TB_SANDBOXD_URL", "").rstrip("/")
+SANDBOXD_TOKEN = os.environ.get("TB_SANDBOXD_TOKEN", "")
+SANDBOXD_CA = os.environ.get("TB_SANDBOXD_CA", "")
 IDLE_MINUTES = int(os.environ.get("TB_IDLE_MINUTES", "120"))
 MAX_UPLOAD_MB = int(os.environ.get("TB_MAX_UPLOAD_MB", "25"))
 MAX_STEPS = int(os.environ.get("TB_MAX_STEPS", "40"))

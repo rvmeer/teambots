@@ -3427,14 +3427,15 @@ async function renderInvites() {
 
 async function showAdmin() {
   navStart(); S.view = 'admin'; render();
-  const rows = await api('/api/admin/projects');
+  const [rows, targets] = await Promise.all([api('/api/admin/projects'), api('/api/admin/compute-targets')]);
   const col = $('#col');
   col.innerHTML = `<div class="page"><h1>Beheer</h1><p class="muted">Alle projecten. Je ziet geen inhoud van projecten waar je geen lid van bent. Een gearchiveerd project is voor niemand toegankelijk; de gegevens blijven bewaard. Het geheugen per projectcomputer delen alle projecten samen (16 GB op de VM).</p><h2>Projecten</h2><div id="adm"></div></div>`;
   const box = $('#adm');
   if (!rows.length) box.append(h(`<div class="none">Geen projecten.</div>`));
   for (const r of rows) {
     const row = h(`<div class="li"><div class="tx">${esc(r.name)} ${r.archived ? '<span class="tag warn">gearchiveerd</span>' : ''}<small>${r.owners.length ? `eigenaar${r.owners.length === 1 ? '' : 's'}: ${r.owners.map(esc).join(', ')}` : 'geen eigenaar'} · ${r.member_count} ${r.member_count === 1 ? 'lid' : 'leden'}</small></div>
-      <div class="li-act"><select class="mem" title="Geheugen van de projectcomputer">${[2, 4, 8].map((g) => `<option value="${g}" ${r.memory_gb === g ? 'selected' : ''}>${g} GB</option>`).join('')}</select>
+      <div class="li-act">${targets.length > 1 ? `<select class="target" title="Waar de projectcomputer draait">${targets.map((t) => `<option value="${esc(t.name)}" ${r.compute_target === t.name ? 'selected' : ''}>${esc(t.label)}</option>`).join('')}</select>` : ''}
+      <select class="mem" title="Geheugen van de projectcomputer">${[2, 4, 8].map((g) => `<option value="${g}" ${r.memory_gb === g ? 'selected' : ''}>${g} GB</option>`).join('')}</select>
       <label class="check" style="margin:0;align-items:center;font-size:13px" title="Beta: praten met de bots via GPT-Live"><input type="checkbox" data-v ${r.voice_beta ? 'checked' : ''}><span>Spraak (beta)</span></label>
       <button class="btn sm" data-o>Overzicht</button>
       ${r.devcontainer && r.devcontainer.enabled ? `<button class="btn sm" data-d title="Projectcomputer uit de devcontainer.json van een repo">Devcontainer${r.devcontainer.repo ? ` <span class="tag ${r.devcontainer.status === 'failed' ? 'warn' : ''}">${esc(r.devcontainer.repo)}</span>` : ''}</button>` : ''}
@@ -3448,6 +3449,18 @@ async function showAdmin() {
       await api(`/api/admin/projects/${r.id}`, { method: 'PATCH', body: { voice_beta: ev.target.checked } });
       r.voice_beta = ev.target.checked;
       toast(`${r.name}: spraak ${ev.target.checked ? 'aan' : 'uit'}`);
+    });
+    const target = row.querySelector('select.target');
+    if (target) target.onchange = guard(async (ev) => {
+      const t = targets.find((x) => x.name === ev.target.value);
+      if (!confirm(`${r.name} verplaatsen naar ${t.label}? De projectcomputer stopt en start daar leeg: de bestanden gaan (nog) niet mee.`)) {
+        ev.target.value = r.compute_target; return;
+      }
+      try {
+        await api(`/api/admin/projects/${r.id}`, { method: 'PATCH', body: { compute_target: ev.target.value } });
+      } catch (e) { ev.target.value = r.compute_target; throw e; }
+      r.compute_target = ev.target.value;
+      toast(`${r.name}: draait nu op ${t.label}`);
     });
     row.querySelector('select.mem').onchange = guard(async (ev) => {
       await api(`/api/admin/projects/${r.id}`, { method: 'PATCH', body: { memory_gb: Number(ev.target.value) } });

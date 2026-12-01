@@ -359,6 +359,8 @@ async def run(session: Session, ctx: tools.TurnContext, cancel: asyncio.Event) -
         session.add(ctx.turn)
         session.commit()
     workspace = ctx.sandbox.workspace(pid) if hasattr(ctx.sandbox, "workspace") else "/workspace"
+    from .sandbox.targets import bridge_url as target_bridge_url
+    bridge_url = target_bridge_url(ctx.project.compute_target, BRIDGE_URL)  # a host elsewhere reaches it otherwise
     stored = session.exec(select(db.CodingSession).where(db.CodingSession.bot_id == bot.id,
                                                          db.CodingSession.chat_id == ctx.chat.id)).first()
     is_copilot = bot.engine == "copilot"
@@ -390,7 +392,7 @@ async def run(session: Session, ctx: tools.TurnContext, cancel: asyncio.Event) -
         flags += ["--resume", resume]
     telemetry.trace.get_current_span().set_attribute("teambots.coding.resumed", bool(resume))
     foundry = {} if own_claude else {
-        "CLAUDE_CODE_USE_FOUNDRY": "1", "ANTHROPIC_FOUNDRY_BASE_URL": f"{BRIDGE_URL}/anthropic",
+        "CLAUDE_CODE_USE_FOUNDRY": "1", "ANTHROPIC_FOUNDRY_BASE_URL": f"{bridge_url}/anthropic",
         "ANTHROPIC_FOUNDRY_API_KEY": token, "ANTHROPIC_MODEL": bot.model, "ANTHROPIC_DEFAULT_OPUS_MODEL": bot.model,
         "ANTHROPIC_DEFAULT_SONNET_MODEL": bot.model, "ANTHROPIC_DEFAULT_HAIKU_MODEL": bot.model}
     env = {"CLAUDE_CONFIG_DIR": conf, **foundry, "DISABLE_AUTOUPDATER": "1",
@@ -405,7 +407,7 @@ async def run(session: Session, ctx: tools.TurnContext, cancel: asyncio.Event) -
               + " ".join(shlex.quote(f) for f in flags) + f" > {d}/out.jsonl 2> {d}/err.log\n")
     settings = {"hooks": {"PreToolUse": [{"matcher": "Bash", "hooks": [
         {"type": "command", "command": f"python3 {d}/no_wait.py {MAX_WAIT_SECONDS}", "timeout": 10}]}]}}
-    mcp = {"mcpServers": {"teambots": {"type": "http", "url": f"{BRIDGE_URL}/mcp",
+    mcp = {"mcpServers": {"teambots": {"type": "http", "url": f"{bridge_url}/mcp",
                                        "headers": {"Authorization": f"Bearer {token}"}}}}
     files = [("mcp.json", json.dumps(mcp)), ("settings.json", json.dumps(settings)), ("no_wait.py", NO_WAIT_HOOK)]
     events = opencode.Events() if is_opencode else None
@@ -414,8 +416,8 @@ async def run(session: Session, ctx: tools.TurnContext, cancel: asyncio.Event) -
             info = next((m for m in await llm.list_deployments() if m.name == bot.model), None)
             if info is None:
                 raise RuntimeError(f"OpenCode-model {bot.model} is niet meer beschikbaar in AI Foundry")
-            oc_config = opencode.configuration(info, BRIDGE_URL, token, d)
-            script = opencode.script(workspace, d, conf, BRIDGE_URL, bot.model, resume, ctx.chat.id, bot.handle)
+            oc_config = opencode.configuration(info, bridge_url, token, d)
+            script = opencode.script(workspace, d, conf, bridge_url, bot.model, resume, ctx.chat.id, bot.handle)
             files = [("opencode.json", json.dumps(oc_config)), ("permission.mjs", opencode.PERMISSION_PLUGIN)]
         except BaseException:
             bridge.drop(key)

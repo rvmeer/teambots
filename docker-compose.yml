@@ -42,10 +42,13 @@ services:
       TB_SANDBOXD_SOCKET: /run/teambots/sandboxd.sock
       TB_BRIDGE: "1"
     # The bridge for coding agents, on the tb-sandbox gateway only: project containers reach it, nothing else.
-    ports: ["172.30.0.1:8091:8091"]
+    # With compute targets elsewhere (app/sandbox/targets.py) also on this VM's private IP (VNet or WireGuard),
+    # TB_BRIDGE_PRIVATE_IP, never 0.0.0.0. Unset it is published on loopback only, which reaches nothing extra.
+    ports: ["172.30.0.1:8091:8091", "${TB_BRIDGE_PRIVATE_IP:-127.0.0.1}:8091:8091"]
     volumes:
       - /datadisk/teambots/data:/data
       - sandboxd-run:/run/teambots
+      - /etc/teambots/tls:/etc/teambots/tls:ro  # CAs of the compute targets (TB_SANDBOXD_CA, teambots-compute-targets)
     networks: [tb-app]
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/healthz', timeout=5)"]

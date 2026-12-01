@@ -4,7 +4,8 @@
 `tb-p<id>` with volume `tb-p<id>` per project. Image, limits, network and runtime come from sandboxd's
 own environment, never from a request.
 
-`DockerSandbox` is what the app uses: the same interface, forwarded to sandboxd over its Unix socket.
+`DockerSandbox` is what the app uses: the same interface, forwarded to sandboxd over its Unix socket, or over
+HTTPS with a bearer token when sandboxd runs on another host (TB_SANDBOXD_URL).
 """
 import asyncio
 import base64
@@ -347,11 +348,27 @@ class DockerDirectSandbox(SandboxBase):
         return await docker(args + [_name(project_id), *argv], stdin, timeout + 5)
 
 
-class DockerSandbox:
-    """The app's side: every call goes to sandboxd."""
+def _is_loopback(url: str) -> bool:
+    host = httpx.URL(url).host
+    return host in ("localhost", "127.0.0.1", "::1")
 
-    def __init__(self, socket_path: str):
-        self.socket_path = socket_path
+
+class DockerSandbox:
+    """The app's side: every call goes to sandboxd, local (Unix socket) or remote (url + token)."""
+
+    def __init__(self, socket_path: str = "", *, url: str = "", token: str = "", ca: str = ""):
+        if url and not token:
+            raise ValueError("TB_SANDBOXD_TOKEN is verplicht bij een sandboxd op een andere host")
+        if url and not url.startswith("https://") and not _is_loopback(url):
+            raise ValueError("sandboxd op een andere host gaat alleen over https")
+        self.socket_path, self.url, self.token, self.ca = socket_path, url.rstrip("/"), token, ca
+
+    def _client(self, timeout: float) -> httpx.AsyncClient:
+        if self.url:
+            return httpx.AsyncClient(base_url=self.url, timeout=timeout, verify=self.ca or True,
+                                     headers={"Authorization": f"Bearer {self.token}"})
+        transport = httpx.AsyncHTTPTransport(uds=self.socket_path)
+        return httpx.AsyncClient(transport=transport, base_url="http://sandboxd", timeout=timeout)
 
     # sandboxd restarts on a release that changes it: a call then finds no one on the socket for a few seconds.
     # Nothing was sent yet, so trying again is safe; a bot no longer stops with "Connection refused".
@@ -361,8 +378,7 @@ class DockerSandbox:
         deadline, wait = asyncio.get_running_loop().time() + self.CONNECT_RETRY_SECONDS, 0.5
         while True:
             try:
-                transport = httpx.AsyncHTTPTransport(uds=self.socket_path)
-                async with httpx.AsyncClient(transport=transport, base_url="http://sandboxd", timeout=timeout) as c:
+                async with self._client(timeout) as c:
                     r = await c.post(path, json=body)
                 break
             except httpx.ConnectError:
@@ -439,15 +455,22 @@ class DockerSandbox:
     async def delete_file(self, project_id, path) -> None:
         await self._post("/delete", {"project_id": project_id, "path": path})
 
+    def _ws(self, path: str):
+        """A websocket to sandboxd: over TLS with the token when it runs on its own host, else the unix socket."""
+        import websockets
+        if self.url:
+            import ssl
+            from websockets.asyncio.client import connect
+            ctx = ssl.create_default_context(cafile=self.ca or None) if self.url.startswith("https://") else None
+            return connect("ws" + self.url[len("http"):] + path, ssl=ctx,
+                           additional_headers={"Authorization": f"Bearer {self.token}"}, max_size=None, compression=None)
+        return websockets.unix_connect(self.socket_path, f"ws://sandboxd{path}", max_size=None, compression=None)
+
     def screen(self, project_id: int):
         """A websocket to the project screen's VNC stream (sandboxd /vnc), as an async context manager."""
-        import websockets
-        return websockets.unix_connect(self.socket_path, f"ws://sandboxd/vnc/{int(project_id)}", max_size=None,
-                                       compression=None)
+        return self._ws(f"/vnc/{int(project_id)}")
 
     def terminal(self, project_id: int, user_id: int):
         """A websocket to a user's terminal in the project computer (sandboxd /term), as an async context manager.
         Binary messages are keystrokes and output, text {"resize": [cols, rows]} resizes it."""
-        import websockets
-        return websockets.unix_connect(self.socket_path, f"ws://sandboxd/term/{int(project_id)}/{int(user_id)}",
-                                       max_size=None, compression=None)
+        return self._ws(f"/term/{int(project_id)}/{int(user_id)}")

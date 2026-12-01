@@ -223,6 +223,76 @@ def test_git_worker_runs_with_init(monkeypatch):
     assert "--init" in calls[0]
 
 
+# --- sandboxd on its own host (TB_SANDBOXD_URL / TB_SANDBOXD_TOKEN) ---
+
+TOKEN = "t" * 40
+
+
+@pytest.fixture
+def sandboxd_token(fake_docker, monkeypatch):
+    monkeypatch.setenv("TB_SANDBOXD_TOKEN", TOKEN)
+    from app.sandboxd import create_app
+    with TestClient(create_app()) as c:
+        yield c
+
+
+def test_token_required_when_set(sandboxd_token, fake_docker):
+    assert sandboxd_token.get("/health").status_code == 200
+    assert sandboxd_token.post("/ensure", json={"project_id": 7}).status_code == 401
+    assert sandboxd_token.post("/ensure", json={"project_id": 7},
+                               headers={"Authorization": "Bearer wrong"}).status_code == 401
+    assert not [a for a in fake_docker if a[0] == "run"]
+    r = sandboxd_token.post("/ensure", json={"project_id": 7}, headers={"Authorization": f"Bearer {TOKEN}"})
+    assert r.status_code == 200
+
+
+def test_listen_config_refuses_unsafe(monkeypatch):
+    from app.sandboxd import _listen_config
+    monkeypatch.setenv("TB_SANDBOXD_LISTEN", "10.60.1.5:8443")
+    monkeypatch.delenv("TB_SANDBOXD_TOKEN", raising=False)
+    with pytest.raises(SystemExit):
+        _listen_config()  # no token
+    monkeypatch.setenv("TB_SANDBOXD_TOKEN", TOKEN)
+    with pytest.raises(SystemExit):
+        _listen_config()  # no TLS off loopback
+    monkeypatch.setenv("TB_SANDBOXD_LISTEN", "0.0.0.0:8443")
+    monkeypatch.setenv("TB_SANDBOXD_TLS_CERT", "/c.pem")
+    monkeypatch.setenv("TB_SANDBOXD_TLS_KEY", "/k.pem")
+    with pytest.raises(SystemExit):
+        _listen_config()  # all addresses
+    monkeypatch.setenv("TB_SANDBOXD_LISTEN", "10.60.1.5:8443")
+    assert _listen_config() == {"host": "10.60.1.5", "port": 8443, "ssl_certfile": "/c.pem", "ssl_keyfile": "/k.pem"}
+
+
+def test_remote_client_needs_token_and_https():
+    from app.sandbox.docker import DockerSandbox
+    with pytest.raises(ValueError):
+        DockerSandbox(url="https://10.60.1.5:8443")
+    with pytest.raises(ValueError):
+        DockerSandbox(url="http://10.60.1.5:8443", token=TOKEN)
+    DockerSandbox(url="http://127.0.0.1:8443", token=TOKEN)
+
+
+def test_remote_client_talks_to_sandboxd(fake_docker, monkeypatch):
+    """The app's DockerSandbox over HTTP with the token reaches the real sandboxd app."""
+    import httpx
+    from app.sandbox.docker import DockerSandbox
+    from app.sandboxd import create_app
+    monkeypatch.setenv("TB_SANDBOXD_TOKEN", TOKEN)
+    srv = create_app()
+    sb = DockerSandbox(url="http://127.0.0.1:1", token=TOKEN)
+
+    def client(timeout):
+        return httpx.AsyncClient(transport=httpx.ASGITransport(app=srv), base_url=sb.url, timeout=timeout,
+                                 headers={"Authorization": f"Bearer {sb.token}"})
+    monkeypatch.setattr(sb, "_client", client)
+    asyncio.run(sb.ensure(7))
+    assert any(a[0] == "run" for a in fake_docker)
+    sb.token = "wrong"
+    with pytest.raises(httpx.HTTPStatusError):
+        asyncio.run(sb.stop(7))
+
+
 def test_app_waits_for_a_restarting_sandboxd(tmp_path):
     """No one on the socket yet (sandboxd restarts on a release): the call is tried again until it is back."""
     import threading
@@ -242,3 +312,11 @@ def test_app_waits_for_a_restarting_sandboxd(tmp_path):
     asyncio.run(DockerSandbox(sock).stop(4))
     assert _time.monotonic() - start >= 0.9
     server.should_exit = True
+
+
+def test_token_also_guards_the_vnc_websocket(sandboxd_token):
+    from starlette.websockets import WebSocketDisconnect
+    with pytest.raises(WebSocketDisconnect) as e:
+        with sandboxd_token.websocket_connect("/vnc/7"):
+            pass
+    assert e.value.code == 1008

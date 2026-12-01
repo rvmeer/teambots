@@ -1,10 +1,18 @@
-"""sandboxd: the only process with the Docker socket. It has no network and listens on a Unix socket
-shared with the app alone, offering a narrow API on project containers `tb-p<id>`.
+"""sandboxd: the only process with the Docker socket, offering a narrow API on project containers `tb-p<id>`.
+
+On the same host as the app it has no network and listens on a Unix socket shared with the app alone:
 
     uvicorn app.sandboxd:app --uds /run/teambots/sandboxd.sock
+
+On its own host (a sandbox VM, or a Hetzner server behind WireGuard) it listens on a private address over TLS,
+and every call except /health needs `Authorization: Bearer $TB_SANDBOXD_TOKEN`:
+
+    TB_SANDBOXD_LISTEN=10.60.1.5:8443 TB_SANDBOXD_TOKEN=... TB_SANDBOXD_TLS_CERT=... TB_SANDBOXD_TLS_KEY=... \
+        python -m app.sandboxd
 """
 import asyncio
 import base64
+import hmac
 import fcntl
 import json
 import os
@@ -110,9 +118,34 @@ class WriteReq(PathReq):
     data_b64: str
 
 
+class RequireToken:
+    """ASGI middleware: every HTTP call and websocket except /health needs `Authorization: Bearer <token>`.
+    Plain ASGI (not @app.middleware("http")) so the /vnc websocket is covered too."""
+
+    def __init__(self, app, token: str):
+        self.app, self.expected = app, f"Bearer {token}".encode()
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] in ("http", "websocket") and scope["path"] != "/health":
+            auth = dict(scope.get("headers") or []).get(b"authorization", b"")
+            if not hmac.compare_digest(auth, self.expected):
+                if scope["type"] == "websocket":
+                    await send({"type": "websocket.close", "code": 1008})
+                    return
+                await send({"type": "http.response.start", "status": 401,
+                            "headers": [(b"content-type", b"application/json")]})
+                await send({"type": "http.response.body", "body": b'{"detail":"niet toegestaan"}'})
+                return
+        await self.app(scope, receive, send)
+
+
 def create_app() -> FastAPI:
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
     sb = DockerDirectSandbox()
+    token = os.environ.get("TB_SANDBOXD_TOKEN", "")
+
+    if token:
+        app.add_middleware(RequireToken, token=token)
 
     async def files(coro):
         try:
@@ -334,3 +367,26 @@ async def relay_terminal(ws: WebSocket, container: str, user_id: int) -> None:
             await ws.close()
         except RuntimeError:
             pass
+
+
+def _listen_config() -> dict:
+    """uvicorn settings for TCP mode; refuses to listen without a token, or without TLS off loopback."""
+    host, _, port = os.environ.get("TB_SANDBOXD_LISTEN", "").rpartition(":")
+    if not host or not port.isdigit():
+        raise SystemExit("TB_SANDBOXD_LISTEN=<ip>:<poort> ontbreekt")
+    if len(os.environ.get("TB_SANDBOXD_TOKEN", "")) < 32:
+        raise SystemExit("TB_SANDBOXD_TOKEN (minstens 32 tekens) is verplicht als sandboxd op het netwerk luistert")
+    if host in ("0.0.0.0", "::", "[::]"):
+        raise SystemExit("luister op het private adres (VNet of WireGuard), niet op alle adressen")
+    cert, key = os.environ.get("TB_SANDBOXD_TLS_CERT", ""), os.environ.get("TB_SANDBOXD_TLS_KEY", "")
+    if not (cert and key) and host not in ("127.0.0.1", "localhost", "::1"):
+        raise SystemExit("TB_SANDBOXD_TLS_CERT en TB_SANDBOXD_TLS_KEY zijn verplicht buiten loopback")
+    cfg = {"host": host.strip("[]"), "port": int(port)}
+    if cert and key:
+        cfg |= {"ssl_certfile": cert, "ssl_keyfile": key}
+    return cfg
+
+
+if __name__ == "__main__":
+    import uvicorn
+    uvicorn.run("app.sandboxd:app", **_listen_config())
