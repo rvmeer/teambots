@@ -1,0 +1,9 @@
+# Copy to /etc/cloudflared/config.yml; replace the tunnel name/UUID and domain.
+# Install the existing tunnel's credentials separately, readable only by root.
+tunnel: <existing-tunnel-uuid>
+credentials-file: /etc/cloudflared/credentials.json
+no-autoupdate: true
+ingress:
+  - hostname: teambots.example.nl
+    service: http://127.0.0.1:18080
+  - service: http_status:404

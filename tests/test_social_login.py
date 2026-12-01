@@ -4,7 +4,7 @@ import httpx
 import pytest
 from sqlmodel import select
 
-from app import db, social_login
+from app import config, db, social_login
 
 GOOGLE = {"sub": "g-123", "email": "piet@gmail.com", "email_verified": True, "name": "Piet"}
 GITHUB_USER = {"id": 42, "login": "piet", "name": "Piet P"}
@@ -63,6 +63,11 @@ def test_providers_are_off_without_a_client_id(client):
 
 def test_config_lists_the_enabled_providers(client, idp):
     assert client.get("/api/config").json()["login_providers"] == ["microsoft", "google", "github"]
+
+
+def test_social_login_config_without_entra(client, idp, monkeypatch):
+    monkeypatch.setattr(config, "CLIENT_ID", "")
+    assert client.get("/api/config").json()["login_providers"] == ["google", "github"]
 
 
 def test_google_sign_in(client, idp):

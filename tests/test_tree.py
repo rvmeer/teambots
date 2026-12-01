@@ -134,3 +134,46 @@ def test_worktrees_with_branch_commit_and_active_chat(login):
 def test_worktrees_empty_workspace(login):
     (a,), pid, _ = setup_project(login, "a@ict.nl")
     assert a.get(f"/api/projects/{pid}/worktrees").json() == []
+
+
+def test_source_editor_version_conflict_and_result_observation(login):
+    (a, b), pid, chat = setup_project(login, "a@ict.nl", "b@ict.nl")
+    ws = _ws(pid)
+    _write(ws, "reports/chart.html", b"<h1>oud</h1>")
+    rid = a.post(f"/api/chats/{chat}/deliverables",
+                 json={"title": "Grafiek", "path": "reports/chart.html"}).json()["id"]
+    url = f"/api/projects/{pid}/tree/file?path=reports/chart.html"
+    original = a.get(url)
+    version = original.headers["x-content-version"]
+    r = b.put(url, json={"text": "<h1>nieuw</h1>", "base_version": version})
+    assert r.status_code == 200, r.text
+    assert a.get(url).text == "<h1>nieuw</h1>"
+    result = next(r for r in a.get(f"/api/chats/{chat}/deliverables").json() if r["id"] == rid)
+    assert result["changed"]["user"] == "b"
+    assert a.put(url, json={"text": "niet overschrijven", "base_version": version}).status_code == 409
+    assert a.get(url).text == "<h1>nieuw</h1>"
+    assert login("c@ict.nl").put(url, json={"text": "x", "base_version": version}).status_code == 404
+    _write(ws, "reports/table.csv", b"a;b\n1;2")
+    url = f"/api/projects/{pid}/tree/file?path=reports/table.csv"
+    version = a.get(url).headers["x-content-version"]
+    assert a.put(url, json={"text": "a;b\n2;3", "base_version": version}).status_code == 200
+
+
+def test_source_editor_refuses_repo_symlinks_nontext_and_other_files(login, monkeypatch):
+    from app.api import tree
+    (a,), pid, _ = setup_project(login, "a@ict.nl")
+    ws = _ws(pid)
+    for path in ("repos/app/a.html", "reports/a.html", "reports/a.md", "reports/.git/a.html"):
+        _write(ws, path, b"old")
+    os.symlink(os.path.join(ws, "repos/app/a.html"), os.path.join(ws, "reports/link.html"))
+    os.symlink(os.path.join(ws, "reports/a.md"), os.path.join(ws, "reports/not-html.html"))
+    for path, code in [("repos/app/a.html", 403), ("reports/link.html", 403),
+                       ("reports/a.md", 400), ("reports/not-html.html", 400), ("reports/.git/a.html", 400),
+                       ("../a.html", 400), ("reports/missing.html", 404)]:
+        r = a.put(f"/api/projects/{pid}/tree/file", params={"path": path},
+                  json={"text": "new", "base_version": "wrong"})
+        assert r.status_code == code, (path, r.text)
+    url = f"/api/projects/{pid}/tree/file?path=reports/a.html"
+    assert a.put(url, json={"text": "binary\0", "base_version": "x"}).status_code == 415
+    monkeypatch.setattr(tree, "MAX_VIEW_BYTES", 2)
+    assert a.put(url, json={"text": "new", "base_version": "x"}).status_code == 413

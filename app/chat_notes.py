@@ -9,6 +9,7 @@ from sqlmodel import Session, func, select
 
 from . import db, events
 
+NAME_MAX = 100
 INTENT_MAX = 4000
 NOTES_MAX = 20_000
 APPEND_MAX = 2000      # characters per appended note
@@ -65,6 +66,18 @@ def append_notes(session: Session, chat: db.Chat, text: str, user: db.User | Non
     session.add(chat)
 
 
+def rename(session: Session, chat: db.Chat, name: str) -> None:
+    if chat.archived_at:
+        raise ValueError("deze chat is gearchiveerd")
+    name = " ".join(str(name or "").split())
+    if not name:
+        raise ValueError("naam is leeg")
+    if len(name) > NAME_MAX:
+        raise ValueError(f"naam is {len(name)} tekens, het maximum is {NAME_MAX}")
+    chat.name = name
+    session.add(chat)
+
+
 def changed(chat: db.Chat) -> None:
     events.publish(chat.project_id, {"type": "chat_settings", "chat_id": chat.id})
 
@@ -111,5 +124,6 @@ def prompt(chat: db.Chat) -> str:
         parts.append("Notes (kept by people and bots, oldest first):\n" + notes)
     head = "\n\n".join(parts) + "\n\nKeep the intent in mind; when your work touches a result of this chat, update " \
         "it." if parts else "This chat has no intent or notes yet."
-    return ("## This chat\n" + head + " When you finish something worth remembering here (a merged PR, a decision, "
+    return (f"## This chat\nName: {chat.name}. Rename it with chat_rename when the subject changes or the name no "
+            "longer fits.\n" + head + " When you finish something worth remembering here (a merged PR, a decision, "
             "a summary), add one short line with chat_notes_append.")

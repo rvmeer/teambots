@@ -75,6 +75,7 @@ def test_personal_computer_has_its_own_container_and_login(sandboxd, fake_docker
     assert r.status_code == 200
     run = " ".join(next(a for a in fake_docker if a[0] == "run"))
     for part in ["--name tb-p3-u9", "-v tb-p3:/workspace", "-v tb-u9-copilot:/home/bot/.copilot",
+                 "-v tb-u9-claude:/home/bot/.claude-personal",
                  "--label tb-personal-of=tb-p3", "--cap-drop ALL", "--network tb-sandbox"]:
         assert part in run, part
     assert "tb-p3-ssh" not in run  # no SSH into someone's personal computer

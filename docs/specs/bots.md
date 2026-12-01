@@ -92,6 +92,7 @@ De bot ziet de naam van de chat niet en onthoudt niets tussen chats; gedeeld zij
 | `read_file`, `list_files` | Lezen in `/workspace` (bestand tot 20 000 tekens) | never |
 | `view_image` | PNG, JPG, GIF of WebP bekijken (max 3,75 MB) | never |
 | `write_file` | Bestand maken of overschrijven in `/workspace` | default |
+| `use_skill`, `skill_manage` | Eigen skills laden; skills maken, aanpassen, verwijderen ([skills.md](skills.md)) | use never, manage default |
 | `list_chats`, `read_chat` | Andere chats van het project lezen | never |
 | `post_chat` | Bericht in een andere chat van het project | never |
 | `request_secret` | Om een geheim vragen met een kaart ([besluit 024](../decisions/024-projectgeheimen.md)) | never |

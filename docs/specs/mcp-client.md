@@ -1,6 +1,6 @@
 # MCP-servers voor bots (MCP-client)
 
-Bots van een project kunnen tools gebruiken van externe MCP-servers: kant-en-klare koppelingen met diensten als GitHub, Gmail, Drive of een eigen server. Een eigenaar van het project voegt een server toe onder Instellingen > MCP-servers; chatbots en coding-bots krijgen dan de tools die hij aanzet. Deze spec is voor eigenaars die servers toevoegen, voor leden die willen weten wat hun bots daarmee kunnen, en voor wie het onderdeel onderhoudt. Het omgekeerde, assistenten die TeamBots als MCP-server gebruiken, staat in [mcp.md](mcp.md).
+Bots van een project kunnen tools gebruiken van externe MCP-servers: kant-en-klare koppelingen met diensten als GitHub, Gmail, Drive of een eigen server. Een eigenaar van het project voegt een server toe onder Context › Connectors › MCP-servers; chatbots en coding-bots krijgen dan de tools die hij aanzet. Deze spec is voor eigenaars die servers toevoegen, voor leden die willen weten wat hun bots daarmee kunnen, en voor wie het onderdeel onderhoudt. Het omgekeerde, assistenten die TeamBots als MCP-server gebruiken, staat in [mcp.md](mcp.md).
 
 ## Waarom
 
@@ -14,7 +14,7 @@ Bots van een project kunnen tools gebruiken van externe MCP-servers: kant-en-kla
 
 ## Wat het doet
 
-### Een server toevoegen (Instellingen > MCP-servers)
+### Een server toevoegen (Context › Connectors › MCP-servers)
 
 Elk lid ziet de lijst: naam, commando of URL, het geheim, van wie hij is, voor wie de tools zijn, het aantal tools en een eventuele fout. Alleen een eigenaar van het project ziet *Nieuwe MCP-server*, *Vernieuwen*, *Wijzigen*, *Verwijderen* en *Logboek*, en kan tools aan- of uitzetten.
 
@@ -84,7 +84,7 @@ Elke aanroep wordt een rij in `McpCall`: server, tool, bot, beurt, persoon, uitk
 
 | Wat | Waar | Betekenis |
 |---|---|---|
-| MCP-servers | Instellingen > MCP-servers (per project) | zie boven |
+| MCP-servers | Context › Connectors › MCP-servers (per project) | zie boven |
 | Geheimen | Instellingen > Geheimen | waarden voor `${SLEUTEL}` en de omgeving van stdio-servers |
 | `TB_APPROVALS` | omgeving | of *schrijven* goedkeuringskaarten oplevert |
 

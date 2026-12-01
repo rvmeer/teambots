@@ -30,6 +30,8 @@ Van boven naar beneden:
 | Bots | Elke bot met `@handle`; klik opent de instellingen van de bot; **+** voor een nieuwe bot ([bots.md](bots.md)) |
 | Mensen | Elk lid met `@handle`; tooltip met de rol, klik opent de persoonsdialoog |
 | Project | **Documenten**, **Bestanden**, **Scherm** (met een stip als het aan staat), **Instellingen**, en voor eigenaars **Overzicht** ([projectoverzicht.md](projectoverzicht.md)) |
+| Context | Onder het kopje **Context**: **Instructies** (`AGENTS.md` van het project, bewerkbaar, en per bot een link naar zijn instructies), **Skills** ([skills.md](skills.md)), **Connectors** (Repo-koppeling en MCP-servers, [mcp-client.md](mcp-client.md)) en **Kennis** (`memory/` en `users/` van `/workspace/knowledge` inzien, bewerken, nieuw maken en verwijderen; elke wijziging is een git-commit, `app/api/knowledge.py`) |
+| Gepland | Alle geplande opdrachten van het project met chat, bot, volgende run en laatste resultaat; aan/uit, nu draaien en verwijderen ([geplande-opdrachten.md](geplande-opdrachten.md)). Nieuwe plan je in een chat |
 | Beheer | Alleen voor admins |
 | Jouw naam | Menu met **Licht/Donker thema**, **Thema van systeem** en **Uitloggen** |
 
@@ -82,10 +84,12 @@ De opmaak van `/workspace`-links in berichten staat in [chats-en-mentions.md](ch
   | Documenten | `/?project=12&view=docs&doc=<pad>` |
   | Overzicht (eigenaars, admins) | `/?project=12&view=overview` |
   | Instellingen | `/?project=12&view=settings` |
+  | Context (`tab=instructies`, `skills`, `connectors`, `kennis`) | `/?project=12&view=context&tab=skills` |
+  | Gepland | `/?project=12&view=planned` |
   | Beheer (admins) | `/?view=admin` |
 
 - Elke navigatie door de gebruiker (project, chat, pagina, map, bestand, documenttabblad) geeft één stap in de geschiedenis; binnenkomende berichten, scrollen en uitklappen niet.
-- De paginatitel volgt: `# chat · project · TeamBots`, of `Bestanden`, `Documenten`, `Instellingen`, `Beheer`, `Overzicht`.
+- De paginatitel volgt: `# chat · project · TeamBots`, of `Bestanden`, `Documenten`, `Instellingen`, `Context · Skills`, `Gepland`, `Beheer`, `Overzicht`.
 - **Terug** sluit eerst een overlay: de zijbalk op de telefoon, het **Scherm** en de **draw.io-editor** (bij niet-opgeslagen wijzigingen eerst een vraag). Navigeren vanuit de open zijbalk laat geen loze terug-stap achter.
 - Onbekend project of chat in de URL: de melding "Dit project bestaat niet (meer) of je bent er geen lid van", terugvallen op het laatst geopende project (`localStorage` `tb_project`) of de eerste actieve chat; de URL wordt gecorrigeerd.
 - Na inloggen kom je terug op de URL waar je heen wilde. Eenmalige parameters (`invite`, `github`, `github_error`, `message`, `login_error`) verdwijnen na gebruik.

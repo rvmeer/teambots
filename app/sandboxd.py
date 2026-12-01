@@ -13,7 +13,12 @@ and every call except /health needs `Authorization: Bearer $TB_SANDBOXD_TOKEN`:
 import asyncio
 import base64
 import hmac
+import fcntl
+import json
 import os
+import pty
+import struct
+import termios
 from dataclasses import asdict
 from typing import Literal
 
@@ -246,6 +251,17 @@ def create_app() -> FastAPI:
         await ws.accept()
         await relay_vnc(ws, name)
 
+    @app.websocket("/term/{project_id}/{user_id}")
+    async def term(ws: WebSocket, project_id: int, user_id: int):
+        """A person's tmux session in the project computer, on a pty; the app checks who may open it."""
+        try:
+            name = _name(project_id)
+        except ValueError:
+            await ws.close(1008)
+            return
+        await ws.accept()
+        await relay_terminal(ws, name, int(user_id))
+
     return app
 
 
@@ -283,6 +299,74 @@ async def relay_vnc(ws: WebSocket, container: str) -> None:
 
 
 app = create_app()
+
+
+def _resize(fd: int, cols: int, rows: int) -> None:
+    fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack("HHHH", rows, cols, 0, 0))
+
+
+async def relay_terminal(ws: WebSocket, container: str, user_id: int) -> None:
+    """`docker exec -it` on a pty we hold: tmux needs a real terminal for prompt, colours and resizing. The docker
+    client passes window size changes on to the container. The tmux session (one per user) outlives the websocket."""
+    master, slave = pty.openpty()
+    _resize(master, 80, 24)
+    try:
+        proc = await asyncio.create_subprocess_exec(
+            "docker", "exec", "-it", "-u", "bot", "-w", "/workspace", "-e", "TERM=xterm-256color", container,
+            "tmux", "new-session", "-A", "-s", f"tb-{user_id}", stdin=slave, stdout=slave, stderr=slave,
+            start_new_session=True)
+    finally:
+        os.close(slave)
+    loop = asyncio.get_running_loop()
+    queue: asyncio.Queue = asyncio.Queue()
+
+    def readable():
+        try:
+            data = os.read(master, 65536)
+        except OSError:
+            data = b""
+        if not data:
+            loop.remove_reader(master)
+        queue.put_nowait(data)
+
+    loop.add_reader(master, readable)
+
+    async def down():
+        while data := await queue.get():
+            await ws.send_bytes(data)
+
+    async def up():
+        try:
+            while True:
+                msg = await ws.receive()
+                if msg["type"] == "websocket.disconnect":
+                    return
+                if msg.get("bytes"):
+                    os.write(master, msg["bytes"])
+                elif msg.get("text"):
+                    try:
+                        cols, rows = json.loads(msg["text"])["resize"]
+                        _resize(master, max(1, min(int(cols), 1000)), max(1, min(int(rows), 1000)))
+                    except (ValueError, KeyError, TypeError, OSError):
+                        pass
+        except (WebSocketDisconnect, KeyError, RuntimeError):
+            pass
+
+    tasks = [asyncio.create_task(down()), asyncio.create_task(up())]
+    try:
+        await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+    finally:
+        for t in tasks:
+            t.cancel()
+        loop.remove_reader(master)
+        if proc.returncode is None:
+            proc.kill()  # only the docker client: tmux keeps the session
+        await proc.wait()
+        os.close(master)
+        try:
+            await ws.close()
+        except RuntimeError:
+            pass
 
 
 def _listen_config() -> dict:

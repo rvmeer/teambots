@@ -1,7 +1,7 @@
 """Model use per project, bot and turn, with an estimated cost: the data behind the project overview.
 
-Chat bots: tokens of every model call times the list price below. Coding bots: Claude Code's own total per run
-(total_cost_usd), so the bridge does not count its streamed calls. Calls outside a turn (the router) are not
+Chat bots and OpenCode: tokens of every model call times the list price below. Claude Code: its own total per run
+(total_cost_usd), so the bridge does not count those calls again. Calls outside a turn (the router) are not
 counted. Prices are public list prices in USD per million tokens, an estimate: the invoice of the AI Foundry is
 leading.
 """

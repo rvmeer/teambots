@@ -5,6 +5,7 @@
 #   sh deploy/selfhost/install.sh          build, start, isolate the project network
 #   SKIP_FIREWALL=1 sh .../install.sh      without the iptables rules (e.g. a NAS without iptables)
 set -eu
+umask 077
 DIR="$(cd "$(dirname "$0")" && pwd)"
 cd "$DIR"
 
@@ -16,6 +17,7 @@ if [ ! -f .env ]; then
   chmod 600 .env
   echo ".env aangemaakt uit .env.example"
 fi
+chmod 600 .env
 
 # Generate the keys that must exist and stay the same (the secret key decrypts stored tokens).
 gen() {
@@ -32,11 +34,32 @@ gen TB_SECRET_TEAMBOTS_SECRET_KEY
 gen TB_SECRET_TEAMBOTS_MCP_KEY_PEPPER
 
 missing=""
-for k in TB_PUBLIC_URL TB_TENANT_ID TB_CLIENT_ID TB_SECRET_TEAMBOTS_ENTRA_CLIENT_SECRET TB_SECRET_TEAMBOTS_ADMINS \
-         TB_LLM_BASE_URL TB_LLM_API_KEY TB_MODELS; do
+login_only="$(sed -n 's/^TB_LOGIN_ONLY=//p' .env)"
+if [ -n "$login_only" ] && [ "$login_only" != 0 ] && [ "$login_only" != 1 ]; then
+  echo "TB_LOGIN_ONLY moet 0 of 1 zijn"
+  exit 2
+fi
+for k in TB_PUBLIC_URL TB_SECRET_TEAMBOTS_ADMINS; do
   grep -q "^$k=..*" .env || missing="$missing $k"
 done
-if grep -q "example.nl\|<resource>" .env; then missing="$missing (voorbeeldwaarden)"; fi
+if [ "$login_only" != 1 ]; then
+  for k in TB_LLM_BASE_URL TB_LLM_API_KEY TB_MODELS; do
+    grep -q "^$k=..*" .env || missing="$missing $k"
+  done
+fi
+has() { grep -q "^$1=..*" .env; }
+login=0
+if has TB_TENANT_ID && has TB_CLIENT_ID && has TB_SECRET_TEAMBOTS_ENTRA_CLIENT_SECRET; then login=1; fi
+if { has TB_GOOGLE_CLIENT_ID || has TB_SECRET_TEAMBOTS_GOOGLE_CLIENT_ID; } \
+   && has TB_SECRET_TEAMBOTS_GOOGLE_CLIENT_SECRET; then login=1; fi
+if { has TB_GITHUB_LOGIN_CLIENT_ID || has TB_SECRET_TEAMBOTS_GITHUB_LOGIN_CLIENT_ID; } \
+   && has TB_SECRET_TEAMBOTS_GITHUB_LOGIN_CLIENT_SECRET; then login=1; fi
+if [ "$login" = 0 ]; then
+  missing="$missing (login: volledige Entra-, Google- of GitHub-configuratie; zie .env.example)"
+fi
+if grep -q "example.nl" .env || { [ "$login_only" != 1 ] && grep -q "<resource>" .env; }; then
+  missing="$missing (voorbeeldwaarden)"
+fi
 if [ -n "$missing" ]; then
   echo "Vul eerst in $DIR/.env in:$missing"
   exit 2
@@ -46,15 +69,15 @@ data="$(sed -n 's/^TB_DATA_PATH=//p' .env)"
 mkdir -p "${data:-./data}"
 
 echo "Images bouwen (de eerste keer duurt dit een tijd: het projectimage bevat Chromium)"
-docker compose build
+docker compose --parallel 1 build
 echo "Starten"
-docker compose up -d --remove-orphans
+docker compose up -d --remove-orphans --wait --wait-timeout 180
 
 if [ "${SKIP_FIREWALL:-}" = 1 ]; then
   echo "Let op: projectnetwerk niet afgeschermd (SKIP_FIREWALL=1)"
 else
   # The project network's firewall rules, now and at every boot (after Docker).
-  SUDO=""; [ "$(id -u)" = 0 ] || SUDO=sudo
+  SUDO=""; [ "$(id -u)" = 0 ] || SUDO="sudo -A"
   $SUDO sh ../sandbox-net.sh
   if command -v systemctl >/dev/null && [ -d /etc/systemd/system ]; then
     $SUDO sh -c "cat > /etc/systemd/system/teambots-net.service" <<UNIT

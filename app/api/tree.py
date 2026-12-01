@@ -1,6 +1,7 @@
 """Browse the whole /workspace of a project: folders, files and the coding worktrees (work/chat-<id>/<repo>).
 
-Read-only. The routes follow WebDAV's model (a collection lists its members with name, type, size and
+HTML and CSV can be edited with a version check; repo files stay read-only. The routes follow WebDAV's model
+(a collection lists its members with name, type, size and
 modification time; a member is fetched with GET), so a WebDAV endpoint can later sit on the same logic.
 Every path is checked twice: `clean_path` refuses absolute paths and `..`, and the script in the project
 computer resolves symlinks and refuses anything outside the workspace.
@@ -12,12 +13,14 @@ from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import Response
+from pydantic import BaseModel
 from sqlmodel import Session, select
 
-from .. import access, db
+from .. import access, db, deliverables, events
 from ..auth import current_user
 from ..sandbox import clean_path, get_sandbox
 from ..tools import IMAGE_TYPES, workspace_path
+from .docs import version_of
 
 router = APIRouter(prefix="/api")
 HIDDEN = {".git", "node_modules", "__pycache__", ".venv", ".pytest_cache", ".mypy_cache"}
@@ -39,7 +42,10 @@ if not os.path.exists(target) or secret(target):  # the project secrets never sh
     print("MISSING"); sys.exit(4)
 if not os.path.isdir(target):
     st = os.stat(target)
-    print(json.dumps({"kind": "file", "size": st.st_size, "mtime": st.st_mtime})); sys.exit(0)
+    rel = os.path.relpath(target, ws)
+    print(json.dumps({"kind": "file", "size": st.st_size, "mtime": st.st_mtime,
+                      "source": rel.lower().endswith((".html", ".htm", ".csv")),
+                      "readonly": rel.startswith("repos/") or ".git" in rel.split("/")})); sys.exit(0)
 out = []
 for name in sorted(os.listdir(target), key=lambda n: n.lower())[:int(sys.argv[2])]:
     full = os.path.join(target, name)
@@ -136,10 +142,51 @@ async def tree_file(project_id: int, path: str, download: bool = False, user: db
         disposition = "inline"
     elif not download and _is_text(data):
         ctype, disposition = "text/plain; charset=utf-8", "inline"
+        headers["X-Content-Version"] = version_of(data)
     else:
         ctype, disposition = "application/octet-stream", "attachment"
     headers["Content-Disposition"] = f"{disposition}; filename*=UTF-8''{quote(name)}"
     return Response(data, media_type=ctype, headers=headers)
+
+
+class TextFileIn(BaseModel):
+    text: str
+    base_version: str
+
+
+@router.put("/projects/{project_id}/tree/file")
+async def save_text_file(project_id: int, path: str, body: TextFileIn, user: db.User = Depends(current_user),
+                          session: Session = Depends(db.get_session)):
+    """Source editing for HTML and CSV, using the same optimistic version check as documents."""
+    access.member_project(session, user, project_id)
+    s = await _stat(project_id, path)
+    p = s["path"]
+    if s["kind"] != "file" or not p.lower().endswith((".html", ".htm", ".csv")) or ".git" in p.split("/"):
+        raise HTTPException(400, "Alleen bestaande HTML- en CSV-bestanden buiten .git")
+    if s["readonly"] or p.startswith("repos/"):
+        raise HTTPException(403, "Repobestanden wijzigen via een worktree en PR")
+    if not s["source"]:
+        raise HTTPException(400, "Alleen HTML- en CSV-bestanden")
+    data = body.text.encode("utf-8")
+    if s["size"] > MAX_VIEW_BYTES or len(data) > MAX_VIEW_BYTES:
+        raise HTTPException(413, "Bestand is groter dan 1 MB")
+    if not _is_text(data):
+        raise HTTPException(415, "Geen UTF-8-tekst")
+    try:
+        sandbox = get_sandbox()
+        current = await sandbox.read_file(project_id, p, shared=True)
+        if not _is_text(current):
+            raise HTTPException(415, "Geen UTF-8-tekst")
+        if version_of(current) != body.base_version:
+            raise HTTPException(409, "Het bestand is intussen gewijzigd. Heropen het en neem je wijzigingen over.")
+        await sandbox.write_file(project_id, p, data)
+    except FileNotFoundError:
+        raise HTTPException(404, "Bestand niet gevonden")
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    events.publish(project_id, {"type": "files"})
+    await deliverables.observe_project(session, project_id, user.id, path=p)
+    return {"path": p, "version": version_of(data)}
 
 
 def _is_text(data: bytes) -> bool:

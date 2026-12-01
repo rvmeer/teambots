@@ -14,6 +14,13 @@ ARG NOVNC_VERSION=1.6.0
 ARG NOVNC_SHA256=5066103959ef4e9b10f37e5a148627360dd8414e4cf8a7db92bdbd022e728aaa
 COPY scripts/fetch-novnc.py /tmp/fetch-novnc.py
 RUN python /tmp/fetch-novnc.py /opt/novnc && rm /tmp/fetch-novnc.py
+# xterm.js (+ fit addon) for the terminal in the app (app/api/terminal.py).
+ARG XTERM_VERSION=6.0.0
+ARG XTERM_SHA256=908e66e04af6c8dc6b00dd3b54de088e2e81e5ed866284fd6c2fb3c2d1c7a3f6
+ARG XTERM_FIT_VERSION=0.11.0
+ARG XTERM_FIT_SHA256=26003b4517a132b64e4ff228fd88a5fda3fff5e606c76093f6dcff772e9ecec0
+COPY scripts/fetch-xterm.py /tmp/fetch-xterm.py
+RUN python /tmp/fetch-xterm.py /opt/xterm && rm /tmp/fetch-xterm.py
 COPY app ./app
 # The TeamBots layer of a project computer built from a repo's devcontainer.json (app/devcontainer.py) uses these
 COPY sandbox/Dockerfile sandbox/tb-worktree sandbox/tb-browser sandbox/tb-sshd sandbox/sshd_config ./sandbox/

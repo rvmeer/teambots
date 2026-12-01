@@ -50,6 +50,6 @@ def bot_texts(c, chat_id):
     return [m["content"] for m in messages(c, chat_id) if m["author"]["type"] == "bot" and m["kind"] == "text"]
 
 
-def tool(name, **arguments):
+def tool(name, /, **arguments):
     import json
     return "TOOL:" + json.dumps({"name": name, "arguments": arguments})

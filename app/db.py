@@ -72,6 +72,7 @@ class Project(SQLModel, table=True):
     voice_beta: bool = False  # talk to bots through GPT-Live (voice.py); set by TeamBots admins
     github_models_org: Optional[str] = None  # GitHub Models calls billed to this organisation (llm.py); owner sets it
     compute_target: str = "local"  # where the project computer runs (sandbox/targets.py); set by TeamBots admins
+    knowledge_branch: str = ""  # branch of the project in TB_KNOWLEDGE_REPO (knowledge.py), fixed at the first sync
     ssh_host_key: str = ""  # public host key of the project computer's sshd (ssh_keys.py), for known_hosts
     # Project computer from this repo's devcontainer.json (devcontainer.py); empty: the standard image. Admins set it.
     devcontainer_repo: str = ""
@@ -124,6 +125,11 @@ class Invite(SQLModel, table=True):
     created_at: datetime = Field(default_factory=now)
 
 
+# Engines of personal bots that run in their owner's own computer on the owner's own login: the GitHub Copilot CLI
+# (besluit 033) and Claude Code on the owner's Claude subscription (besluit 038).
+PERSONAL_ENGINES = ("copilot", "claude-personal")
+
+
 class Bot(SQLModel, table=True):
     id: Optional[int] = Field(default=None, primary_key=True)
     project_id: int = Field(foreign_key="project.id", index=True)
@@ -134,11 +140,22 @@ class Bot(SQLModel, table=True):
     auto_approve: bool = False
     scm_enabled: bool = False
     kind: str = "chat"  # "chat": TeamBots' own tool loop; "coding": a coding agent (engine) in the project computer
-    engine: str = ""    # for kind "coding": "claude-code"
+    engine: str = ""    # "claude-code", "opencode", or one of PERSONAL_ENGINES; "" TeamBots' own loop
+    # Bots from before skills existed get every skill of the project once (skills.migrate); a new bot starts without.
+    skills_pending_all: bool = False
     # A personal bot: only this person sees, sets and addresses it, and it runs on their own GitHub account
     # (GitHub models, besluit 031). None: a project bot, for everyone and paid by the project.
     owner_user_id: Optional[int] = Field(default=None, foreign_key="user.id")
     deleted_at: Optional[datetime] = None
+    created_at: datetime = Field(default_factory=now)
+
+
+class BotSkill(SQLModel, table=True):
+    """A bot has a skill of its project: knowledge/skills/<skill_name>/SKILL.md on the project computer (skills.py).
+    Several bots can have the same skill."""
+    id: Optional[int] = Field(default=None, primary_key=True)
+    bot_id: int = Field(foreign_key="bot.id", index=True)
+    skill_name: str
     created_at: datetime = Field(default_factory=now)
 
 
@@ -606,6 +623,8 @@ def get_engine():
 _ADDED_COLUMNS = {"membership": {"handle": "VARCHAR NOT NULL DEFAULT ''",
                                  "description": "VARCHAR NOT NULL DEFAULT ''"},
                   "bot": {"kind": "VARCHAR NOT NULL DEFAULT 'chat'", "engine": "VARCHAR NOT NULL DEFAULT ''",
+                          # existing bots get 1: they receive all skills once (skills.migrate)
+                          "skills_pending_all": "BOOLEAN NOT NULL DEFAULT 1",
                           "owner_user_id": "INTEGER"},
                   "project": {"memory_gb": "INTEGER NOT NULL DEFAULT 2", "max_parallel_coding": "INTEGER",
                               "auto_mention": "BOOLEAN NOT NULL DEFAULT 0",
@@ -616,7 +635,8 @@ _ADDED_COLUMNS = {"membership": {"handle": "VARCHAR NOT NULL DEFAULT ''",
                               "devcontainer_key": "VARCHAR NOT NULL DEFAULT ''",
                               "devcontainer_status": "VARCHAR NOT NULL DEFAULT ''",
                               "devcontainer_error": "VARCHAR NOT NULL DEFAULT ''",
-                              "compute_target": "VARCHAR NOT NULL DEFAULT 'local'"},
+                              "compute_target": "VARCHAR NOT NULL DEFAULT 'local'",
+                              "knowledge_branch": "VARCHAR NOT NULL DEFAULT ''"},
                   "chat": {"deleted_at": "DATETIME", "created_by": "INTEGER", "archived_at": "DATETIME",
                            "intent": "VARCHAR NOT NULL DEFAULT ''", "notes": "VARCHAR NOT NULL DEFAULT ''",
                            "notes_updated_at": "DATETIME", "notes_updated_by": "INTEGER",

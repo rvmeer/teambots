@@ -54,6 +54,13 @@ def test_list_deployments_filters_non_chat(monkeypatch):
     assert asyncio.run(llm.list_deployments()) == [llm.ModelInfo("gpt-4o", "gpt-4o")]
 
 
+def test_login_only_skips_foundry_deployment_discovery(monkeypatch):
+    monkeypatch.setattr(llm.config, "LOGIN_ONLY", True)
+    monkeypatch.setenv("TB_MODELS", "example-model")
+    monkeypatch.setattr(llm, "_bearer", lambda scope: pytest.fail("Foundry auth should not be requested"))
+    assert asyncio.run(llm.list_deployments()) == []
+
+
 def test_models_route(login):
     assert login("a@ict.nl").get("/api/models").json() == [{"name": "gpt-4o", "model": "gpt-4o", "format": "OpenAI"}]
 

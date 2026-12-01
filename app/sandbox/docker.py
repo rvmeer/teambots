@@ -144,13 +144,15 @@ class DockerDirectSandbox(SandboxBase):
         return args + [image or _image(), "sleep", "infinity"]
 
     def _personal_args(self, project_id: int, user_id: int) -> list[str]:
-        """Like the project computer, with the same workspace volume, but its own container and its own home for
-        the Copilot CLI login (volume per person, so one login holds for all projects). No SSH or VS Code."""
+        """Like the project computer, with the same workspace volume, but its own container and its own homes for
+        the Copilot CLI and Claude logins (volumes per person, so one login holds for all projects). No SSH or VS
+        Code."""
         name, personal = _name(project_id), _personal_name(project_id, user_id)
         args = ["run", "-d", "--init", "--name", personal, "--hostname", personal, "--memory", "2g",
                 "--memory-swap", "2g", "--cpus", "2", "--pids-limit", "512", "--cap-drop", "ALL",
                 "--security-opt", "no-new-privileges", "--network", os.environ.get("TB_SANDBOX_NETWORK", "tb-sandbox"),
                 "-v", f"{name}:/workspace", "-v", f"tb-u{int(user_id)}-copilot:/home/bot/.copilot",
+                "-v", f"tb-u{int(user_id)}-claude:/home/bot/.claude-personal",
                 "--label", "teambots=1", "--label", f"tb-personal-of={name}", "--restart", "no"]
         runtime = os.environ.get("TB_SANDBOX_RUNTIME", "")
         if runtime:
@@ -453,15 +455,22 @@ class DockerSandbox:
     async def delete_file(self, project_id, path) -> None:
         await self._post("/delete", {"project_id": project_id, "path": path})
 
-    def screen(self, project_id: int):
-        """A websocket to the project screen's VNC stream (sandboxd /vnc), as an async context manager."""
+    def _ws(self, path: str):
+        """A websocket to sandboxd: over TLS with the token when it runs on its own host, else the unix socket."""
         import websockets
         if self.url:
             import ssl
             from websockets.asyncio.client import connect
             ctx = ssl.create_default_context(cafile=self.ca or None) if self.url.startswith("https://") else None
-            ws_url = "ws" + self.url[len("http"):] + f"/vnc/{int(project_id)}"
-            return connect(ws_url, ssl=ctx, additional_headers={"Authorization": f"Bearer {self.token}"},
-                           max_size=None, compression=None)
-        return websockets.unix_connect(self.socket_path, f"ws://sandboxd/vnc/{int(project_id)}", max_size=None,
-                                       compression=None)
+            return connect("ws" + self.url[len("http"):] + path, ssl=ctx,
+                           additional_headers={"Authorization": f"Bearer {self.token}"}, max_size=None, compression=None)
+        return websockets.unix_connect(self.socket_path, f"ws://sandboxd{path}", max_size=None, compression=None)
+
+    def screen(self, project_id: int):
+        """A websocket to the project screen's VNC stream (sandboxd /vnc), as an async context manager."""
+        return self._ws(f"/vnc/{int(project_id)}")
+
+    def terminal(self, project_id: int, user_id: int):
+        """A websocket to a user's terminal in the project computer (sandboxd /term), as an async context manager.
+        Binary messages are keystrokes and output, text {"resize": [cols, rows]} resizes it."""
+        return self._ws(f"/term/{int(project_id)}/{int(user_id)}")

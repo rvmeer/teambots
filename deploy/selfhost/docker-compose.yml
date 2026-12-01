@@ -70,6 +70,7 @@ services:
       TB_SANDBOX: docker
       TB_SANDBOXD_SOCKET: /run/teambots/sandboxd.sock
       TB_BRIDGE: "1"
+      TB_COPILOT_CLI: ${TB_COPILOT_CLI:-1}
     # The bridge for coding agents, on the tb-sandbox gateway only: project containers reach it, nothing else.
     ports: ["172.30.0.1:8091:8091"]
     volumes:
