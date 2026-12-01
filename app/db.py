@@ -145,6 +145,7 @@ class Bot(SQLModel, table=True):
     # A personal bot: only this person sees, sets and addresses it, and it runs on their own GitHub account
     # (GitHub models, besluit 031). None: a project bot, for everyone and paid by the project.
     owner_user_id: Optional[int] = Field(default=None, foreign_key="user.id")
+    disabled_at: Optional[datetime] = None  # switched off: starts nowhere, but keeps its settings and history
     deleted_at: Optional[datetime] = None
     created_at: datetime = Field(default_factory=now)
 
@@ -624,7 +625,7 @@ _ADDED_COLUMNS = {"membership": {"handle": "VARCHAR NOT NULL DEFAULT ''",
                   "bot": {"kind": "VARCHAR NOT NULL DEFAULT 'chat'", "engine": "VARCHAR NOT NULL DEFAULT ''",
                           # existing bots get 1: they receive all skills once (skills.migrate)
                           "skills_pending_all": "BOOLEAN NOT NULL DEFAULT 1",
-                          "owner_user_id": "INTEGER"},
+                          "owner_user_id": "INTEGER", "disabled_at": "DATETIME"},
                   "project": {"memory_gb": "INTEGER NOT NULL DEFAULT 2", "max_parallel_coding": "INTEGER",
                               "auto_mention": "BOOLEAN NOT NULL DEFAULT 0",
                               "voice_beta": "BOOLEAN NOT NULL DEFAULT 0", "github_models_org": "VARCHAR",

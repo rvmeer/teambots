@@ -100,7 +100,7 @@ def overview(project_id: int, user: db.User = Depends(current_user), session: Se
         "members": [{"user_id": u.id, "name": u.name, "email": u.email, "handle": m.handle,
                      "role": "owner" if m.role == "owner" else "member"} for m, u in members],
         "bots": [{"id": b.id, "name": b.name, "handle": b.handle, "kind": b.kind, "model": b.model,
-                  "deleted": b.deleted_at is not None, "turns": int(turns.get(b.id, 0)),
+                  "deleted": b.deleted_at is not None, "disabled": b.disabled_at is not None, "turns": int(turns.get(b.id, 0)),
                   "last_turn_at": db.iso_z(last.get(b.id)), **per_bot.get(b.id, empty)}
                  for b in bots if b.deleted_at is None or b.id in per_bot or b.id in turns],
         "costs": costs,

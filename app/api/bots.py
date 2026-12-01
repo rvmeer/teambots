@@ -30,6 +30,7 @@ class BotPatch(BaseModel):
     instructions: str | None = None
     auto_approve: bool | None = None
     scm_enabled: bool | None = None
+    disabled: bool | None = None  # switch off (True) or on again (False)
     engine: Literal["claude-code", "opencode"] | None = None
 
 
@@ -41,7 +42,8 @@ def bot_out(b: db.Bot, my_push_auto: bool = False) -> dict:
     """my_push_auto: whether the asking person lets this bot push to feature branches without approval."""
     return {"id": b.id, "project_id": b.project_id, "name": b.name, "handle": b.handle, "model": b.model,
             "instructions": b.instructions, "auto_approve": b.auto_approve, "scm_enabled": b.scm_enabled,
-            "kind": b.kind, "engine": b.engine, "personal": b.owner_user_id is not None, "my_push_auto": my_push_auto}
+            "kind": b.kind, "engine": b.engine, "personal": b.owner_user_id is not None, "disabled": b.disabled_at is not None,
+            "my_push_auto": my_push_auto}
 
 
 def _push_allowed(session: Session, user: db.User, bot_ids: list[int]) -> set[int]:
@@ -157,6 +159,10 @@ async def patch_bot(bot_id: int, body: BotPatch, user: db.User = Depends(current
         handle = handle_for(data["name"])
         _check_handle(session, p.id, handle, b.id)
         b.name, b.handle = data.pop("name").strip(), handle
+    if "disabled" in data:
+        off = data.pop("disabled")
+        if off != (b.disabled_at is not None):
+            b.disabled_at = db.now() if off else None
     for field, value in data.items():
         setattr(b, field, value)
     session.add(b)

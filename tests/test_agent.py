@@ -57,7 +57,7 @@ def test_mentions_unknown_deleted_and_multiple(login, agent_env):
 
 def test_parse_mentions_ignores_emails():
     class B:
-        def __init__(self, h): self.handle, self.deleted_at = h, None
+        def __init__(self, h): self.handle, self.deleted_at, self.disabled_at = h, None, None
     bots = [B("dev"), B("ops")]
     assert [b.handle for b in agent.parse_mentions("@dev @dev @Ops, a@dev.nl @devx", bots)] == ["dev", "ops"]
 

@@ -27,7 +27,7 @@ async def voice_ws(ws: WebSocket, chat_id: int, bot: int):
             return
         b = session.get(db.Bot, bot)
         if not voice.enabled(p) or c.archived_at is not None or b is None or b.project_id != p.id \
-                or b.deleted_at is not None or not access.may_use_bot(b, user.id):
+                or b.deleted_at is not None or b.disabled_at is not None or not access.may_use_bot(b, user.id):
             await ws.close(1008, "spraak staat niet aan voor dit project")
             return
         instr = voice.instructions(b, p)

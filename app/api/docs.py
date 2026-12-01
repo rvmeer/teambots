@@ -333,6 +333,8 @@ def _named(session: Session, project_id: int, text: str, user: db.User, bot_id: 
         bot = session.get(db.Bot, bot_id)
         if bot is None or bot.deleted_at is not None or bot.project_id != project_id:
             raise HTTPException(404, "Bot niet gevonden")
+        if bot.disabled_at is not None:
+            raise HTTPException(400, f"Bot @{bot.handle} staat uit")
         named = [bot] + [b for b in named if b.id != bot.id]
     handles = {h.lower() for h in agent._MENTION.findall(text or "")}
     persons = [m.handle for u, m in people.team(session, project_id) if m.handle in handles and u.id != user.id]
