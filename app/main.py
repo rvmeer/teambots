@@ -11,11 +11,12 @@ from fastapi.staticfiles import StaticFiles
 
 from . import agent, auth, config, db, github_auth, social_login, telemetry
 from .api import (admin, bots, chats, copilot_login, discovery, docs, events, files, mcp_servers, knowledge, models, overview,
-                  project_secrets, projects, schedules, scm, screen, skills, ssh_keys, tree, v1, voice)
+                  project_secrets, projects, schedules, scm, screen, skills, ssh_keys, terminal, tree, v1, voice)
 from .mcp import keys as mcp_keys, oauth as mcp_oauth, server as mcp_server
 
 STATIC = Path(__file__).parent / "static"
 NOVNC = os.environ.get("TB_NOVNC_DIR", "/opt/novnc")
+XTERM = os.environ.get("TB_XTERM_DIR", "/opt/xterm")
 log = logging.getLogger(__name__)
 
 
@@ -127,7 +128,7 @@ def create_app() -> FastAPI:
     app.include_router(social_login.router)
     for module in (projects, project_secrets, mcp_servers, ssh_keys, admin, events, models, bots, chats, schedules,
                    copilot_login,
-                   files, docs, scm, tree, screen, v1, voice, overview, skills, knowledge):
+                   files, docs, scm, tree, screen, terminal, v1, voice, overview, skills, knowledge):
         app.include_router(module.router)
     app.include_router(v1.pages)
     app.include_router(mcp_keys.router)
@@ -183,6 +184,9 @@ def create_app() -> FastAPI:
     # The VNC viewer for the project screen (app/api/screen.py), downloaded into the image (Dockerfile).
     if os.path.isdir(NOVNC):
         app.mount("/novnc", RevalidatedStatic(directory=NOVNC), name="novnc")
+    # xterm.js for the terminal (app/api/terminal.py), downloaded into the image (Dockerfile).
+    if os.path.isdir(XTERM):
+        app.mount("/xterm", RevalidatedStatic(directory=XTERM), name="xterm")
 
     return app
 

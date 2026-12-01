@@ -442,3 +442,10 @@ class DockerSandbox:
         import websockets
         return websockets.unix_connect(self.socket_path, f"ws://sandboxd/vnc/{int(project_id)}", max_size=None,
                                        compression=None)
+
+    def terminal(self, project_id: int, user_id: int):
+        """A websocket to a user's terminal in the project computer (sandboxd /term), as an async context manager.
+        Binary messages are keystrokes and output, text {"resize": [cols, rows]} resizes it."""
+        import websockets
+        return websockets.unix_connect(self.socket_path, f"ws://sandboxd/term/{int(project_id)}/{int(user_id)}",
+                                       max_size=None, compression=None)

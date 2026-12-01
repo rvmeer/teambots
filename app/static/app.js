@@ -410,6 +410,8 @@ async function openChat(chatId) {
 function connectEvents(projectId) {
   if (S.es) S.es.close();
   S.screenOn = false;
+  S.terminalOk = false;
+  api(`/api/projects/${projectId}/terminal`).then((t) => { if (S.project?.id === projectId && S.terminalOk !== !!t.available) { S.terminalOk = !!t.available; renderSide(); } }).catch(() => {});
   const es = new EventSource(`/api/projects/${projectId}/events`);
   S.es = es;
   let opened = false;
@@ -494,6 +496,8 @@ function onEvent(e) {
     guard(renderMcpServers)(S.project?.role === 'owner');
   } else if (e.type === 'ssh_keys' && S.view === 'settings' && !document.querySelector('#sshkeys form')) {
     guard(renderSshKeys)(S.project?.role === 'owner');
+  } else if (e.type === 'terminal') {
+    if (e.open && e.user) toast(`${e.user} heeft een terminal open`);
   } else if (e.type === 'screen') {
     if (S.screenOn !== !!e.on) { S.screenOn = !!e.on; renderSide(); }
     if (S.screenView) S.screenView(!!e.on);
@@ -928,7 +932,9 @@ function buildSide() {
     settings.onclick = () => { closeSide(true); navStart(); S.view = 'settings'; render(); };
     const screen = h(`<div class="item"><span class="lead">▣</span><span class="grow">Scherm</span>${S.screenOn ? '<span class="screendot" title="Het scherm staat aan"></span>' : ''}</div>`);
     screen.onclick = () => { closeSide(true); openScreen(); };
-    sc.append(docs, files, screen, settings);
+    const term = h(`<div class="item"><span class="lead">&gt;_</span><span class="grow">Terminal</span></div>`);
+    term.onclick = () => { closeSide(true); openTerminal(); };
+    sc.append(docs, files, screen, ...(S.terminalOk ? [term] : []), settings);
     sc.append(h(`<div class="sec">Context</div>`));
     for (const [tab, [icon, label]] of Object.entries(CTX_TABS)) {
       const it = h(`<div class="item ${S.view === 'context' && S.ctx === tab ? 'on' : ''}"><span class="lead">${icon}</span><span class="grow">${label}</span></div>`);
@@ -2136,6 +2142,59 @@ async function openScreen() {
   overlay = overlayOpened(close); // browser back closes the screen
   try { const st = await api(`/api/projects/${pid}/screen`); viewer = st.viewer !== false; show(st.on); }
   catch (e) { msg(e.message || 'De projectcomputer reageerde niet.'); }
+}
+
+// A terminal in the project computer (app/api/terminal.py): xterm.js (/xterm/) over a websocket the app only opens for
+// project members. It is a tmux session per person, so closing the tab or losing the connection keeps it running.
+async function openTerminal() {
+  if (!S.project) return;
+  const pid = S.project.id;
+  const d = h(`<dialog class="dlg screen" aria-label="Terminal van de projectcomputer">
+    <div class="screenbar"><span class="title">Terminal</span><span class="sub grow">${esc(S.project.name)}</span>
+      <button class="ib" data-act="close" title="Sluiten">✕</button></div>
+    <div class="screenview"><div class="termview"></div></div></dialog>`);
+  document.body.append(d);
+  const view = d.querySelector('.termview');
+  const msg = (text) => { view.innerHTML = `<div class="screenmsg muted">${esc(text)}</div>`; };
+  let ws = null, term = null, fit = null, closed = false, ro = null, timer = null, overlay = null;
+  const close = () => { closed = true; clearTimeout(timer); if (ro) ro.disconnect(); if (ws) ws.close(); if (term) term.dispose(); d.close(); d.remove(); overlayClosed(overlay); };
+  d.querySelector('[data-act=close]').onclick = close;
+  d.addEventListener('cancel', (ev) => { ev.preventDefault(); close(); });
+  d.showModal();
+  overlay = overlayOpened(close);
+  let Terminal, FitAddon;
+  try {
+    ({ Terminal } = await import('/xterm/xterm/lib/xterm.mjs'));
+    ({ FitAddon } = await import('/xterm/addon-fit/lib/addon-fit.mjs'));
+  } catch (e) { msg('De terminal ontbreekt in deze installatie.'); return; }
+  if (closed) return;
+  if (!document.getElementById('xterm-css')) document.head.append(Object.assign(document.createElement('link'), { id: 'xterm-css', rel: 'stylesheet', href: '/xterm/xterm/css/xterm.css' }));
+  term = new Terminal({ cursorBlink: true, fontSize: 14, fontFamily: 'ui-monospace, Menlo, Consolas, monospace', scrollback: 5000 });
+  fit = new FitAddon();
+  term.loadAddon(fit);
+  view.innerHTML = '';
+  term.open(view);
+  const enc = new TextEncoder();
+  const sendSize = () => { if (ws && ws.readyState === 1) ws.send(JSON.stringify({ resize: [term.cols, term.rows] })); };
+  term.onData((data) => { if (ws && ws.readyState === 1) ws.send(enc.encode(data)); });
+  term.onBinary((data) => { if (ws && ws.readyState === 1) ws.send(Uint8Array.from(data, (c) => c.charCodeAt(0))); });
+  term.onResize(sendSize);
+  ro = new ResizeObserver(() => { try { fit.fit(); } catch (e) { /* not visible yet */ } });
+  ro.observe(view);
+  const connect = () => {
+    ws = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/api/projects/${pid}/terminal/ws`);
+    ws.binaryType = 'arraybuffer';
+    ws.onopen = () => { fit.fit(); sendSize(); term.focus(); };
+    ws.onmessage = (ev) => term.write(new Uint8Array(ev.data));
+    ws.onclose = (ev) => {
+      if (closed) return;
+      if (ev.code === 1008 || ev.code === 1011) { msg('Geen toegang tot de terminal, of deze computer heeft er geen.'); return; }
+      term.write('\r\n\x1b[33m[verbinding verbroken, opnieuw verbinden…]\x1b[0m\r\n');
+      timer = setTimeout(connect, 2000);
+    };
+  };
+  fit.fit();
+  connect();
 }
 
 // The self-hosted draw.io editor (/drawio/, docker-compose.yml) in embed mode, in an iframe over the page.
