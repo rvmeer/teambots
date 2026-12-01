@@ -8,6 +8,7 @@ docs
 infra
 scripts
 !scripts/fetch-novnc.py
+!scripts/fetch-xterm.py
 tests
 sandbox
 !sandbox/Dockerfile
