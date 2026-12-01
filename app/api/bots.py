@@ -6,7 +6,7 @@ from typing import Literal
 from pydantic import BaseModel
 from sqlmodel import Session, select
 
-from .. import access, copilot, db, events, llm, people
+from .. import access, claude_personal, copilot, db, events, llm, people
 from ..auth import current_user
 from ..people import handle_for
 
@@ -50,25 +50,30 @@ def _push_allowed(session: Session, user: db.User, bot_ids: list[int]) -> set[in
 
 
 def _engine(model: str, kind: str, selected: str | None = None, personal: bool = False) -> str:
-    """copilot: the owner's Copilot CLI (personal bots, besluit 033); claude-code for a coding bot; "" a chat bot."""
+    """copilot: the owner's Copilot CLI (besluit 033); claude-personal: Claude Code on the owner's own subscription
+    (besluit 038); claude-code or opencode for a project coding bot; "" a chat bot."""
     if selected and (kind != "coding" or personal):
         raise HTTPException(400, "Een engine kies je alleen voor een coding-projectbot")
     if model.startswith(copilot.PREFIX):
         return "copilot"
+    if claude_personal.is_model(model):
+        return "claude-personal"
     return (selected or "claude-code") if kind == "coding" else ""
 
 
 async def _check_model(model: str, kind: str, user_id: int, personal: bool, project_id: int,
                        engine: str = "claude-code") -> None:
-    """A project bot runs on the project's Foundry deployments; a personal bot on a GitHub model or the Copilot CLI of
-    its owner. A personal coding bot needs the Copilot CLI."""
-    own = model.startswith(llm.GITHUB_PREFIX) or model.startswith(copilot.PREFIX)
+    """A project bot runs on the project's Foundry deployments; a personal bot on a GitHub model, the Copilot CLI or
+    the own Claude subscription of its owner. A personal coding bot needs the Copilot CLI or Claude."""
+    cli = model.startswith(copilot.PREFIX) or claude_personal.is_model(model)
+    own = model.startswith(llm.GITHUB_PREFIX) or cli
     if personal != own:
-        raise HTTPException(400, "Een persoonlijke bot gebruikt een GitHub- of Copilot-model van je eigen account"
-                            if personal else "Een GitHub- of Copilot-model kan alleen in een persoonlijke bot "
-                            "(op je eigen account)")
-    if personal and kind == "coding" and not model.startswith(copilot.PREFIX):
-        raise HTTPException(400, "Een persoonlijke coding-bot draait op de Copilot CLI: kies een copilot:-model")
+        raise HTTPException(400, "Een persoonlijke bot gebruikt een GitHub-, Copilot- of Claude-model van je eigen "
+                            "account" if personal else "Een GitHub-, Copilot- of claude:-model kan alleen in een "
+                            "persoonlijke bot (op je eigen account)")
+    if personal and kind == "coding" and not cli:
+        raise HTTPException(400, "Een persoonlijke coding-bot draait op de Copilot CLI of je eigen Claude-abonnement: "
+                            "kies een copilot:- of claude:-model")
     if model.startswith(copilot.PREFIX):  # personal: the models of the person's own Copilot plan
         if not copilot.valid(model, copilot.hosts()) or model not in await copilot.models_for(project_id, user_id):
             raise HTTPException(400, f"Model '{model}' zit niet in jouw Copilot-abonnement")
@@ -83,7 +88,7 @@ async def _check_model(model: str, kind: str, user_id: int, personal: bool, proj
         raise HTTPException(400, f"Model '{model}' is geen deployment in de AI Foundry")
     if kind == "coding" and engine == "opencode" and deployments[model].format not in ("Anthropic", "OpenAI"):
         raise HTTPException(400, "OpenCode heeft een Anthropic- of OpenAI-deployment in AI Foundry nodig")
-    if kind == "coding" and engine != "opencode" and deployments[model].format not in ("Anthropic", "Copilot"):
+    if kind == "coding" and engine != "opencode" and deployments[model].format not in ("Anthropic", "Copilot", "Claude"):
         raise HTTPException(400, "Een coding-bot (Claude Code) heeft een Claude-model nodig")
 
 

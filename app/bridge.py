@@ -111,6 +111,11 @@ async def responses(request: Request):
 async def _model_proxy(request: Request, api: str):
     turn_id = _turn(request).turn_id
     telemetry.trace.get_current_span().set_attribute("teambots.turn.id", turn_id)
+    with Session(db.get_engine()) as session:
+        turn = session.get(db.Turn, turn_id)
+        bot = session.get(db.Bot, turn.bot_id) if turn else None
+    if bot is None or bot.owner_user_id is not None:  # personal bots run on their owner's own account
+        raise HTTPException(403, "personal bots do not use the project's AI Foundry")
     raw = await request.body()
     try:
         request_body = json.loads(raw)

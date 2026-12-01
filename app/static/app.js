@@ -1940,14 +1940,14 @@ async function botDialog(bot) {
     S.models = S.models.filter((m) => m.format !== 'Copilot').concat(own);
   } catch (e) { /* keep the list without a login */ }
   const kind = bot ? bot.kind : 'chat';
-  // A personal bot (besluiten 031, 033) runs on your own account: a GitHub model, or the Copilot CLI (also for coding).
-  // A project coding bot runs Claude Code or OpenCode on the project's Foundry.
+  // A personal bot (besluiten 031, 033, 038) runs on your own account: a GitHub model, the Copilot CLI or Claude Code
+  // on your own Claude subscription (both also for coding). Project coding bots run Claude Code or OpenCode on Foundry.
   let engine = bot && bot.engine === 'opencode' ? 'opencode' : 'claude-code';
-  const own = (m) => m.format === 'GitHub' || m.format === 'Copilot';
+  const own = (m) => m.format === 'GitHub' || m.format === 'Copilot' || m.format === 'Claude';
   const canPersonal = S.models.some(own);
   const modelsFor = (k, personal) => {
     const list = S.models.filter((m) => own(m) === personal
-      && (k !== 'coding' || (personal ? m.format === 'Copilot'
+      && (k !== 'coding' || (personal ? ['Copilot', 'Claude'].includes(m.format)
         : engine === 'opencode' ? ['Anthropic', 'OpenAI'].includes(m.format) : m.format === 'Anthropic'))).map((m) => m.name);
     if (bot && bot.model && !list.includes(bot.model) && !S.models.some((m) => m.name === bot.model)) list.unshift(bot.model);
     return list;
@@ -1966,7 +1966,7 @@ async function botDialog(bot) {
   };
   const modelHint = (personal) => {
     if (!personal) return 'Deployments in AI Foundry tandi-openai, betaald door het project.';
-    let text = 'Van je eigen account: github:… via GitHub Models, copilot:… via de Copilot CLI (log in bij Instellingen → Copilot).';
+    let text = 'Van je eigen account: github:… via GitHub Models, copilot:… via de Copilot CLI (log in bij Instellingen → Copilot), claude:… via je Claude-abonnement (log in bij Instellingen → Claude).';
     if (S.models.some((m) => m.group === 'extra')) text += ' Overige modellen van je abonnement: Copilot biedt deze niet in zijn eigen keuzelijst aan.';
     if (S.models.some((m) => m.group === 'default')) text += ' Standaard, nog niet ingelogd: dit is geen bevestiging dat deze modellen voor jou werken. Log eerst in om je abonnementsmodellen op te halen.';
     return text;
@@ -1980,10 +1980,10 @@ async function botDialog(bot) {
     <label class="field"><span>Soort</span><select name="kind" ${bot ? 'disabled' : ''}>
       <option value="chat" ${kind === 'chat' ? 'selected' : ''}>Chatbot</option>
       <option value="coding" ${kind === 'coding' ? 'selected' : ''}>Coding-bot</option></select>
-      <small>Een coding-bot werkt zelfstandig in /workspace: als projectbot met Claude Code of OpenCode op de projectcomputer, als persoonlijke bot met jouw GitHub Copilot in je eigen computer. De soort ligt vast na het aanmaken.</small></label>
-    ${bot ? (personal0 ? '<p class="muted">Persoonlijke bot: alleen jij ziet, stelt in en spreekt hem aan; hij draait op je eigen GitHub-account. Anderen zien zijn antwoorden in de chat.</p>' : '')
+      <small>Een coding-bot werkt zelfstandig in /workspace: als projectbot met Claude Code of OpenCode op de projectcomputer, als persoonlijke bot met jouw GitHub Copilot of je eigen Claude-abonnement in je eigen computer. De soort ligt vast na het aanmaken.</small></label>
+    ${bot ? (personal0 ? '<p class="muted">Persoonlijke bot: alleen jij ziet, stelt in en spreekt hem aan; hij draait op je eigen account (GitHub, Copilot of Claude). Anderen zien zijn antwoorden in de chat.</p>' : '')
       : `<label class="check ${canPersonal ? '' : 'off'}"><input type="checkbox" name="personal" ${canPersonal ? '' : 'disabled'}><span>Persoonlijke bot
-      <small>${canPersonal ? 'Alleen voor jou, op je eigen GitHub-account en kosten (GitHub-modellen of Copilot). Anderen zien zijn antwoorden in de chat, maar kunnen hem niet aanspreken of instellen.' : 'Koppel eerst GitHub (Context › Connectors) of log in bij Copilot (Instellingen) om een persoonlijke bot op je eigen account te maken.'}</small></span></label>`}
+      <small>${canPersonal ? 'Alleen voor jou, op je eigen account en kosten (GitHub-modellen, Copilot of je Claude-abonnement). Anderen zien zijn antwoorden in de chat, maar kunnen hem niet aanspreken of instellen.' : 'Koppel eerst GitHub (Context › Connectors) of log in bij Copilot of Claude (Instellingen) om een persoonlijke bot op je eigen account te maken.'}</small></span></label>`}
     <label class="field" data-engine ${kind === 'coding' && !personal0 ? '' : 'hidden'}><span>Coding-engine</span><select name="engine">
       <option value="claude-code" ${engine === 'claude-code' ? 'selected' : ''}>Claude Code</option>
       <option value="opencode" ${engine === 'opencode' ? 'selected' : ''}>OpenCode</option></select>
@@ -2530,6 +2530,7 @@ function renderSettings() {
     <h2>Automatische @mention <span class="beta">beta</span></h2><div id="automention"></div>
     <div id="githubmodels"></div>
     <div id="copilotlogin"></div>
+    <div id="claudelogin"></div>
     <h2>Spraak <span class="beta">beta</span></h2><p class="muted">${p.voice && p.voice.enabled
       ? 'Staat aan: met 🎙 naast 📎 in een chat praat je met een bot (GPT-Live).'
       : 'Staat uit. Een TeamBots-admin zet het per project aan via Beheer → Spraak (beta).'}${S.me.is_admin ? ' <a href="?view=admin">Naar Beheer</a>' : ''}</p>
@@ -2549,6 +2550,7 @@ function renderSettings() {
   renderAutoMention(owner);
   renderGithubModels(owner);
   renderCopilotLogin();
+  renderClaudeLogin();
   renderCoding(owner);
   guard(renderComputer)();
   guard(renderSecrets)();
@@ -2853,6 +2855,81 @@ function renderCopilotLogin() {
       box.append(row);
     }
     if (waiting) copilotPoll = setTimeout(() => { if ($('#copilotlogin')) renderCopilotLogin(); }, 3000);
+  })();
+}
+
+// Claude Code on your own Claude subscription for personal bots (besluit 038), for yourself only: TeamBots starts
+// `claude setup-token` in your own computer; you sign in at claude.ai in your browser and paste the code shown there.
+let claudePoll = null;
+function renderClaudeLogin() {
+  const pid = S.project.id; const box = $('#claudelogin');
+  if (!box) return;
+  clearTimeout(claudePoll);
+  guard(async () => {
+    const x = await api(`/api/projects/${pid}/claude`);
+    if (x.state === 'off' || !$('#claudelogin') || S.project.id !== pid) { box.innerHTML = ''; return; }
+    box.innerHTML = '<h2>Claude (persoonlijke bots)</h2>';
+    let text; let btns = ''; let poll = false;
+    if (x.state === 'linked') {
+      text = 'Token opgeslagen: je persoonlijke bots met een claude:-model draaien op je eigen Claude-abonnement, in je eigen computer. De CLI controleert de geldigheid bij de eerstvolgende beurt.';
+      btns = '<button class="btn sm" data-out>Uitloggen</button>';
+    } else if (x.state === 'waiting') {
+      text = `1. Open <a href="${esc(x.url)}" target="_blank" rel="noopener">claude.ai</a> en log in met je eigen account.<br>2. Kopieer de code die claude.ai daarna toont en plak hem hier:
+        <form data-code class="row" style="margin-top:.4em"><input name="code" required autocomplete="off" placeholder="code van claude.ai" style="flex:1"><button class="btn sm primary">Versturen</button></form>`;
+      btns = '<button class="btn sm" data-out>Annuleren</button>';
+    } else if (x.state === 'checking') {
+      poll = true; text = 'Code wordt gecontroleerd…';
+    } else if (x.state === 'starting') {
+      poll = true; text = 'Inloggen wordt gestart…';
+    } else {
+      text = (x.state === 'failed' ? `Inloggen is niet gelukt; probeer het opnieuw.${x.detail ? ` <span class="mono">${esc(x.detail.slice(-160))}</span>` : ''} ` : 'Niet ingelogd. ')
+        + 'Je logt in via de browser op claude.ai (Pro of Max nodig); TeamBots krijgt je wachtwoord niet te zien.';
+      btns = '<button class="btn sm primary" data-in>Inloggen via browser</button>';
+    }
+    const row = h(`<div class="li"><div class="tx">claude.ai<small>${text}</small></div><div class="li-act">${btns}</div></div>`);
+    const inBtn = row.querySelector('[data-in]');
+    if (inBtn) inBtn.onclick = guard(async () => {
+      inBtn.disabled = true;
+      await api(`/api/projects/${pid}/claude/login`, { method: 'POST' });
+      renderClaudeLogin();
+    });
+    const outBtn = row.querySelector('[data-out]');
+    if (outBtn) outBtn.onclick = guard(async () => {
+      await api(`/api/projects/${pid}/claude/login`, { method: 'DELETE' });
+      renderClaudeLogin();
+    });
+    const form = row.querySelector('[data-code]');
+    if (form) form.onsubmit = guard(async (e) => {
+      e.preventDefault();
+      form.querySelector('button').disabled = true;
+      try {
+        await api(`/api/projects/${pid}/claude/login/code`, { method: 'POST', body: { code: form.querySelector('[name=code]').value } });
+      } finally { renderClaudeLogin(); }
+    });
+    box.append(row);
+    if (!['starting', 'waiting', 'checking'].includes(x.state)) {
+      const tokenForm = h(`<form data-claude-token>
+        <label class="field"><span>Eigen Claude setup-token</span>
+          <input name="token" type="password" required autocomplete="new-password" spellcheck="false" placeholder="sk-ant-oat…">
+          <small>Al getest op je eigen computer? Voer daar <code>claude setup-token</code> uit en plak het token hier, nooit in de chat of bij Geheimen.
+          Het blijft in jouw eigen container en geldt voor al je projecten. Gebruik alleen een abonnement en databeleid waarmee je bedrijfscode mag verwerken.</small></label>
+        <div class="rowbtns"><button class="btn sm primary">${x.state === 'linked' ? 'Token vervangen' : 'Token opslaan'}</button></div>
+        <p class="muted">Maak daarna een persoonlijke coding-bot met claude:opus of claude:sonnet. Azure Claude en Copilot blijven apart werken.</p>
+      </form>`);
+      tokenForm.onsubmit = guard(async (e) => {
+        e.preventDefault();
+        const input = tokenForm.querySelector('input'); const button = tokenForm.querySelector('button');
+        button.disabled = true;
+        try {
+          await api(`/api/projects/${pid}/claude/login/token`, { method: 'PUT', body: { token: input.value } });
+          input.value = '';
+          toast('Claude-token opgeslagen; de CLI controleert het bij de eerstvolgende beurt');
+          renderClaudeLogin();
+        } finally { button.disabled = false; }
+      });
+      box.append(tokenForm);
+    }
+    if (poll) claudePoll = setTimeout(() => { if ($('#claudelogin')) renderClaudeLogin(); }, 3000);
   })();
 }
 

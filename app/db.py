@@ -124,6 +124,11 @@ class Invite(SQLModel, table=True):
     created_at: datetime = Field(default_factory=now)
 
 
+# Engines of personal bots that run in their owner's own computer on the owner's own login: the GitHub Copilot CLI
+# (besluit 033) and Claude Code on the owner's Claude subscription (besluit 038).
+PERSONAL_ENGINES = ("copilot", "claude-personal")
+
+
 class Bot(SQLModel, table=True):
     id: Optional[int] = Field(default=None, primary_key=True)
     project_id: int = Field(foreign_key="project.id", index=True)
@@ -134,7 +139,7 @@ class Bot(SQLModel, table=True):
     auto_approve: bool = False
     scm_enabled: bool = False
     kind: str = "chat"  # "chat": TeamBots' own tool loop; "coding": a coding agent (engine) in the project computer
-    engine: str = ""    # for kind "coding": "claude-code", "opencode", or personal "copilot"
+    engine: str = ""    # "claude-code", "opencode", or one of PERSONAL_ENGINES; "" TeamBots' own loop
     # Bots from before skills existed get every skill of the project once (skills.migrate); a new bot starts without.
     skills_pending_all: bool = False
     # A personal bot: only this person sees, sets and addresses it, and it runs on their own GitHub account
