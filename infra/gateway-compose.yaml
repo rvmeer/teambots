@@ -1,0 +1,35 @@
+# Provision separately with gateway.bicep; install this file and gateway.Caddyfile via your deploy hook.
+# APP_IMAGE must be the same repository@sha256 digest as the organisation instances.
+services:
+  app:
+    image: ${APP_IMAGE:?set immutable app image digest}
+    env_file: /etc/teambots/gateway.env
+    environment:
+      TEAMBOTS_MODE: gateway
+      TB_DATA_DIR: /data
+      TB_FLEET_FILE: /etc/teambots/fleet.yaml
+      TB_SANDBOX: local
+      TB_BRIDGE: "0"
+    volumes:
+      - /datadisk/teambots/gateway:/data
+      - /etc/teambots/fleet.yaml:/etc/teambots/fleet.yaml:ro
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/healthz', timeout=5)"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+    stop_grace_period: 30s
+    restart: unless-stopped
+  caddy:
+    image: caddy:2.8
+    ports: ["80:80", "443:443"]
+    environment:
+      TB_DOMAIN: ${TB_DOMAIN:?set own gateway hostname}
+    volumes:
+      - ./gateway.Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+    restart: unless-stopped
+volumes:
+  caddy-data:
+  caddy-config:

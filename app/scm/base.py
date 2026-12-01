@@ -37,7 +37,7 @@ class ScmProvider(ABC):
         """How scm_api paths and bodies look for this provider, for the tool description."""
 
     # Where a person signs in (again) so the app gets their token for this provider; ?next= is appended.
-    login_path = "/auth/login"
+    login_path = "/auth/azure-devops/link"
     configured = True  # False hides the provider in the UI, e.g. GitHub without an app registration
 
     def repos(self, project: str) -> list[str] | None:

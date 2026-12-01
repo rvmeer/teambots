@@ -126,12 +126,16 @@ def _azure_monitor(connection: str) -> None:
     from azure.monitor.opentelemetry import configure_azure_monitor
     from opentelemetry.sdk.resources import Resource
     off = {"enabled": False}
+    attributes = {"service.name": SERVICE_NAME, "service.namespace": SERVICE_NAME,
+                  "service.version": os.environ.get("TB_VERSION", "dev")}
+    instance = os.environ.get("TEAMBOTS_INSTANCE", "").strip()
+    if instance:
+        attributes["service.instance.id"] = instance
     configure_azure_monitor(
         connection_string=connection,
         credential=ManagedIdentityCredential(),  # the VM's; the resource takes no ingestion key
         logger_name="app",
-        resource=Resource.create({"service.name": SERVICE_NAME, "service.namespace": SERVICE_NAME,
-                                  "service.version": os.environ.get("TB_VERSION", "dev")}),
+        resource=Resource.create(attributes),
         span_processors=[RedactQuery()],
         # fastapi per app in setup() (with excluded URLs); httpx and the Azure SDK as is; the rest is not used
         # or would only repeat the Azure SDK's own calls.

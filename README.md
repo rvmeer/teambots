@@ -4,6 +4,23 @@ TeamBots lets a small team work together with AI bots in shared projects. Each p
 
 Architecture, specs and design decisions are in [docs/](docs/README.md) ([architecture](docs/architecture/README.md), [specs](docs/specs/README.md), [decisions](docs/decisions/README.md), [operations](docs/operations/README.md)). The original design of 20-11 is kept in `docs/superpowers/`; a comparison with OpenShell (as a possible sandbox layer) is in `docs/vergelijking-teambots-openshell.md`.
 
+## Fleet releases (operator setup)
+
+For already provisioned organisation instances, use
+`scripts/release-fleet.py` with one immutable `repository@sha256:...` app image
+and the provided `scripts/deploy-fleet-instance.py` SSH/Compose adapter. Keep
+SSH hosts, Compose paths and service names in a separate operator-owned
+`targets.yaml`, selected through `TB_FLEET_TARGETS`; configure verified SSH
+hostkeys and existing host/registry access first. The tool defaults to a
+dry-run. An opt-in `azure-pipelines-fleet.yml` uses operator-provided Secure
+Files and a dedicated release agent. See the [complete setup and rollback
+instructions](docs/operations/organisatie-instances.md); the existing
+single-instance deployment pipeline is unchanged. A normal instance can be a
+home base with `TB_GATEWAY=on`, retaining its local workers and projects while
+showing linked instances. No separate gateway is required; leave the legacy
+gateway pipeline parameters empty. Remote chat tools require per-call approval
+and explicit, revocable trust on the receiving instance.
+
 ## What it does
 
 - **Sign-in** with Entra ID (ICT tenant). Admins are a comma-separated list in Key Vault (`teambots-admins`).

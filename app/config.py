@@ -14,6 +14,16 @@ os.makedirs(DATA_DIR, exist_ok=True)
 DB_URL = os.environ.get("TB_DB_URL", f"sqlite:///{DATA_DIR}/teambots.db")
 # Browser-facing base URL; builds the Entra redirect URI (`{PUBLIC_URL}/auth/callback`).
 PUBLIC_URL = os.environ.get("TB_PUBLIC_URL", "http://localhost:8080").rstrip("/")
+# Notification links may use the gateway; authentication callbacks always keep the direct PUBLIC_URL.
+PUBLIC_BASE_URL = os.environ.get("PUBLIC_BASE_URL", "").rstrip("/")
+
+
+def project_url(project_id: int, chat_id: int | None = None) -> str:
+    org = os.environ.get("TEAMBOTS_INSTANCE", "")
+    base = PUBLIC_BASE_URL or PUBLIC_URL
+    pid = f"{org}:{project_id}" if org and base != PUBLIC_URL else str(project_id)
+    return f"{base}/?project={pid}" + (f"&chat={chat_id}" if chat_id is not None else "")
+
 TENANT_ID = os.environ.get("TB_TENANT_ID", "")
 CLIENT_ID = os.environ.get("TB_CLIENT_ID", "")
 KEYVAULT_URL = os.environ.get("TB_KEYVAULT_URL", "")

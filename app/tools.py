@@ -79,6 +79,8 @@ APPROVAL = {"run_command": "default", "write_file": "default", "read_file": "nev
             "schedule_create": "always", "schedule_list": "never", "schedule_delete": "default",
             "deliverable_set": "default", "chat_notes_append": "never", "chat_notes_set": "always", "chat_rename": "never",
             "use_skill": "never", "skill_manage": "default"}
+APPROVAL.update({name: "always" for name in (
+    "remote_list_projects", "remote_list_chats", "remote_read_chat", "remote_post_chat")})
 
 
 def definitions(bot: db.Bot, project: db.Project, requester_id: Optional[int] = None) -> list[dict]:
@@ -88,7 +90,8 @@ def definitions(bot: db.Bot, project: db.Project, requester_id: Optional[int] = 
     from .chat_tools import CHAT_DEFINITIONS
     from .scm.tools import scm_definitions
     from .skills import SKILL_DEFINITIONS
-    return (BASE_TOOLS + BROWSER_DEFINITIONS + CHAT_DEFINITIONS + SKILL_DEFINITIONS + scm_definitions(bot, project)
+    from . import federation
+    return (BASE_TOOLS + BROWSER_DEFINITIONS + CHAT_DEFINITIONS + SKILL_DEFINITIONS + federation.definitions() + scm_definitions(bot, project)
             + mcp_client.definitions(project.id, requester_id))
 
 
@@ -104,6 +107,9 @@ def needs_approval(session, bot: db.Bot, chat_id: int, name: str, args: dict, re
                    voice: bool = False) -> bool:
     from sqlmodel import select
     from .scm.tools import protected_push
+    from .federation import NAMES
+    if name in NAMES:
+        return True
     if not config.APPROVALS or voice:
         return False  # approvals are off, or the turn was started by speech (voice.py): every action is allowed
     policy = approval_policy(name, args, bot.project_id)
@@ -127,7 +133,8 @@ def needs_approval(session, bot: db.Bot, chat_id: int, name: str, args: dict, re
 def can_always_allow(name: str, args: dict) -> bool:
     """Whether the approval card offers "Always allow"; not for a push to a protected branch."""
     from .scm.tools import protected_push
-    return not protected_push(name, args)
+    from .federation import NAMES
+    return name not in NAMES and not protected_push(name, args)
 
 
 def git_identity(user: db.User) -> dict[str, str]:
@@ -148,6 +155,9 @@ async def execute(ctx: TurnContext, name: str, args: dict) -> str | ToolImage:
 async def _execute(ctx: TurnContext, name: str, args: dict) -> str | ToolImage:
     pid = ctx.project.id
     try:
+        from . import federation
+        if name in federation.NAMES:
+            return await federation.execute(ctx, name, args)
         if name == "run_command":
             timeout = max(1, min(int(args.get("timeout") or 60), 600))
             r = await ctx.sandbox.exec_in_session(pid, ctx.bot.id, args["command"], git_identity(ctx.requester),

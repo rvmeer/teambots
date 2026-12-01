@@ -94,7 +94,7 @@ def chat_items(session: Session, chat_ids: list[int]) -> dict[int, list[dict]]:
 
 
 def chat_url(chat: db.Chat) -> str:
-    return f"{config.PUBLIC_URL}/?project={chat.project_id}&chat={chat.id}"
+    return config.project_url(chat.project_id, chat.id)
 
 
 # --- provider calls ---------------------------------------------------------------------------------------------

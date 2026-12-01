@@ -6,7 +6,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 from sqlmodel import Session, select
 
-from .. import access, coding, config, db, events, llm, people, ssh_keys
+from .. import access, coding, config, db, events, llm, people, private_instance, ssh_keys
 from .. import router as mention_router
 from ..auth import current_user
 from .chats import chats_out, unread_mentions
@@ -77,7 +77,7 @@ def list_projects(user: db.User = Depends(current_user), session: Session = Depe
         unread[pid] = unread.get(pid, 0) + per_chat.get(cid, 0)
     return [{"id": p.id, "name": p.name, "description": p.description,
              "role": "owner" if roles[p.id] == "owner" else "member", "scm": _scm(p),
-             "unread": unread.get(p.id, 0)} for p in rows]
+             "unread": unread.get(p.id, 0), "last_used_at": db.iso_z(p.last_used_at)} for p in rows]
 
 
 @router.post("/projects")
@@ -85,13 +85,14 @@ def create_project(body: ProjectIn, user: db.User = Depends(current_user), sessi
     name = body.name.strip()
     if not name:
         raise HTTPException(400, "Naam is verplicht")
-    p = db.Project(name=name, description=body.description.strip(), owner_id=user.id)
-    session.add(p)
-    session.commit()
-    session.refresh(p)
-    session.add(db.Membership(project_id=p.id, user_id=user.id, role="owner"))
-    session.add(db.Chat(project_id=p.id, name="algemeen", created_by=user.id))
-    session.commit()
+    with private_instance.project_creation(session):
+        p = db.Project(name=name, description=body.description.strip(), owner_id=user.id)
+        session.add(p)
+        session.commit()
+        session.refresh(p)
+        session.add(db.Membership(project_id=p.id, user_id=user.id, role="owner"))
+        session.add(db.Chat(project_id=p.id, name="algemeen", created_by=user.id))
+        session.commit()
     return project_out(session, p, user)
 
 
@@ -210,6 +211,8 @@ def list_invites(project_id: int, user: db.User = Depends(current_user), session
 @router.post("/projects/{project_id}/invites")
 def create_invite(project_id: int, user: db.User = Depends(current_user), session: Session = Depends(db.get_session)):
     p = access.owner_project(session, user, project_id)
+    if private_instance.enabled() and not private_instance.is_owner(user):
+        raise HTTPException(403, "Alleen de eigenaar van de privé-instance mag mensen uitnodigen")
     inv = db.Invite(code=secrets.token_urlsafe(16), project_id=p.id, created_by=user.id)
     session.add(inv)
     session.commit()

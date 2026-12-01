@@ -2,7 +2,7 @@
 from datetime import datetime, timezone
 from typing import Optional
 
-from sqlalchemy import Column, JSON, LargeBinary
+from sqlalchemy import Column, JSON, LargeBinary, UniqueConstraint
 from sqlmodel import Field, Session, SQLModel, create_engine
 
 from . import config
@@ -40,6 +40,51 @@ class LoginSession(SQLModel, table=True):
     user_id: int = Field(foreign_key="user.id")
     created_at: datetime = Field(default_factory=now)
     expires_at: datetime
+
+
+class FederatedIdentity(SQLModel, table=True):
+    __table_args__ = (UniqueConstraint("issuer", "subject"),)
+    id: Optional[int] = Field(default=None, primary_key=True)
+    user_id: int = Field(foreign_key="user.id", index=True)
+    issuer: str
+    subject: str
+
+
+class LinkedAccount(SQLModel, table=True):
+    __table_args__ = (UniqueConstraint("user_id", "org"), UniqueConstraint("org", "issuer", "subject"))
+    id: Optional[int] = Field(default=None, primary_key=True)
+    user_id: int = Field(foreign_key="user.id", index=True)
+    org: str
+    issuer: str
+    subject: str
+    email: str
+    name: str = ""
+    error: str = ""
+    # Only project-list metadata is retained, never chats, files, tokens or secrets.
+    projects: list = Field(default_factory=list, sa_column=Column(JSON))
+
+
+class GatewayGrant(SQLModel, table=True):
+    __table_args__ = (UniqueConstraint("user_id", "issuer"),)
+    id: Optional[int] = Field(default=None, primary_key=True)
+    user_id: int = Field(foreign_key="user.id", index=True)
+    issuer: str
+    enabled: bool = False
+
+
+class FederationAudit(SQLModel, table=True):
+    __table_args__ = (UniqueConstraint("direction", "peer", "operation_id"),)
+    id: Optional[int] = Field(default=None, primary_key=True)
+    created_at: datetime = Field(default_factory=now, index=True)
+    user_id: int = Field(foreign_key="user.id", index=True)
+    direction: str
+    peer: str
+    operation_id: str
+    action: str
+    project_id: int
+    chat_id: Optional[int] = None
+    approval_id: Optional[int] = Field(default=None, unique=True)
+    outcome: str = "started"
 
 
 class UserToken(SQLModel, table=True):

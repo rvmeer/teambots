@@ -16,6 +16,9 @@ const isDirty = (f) => f && f.draft !== null && f.draft !== f.text;
 
 function docsLoadTabs() {
   if (D.pid === S.project.id) return;
+  for (const key of Object.keys(C)) delete C[key];
+  for (const timer of Object.values(CD.timers)) clearTimeout(timer);
+  CD.timers = {}; CD.drafts = {}; CD.sel = null;
   D.pid = S.project.id; D.files = {}; D.list = null; D.tabs = []; D.cur = null;
   try {
     const saved = JSON.parse(localStorage.getItem(docsKey(D.pid)) || '{}');

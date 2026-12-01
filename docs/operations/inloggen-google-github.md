@@ -33,4 +33,11 @@ Anders: "Geen toegang voor <adres>" op het loginscherm, en er wordt geen gebruik
 
 Een gebruiker is een account bij één provider (`User.tid` = `google`/`github`/de Entra-tenant, `User.oid` = het account-id daar). Inloggen met Google en met Microsoft op hetzelfde e-mailadres geeft dus twee gebruikers met elk hun eigen projecten; er wordt niets op e-mail samengevoegd, zodat een tweede account nooit stil toegang krijgt tot de projecten van het eerste. Wel gelden e-mailgebonden rechten (admin) voor elk account met dat bevestigde adres.
 
-Een Google- of GitHub-gebruiker heeft geen Azure DevOps-token: in projecten met een DevOps-koppeling werken de DevOps-tools van bots dan niet voor die persoon.
+Een Google- of GitHub-login levert zelf geen Azure DevOps-token. Via `/auth/azure-devops/link`
+kan een ingelogde gebruiker apart Azure DevOps koppelen; het bestaande TeamBots-account en de
+projecten blijven daarbij behouden. Dit vereist een Entra-appregistratie voor DevOps op de instance.
+Zonder die koppeling werken de DevOps-tools van bots niet voor die persoon.
+
+Voor algemene OIDC-providers, de gezamenlijke voordeur en privé-instances:
+[organisatie-instances.md](organisatie-instances.md). De bestaande Google- en GitHub-knoppen
+blijven zonder hun configuratie uitgeschakeld.

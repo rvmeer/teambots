@@ -19,13 +19,14 @@ import re
 import shlex
 import threading
 import time
+import fcntl
 from collections import defaultdict
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
 from sqlmodel import Session, select
 
-from . import bridge, claude_personal, config, copilot, db, llm, opencode, people, project_secrets, telemetry, tools, trace, usage
+from . import bridge, claude_personal, config, copilot, db, llm, opencode, people, private_instance, project_secrets, telemetry, tools, trace, usage
 from .sandbox.base import cpus_for_memory
 
 BRIDGE_URL = os.environ.get("TB_BRIDGE_URL", f"http://172.30.0.1:{bridge.PORT}")
@@ -49,6 +50,8 @@ def coding_advice(memory_gb: int, cpus: int | None = None) -> int:
 
 
 def coding_limit(project: db.Project) -> int:
+    if private_instance.enabled():
+        return 1
     return project.max_parallel_coding or coding_advice(project.memory_gb)
 
 
@@ -63,11 +66,54 @@ def coding_out(project: db.Project) -> dict:
 _slot_lock = threading.Lock()
 _busy: dict[int, set[int]] = defaultdict(set)     # project id -> turn ids holding a slot
 _waiting: dict[int, set[int]] = defaultdict(set)  # project id -> turn ids waiting for one, oldest first
+_private_fds: dict[tuple[int, int], int] = {}
 
 
 def try_slot(project_id: int, turn_id: int, limit: int) -> bool:
     """Takes a slot when one is free and no older turn of the project is waiting for it."""
     with _slot_lock:
+        if private_instance.enabled():
+            key = (project_id, turn_id)
+            if key in _private_fds:
+                return True
+            older = any(t < turn_id for waiting in _waiting.values() for t in waiting)
+            if any(_busy.values()) or private_instance.deleted():
+                _waiting[project_id].add(turn_id)
+                return False
+            fd = os.open(os.path.join(config.DATA_DIR, ".private-coding.lock"),
+                         os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+            try:
+                try:
+                    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except BlockingIOError:
+                    _waiting[project_id].add(turn_id)
+                    return False
+                # A coding process survives an app restart. Keep its persisted
+                # reservation until that turn resumes or reaches a terminal state.
+                previous = os.read(fd, 128).decode("ascii", errors="ignore").split()
+                prior_live = False
+                if len(previous) == 2 and all(value.isdigit() for value in previous):
+                    prior = tuple(map(int, previous))
+                    if prior != key:
+                        with Session(db.get_engine()) as session:
+                            turn = session.get(db.Turn, prior[1])
+                            prior_live = turn is not None and turn.status in db.LIVE_TURN
+                    else:
+                        older = False
+                if prior_live or older:
+                    _waiting[project_id].add(turn_id)
+                    return False
+                os.ftruncate(fd, 0)
+                os.lseek(fd, 0, os.SEEK_SET)
+                os.write(fd, f"{project_id} {turn_id}".encode())
+                os.fsync(fd)
+                _private_fds[key], fd = fd, -1
+            finally:
+                if fd != -1:
+                    os.close(fd)
+            _waiting[project_id].discard(turn_id)
+            _busy[project_id].add(turn_id)
+            return True
         older = [t for t in _waiting[project_id] if t < turn_id]
         if len(_busy[project_id]) >= limit or older:
             _waiting[project_id].add(turn_id)
@@ -84,12 +130,29 @@ def busy(project_id: int) -> int:
 
 def release_slot(project_id: int, turn_id: int) -> None:
     with _slot_lock:
+        fd = _private_fds.pop((project_id, turn_id), None)
+        if fd is not None:
+            try:
+                from . import agent
+                keep = False
+                if agent.shutting_down():
+                    with Session(db.get_engine()) as session:
+                        turn = session.get(db.Turn, turn_id)
+                        keep = turn is not None and turn.status in db.LIVE_TURN
+                if not keep:
+                    os.ftruncate(fd, 0)
+            finally:
+                os.close(fd)
         _busy[project_id].discard(turn_id)
         _waiting[project_id].discard(turn_id)
 
 
 def reset_slots() -> None:
     with _slot_lock:
+        for fd in _private_fds.values():
+            os.ftruncate(fd, 0)
+            os.close(fd)
+        _private_fds.clear()
         _busy.clear()
         _waiting.clear()
 
@@ -341,6 +404,31 @@ def _copilot_setup(ctx: tools.TurnContext, d: str, workspace: str, token: str, r
 
 
 async def run(session: Session, ctx: tools.TurnContext, cancel: asyncio.Event) -> str:
+    # Copilot normally bypasses agent.py's per-project slots. A private instance
+    # shares its single slot with those runs too, without changing normal instances.
+    if not private_instance.enabled():
+        return await _run(session, ctx, cancel)
+    key = (ctx.project.id, ctx.turn.id)
+    with _slot_lock:
+        acquired_by_agent = key in _private_fds
+    if acquired_by_agent:
+        return await _run(session, ctx, cancel)
+    try:
+        while not try_slot(*key, 1):
+            if cancel.is_set():
+                return "stopped"
+            session.refresh(ctx.project)
+            if ctx.project.archived_at is not None:
+                return "stopped"
+            await asyncio.sleep(POLL_SECONDS)
+        if cancel.is_set():
+            return "stopped"
+        return await _run(session, ctx, cancel)
+    finally:
+        release_slot(*key)
+
+
+async def _run(session: Session, ctx: tools.TurnContext, cancel: asyncio.Event) -> str:
     from . import agent
     from .agent import add_message, set_progress, _publish_message
     pid, bot = ctx.project.id, ctx.bot

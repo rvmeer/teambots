@@ -30,9 +30,9 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import RedirectResponse
 from sqlmodel import Session, select
 
-from . import config, db
+from . import config, db, identities, private_instance
 from .admins import is_admin
-from .auth import _login_error, _secure, _signed_in, _upsert_user, rate_limited
+from .auth import _login_error, _secure, _signed_in, _upsert_user, rate_limited, safe_next
 from .github_auth import _setting
 from .secrets import decrypt, encrypt, get_secret
 
@@ -79,7 +79,7 @@ def _google(name: str) -> str:
 
 
 def _safe_next(next: str) -> str:
-    return next if next.startswith("/") and not next.startswith("//") else "/"
+    return safe_next(next)
 
 
 @router.get("/auth/login/{provider}", dependencies=[Depends(rate_limited)])
@@ -162,6 +162,8 @@ def _valid_invite(session: Session, next: str) -> bool:
 
 
 def admitted(session: Session, provider: str, sub: str, email: str, next: str) -> bool:
+    if private_instance.enabled():
+        return private_instance.admitted(session, provider, sub, email, next)
     known = session.exec(select(db.User).where(db.User.oid == sub, db.User.tid == provider)).first()
     return bool(known or is_admin(email) or _allowed_by_list(email) or _valid_invite(session, next))
 
@@ -192,6 +194,7 @@ def callback(provider: str, request: Request, session: Session = Depends(db.get_
     if not admitted(session, provider, ident["sub"], ident["email"], flow.get("next", "/")):
         return _login_error(f"Geen toegang voor {ident['email']}. Vraag een uitnodigingslink aan een projecteigenaar.")
     user = _upsert_user(session, ident["sub"], provider, ident["email"], ident["name"])
+    identities.attach(session, user, identities.GOOGLE if provider == "google" else identities.GITHUB, ident["sub"])
     response = _signed_in(session, user, {"tb_next": flow.get("next", "/")})
     response.delete_cookie(FLOW_COOKIE)
     return response

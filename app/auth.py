@@ -53,6 +53,11 @@ def _secure() -> bool:
     return config.PUBLIC_URL.startswith("https://")
 
 
+def safe_next(value: str) -> str:
+    return value if (value.startswith("/") and not value.startswith("//") and "\\" not in value
+                     and not any(ord(c) < 32 for c in value)) else "/"
+
+
 class RateLimiter:
     def __init__(self, limit: int, window: float = 60.0):
         self.limit, self.window, self.hits = limit, window, defaultdict(deque)
@@ -106,12 +111,22 @@ def save_refresh_token(session: Session, user_id: int, refresh_token: str) -> No
 
 def signed_in_user(request: Request, session: Session) -> db.User | None:
     """The user of this request's login session, or None (no, unknown or expired session)."""
-    token = request.cookies.get(SESSION_COOKIE)
-    if token:
+    from . import private_instance
+    if private_instance.enabled() and private_instance.deleted():
+        raise HTTPException(410, "Deze privé-instance is verwijderd")
+    user = None
+    if request.headers.get("authorization", "").startswith("Bearer "):
+        from .gateway_tokens import instance_user
+        user = instance_user(request, session)
+    token = request.cookies.get(SESSION_COOKIE) if user is None else None
+    if token is not None:
         row = session.exec(select(db.LoginSession).where(db.LoginSession.token_hash == _hash(token))).first()
         if row and db.naive_utc(row.expires_at) > db.naive_utc(db.now()):
-            return session.get(db.User, row.user_id)
-    return None
+            user = session.get(db.User, row.user_id)
+    if (user and private_instance.enabled() and not (config.DEV_LOGIN and user.tid == "dev")
+            and not private_instance.admitted(session, user.tid, user.oid, user.email)):
+        raise HTTPException(403, "Geen toegang tot deze privé-instance")
+    return user
 
 
 def current_user(request: Request, session: Session = Depends(db.get_session)) -> db.User:
@@ -122,9 +137,23 @@ def current_user(request: Request, session: Session = Depends(db.get_session)) -
 
 
 @router.get("/auth/login", dependencies=[Depends(rate_limited)])
-def login(next: str = "/"):
-    flow = _msal().initiate_auth_code_flow(["email", *DEVOPS_SCOPES], redirect_uri=f"{config.PUBLIC_URL}/auth/callback")
-    flow["tb_next"] = next if next.startswith("/") and not next.startswith("//") else "/"
+def login(request: Request, next: str = "/"):
+    return _login_response(next, gateway=request.app.state.gateway)
+
+
+@router.get("/auth/azure-devops/link", dependencies=[Depends(rate_limited)])
+def link_devops(request: Request, next: str = "/", user: db.User = Depends(current_user)):
+    if request.app.state.gateway:
+        raise HTTPException(404)
+    return _login_response(next, user.id)
+
+
+def _login_response(next: str, link_user: int | None = None, *, gateway: bool = False):
+    scopes = ["email"] if gateway else ["email", *DEVOPS_SCOPES]
+    flow = _msal().initiate_auth_code_flow(scopes, redirect_uri=f"{config.PUBLIC_URL}/auth/callback")
+    flow["tb_next"] = safe_next(next)
+    if link_user is not None:
+        flow["tb_link_user"] = link_user
     response = RedirectResponse(flow["auth_uri"], status_code=302)
     response.set_cookie(FLOW_COOKIE, encrypt(json.dumps(flow)), max_age=600, httponly=True,
                         secure=_secure(), samesite="lax")
@@ -168,6 +197,11 @@ def callback(request: Request, session: Session = Depends(db.get_session)):
         flow = json.loads(decrypt(raw))
     except Exception:
         return _login_error("Inlogpoging ongeldig, probeer opnieuw")
+    link_user = None
+    if flow.get("tb_link_user") is not None:
+        link_user = signed_in_user(request, session)
+        if link_user is None or link_user.id != flow["tb_link_user"]:
+            return _login_error("De sessie is veranderd; koppel Azure DevOps opnieuw")
     key = _redeem_key(params)
     seen = _redeemed.get(key)
     if seen and seen[0] > time.time() and params.get("state") and flow.get("state") == params["state"]:
@@ -179,10 +213,17 @@ def callback(request: Request, session: Session = Depends(db.get_session)):
     if not claims:
         return _login_error(f"Inloggen mislukt: {result.get('error_description') or result.get('error')}")
     email = claims.get("preferred_username") or claims.get("email") or ""
-    user = _upsert_user(session, claims["oid"], claims["tid"], email, claims.get("name", ""))
-    if result.get("refresh_token"):
+    from . import private_instance
+    if (link_user is None and private_instance.enabled() and
+            not private_instance.admitted(session, claims["tid"], claims["oid"], email, flow.get("tb_next", "/"))):
+        return _login_error("Geen toegang tot deze privé-instance; vraag de eigenaar om een uitnodiging")
+    user = link_user or _upsert_user(session, claims["oid"], claims["tid"], email, claims.get("name", ""))
+    if link_user is None and claims.get("iss") and claims.get("sub"):
+        from .identities import attach
+        attach(session, user, claims["iss"], claims["sub"])
+    if result.get("refresh_token") and not request.app.state.gateway:
         save_refresh_token(session, user.id, result["refresh_token"])
-    if result.get("access_token"):
+    if result.get("access_token") and not request.app.state.gateway:
         _token_cache[user.id] = (result["access_token"], time.time() + int(result.get("expires_in", 0)) - 60)
     now = time.time()
     for k in [k for k, v in _redeemed.items() if v[0] <= now]:
@@ -200,6 +241,9 @@ class DevLogin(BaseModel):
 def dev_login(body: DevLogin, session: Session = Depends(db.get_session)):
     if not config.DEV_LOGIN:
         raise HTTPException(404)
+    from . import private_instance
+    if private_instance.enabled() and private_instance.deleted():
+        raise HTTPException(410, "Deze privé-instance is verwijderd")
     user = _upsert_user(session, "dev:" + body.email.lower(), "dev", body.email, body.name or body.email)
     response = JSONResponse({"ok": True})
     _set_session_cookie(response, _start_session(session, user))
@@ -222,7 +266,11 @@ def logout(request: Request, session: Session = Depends(db.get_session)):
 @router.get("/api/me")
 def me(user: db.User = Depends(current_user)):
     from .admins import is_admin
-    return {"id": user.id, "email": user.email, "name": user.name, "is_admin": is_admin(user.email)}
+    result = {"id": user.id, "email": user.email, "name": user.name, "is_admin": is_admin(user.email)}
+    from . import private_instance
+    if private_instance.enabled():
+        result["is_instance_owner"] = private_instance.is_owner(user)
+    return result
 
 
 # user id -> (access token, expiry epoch)

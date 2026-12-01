@@ -9,7 +9,7 @@ from fastapi import FastAPI
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
-from . import agent, auth, config, db, github_auth, social_login, telemetry
+from . import agent, auth, config, db, github_auth, oidc, private_instance, social_login, telemetry
 from .api import (admin, bots, chats, claude_login, copilot_login, discovery, docs, events, files, mcp_servers,
                   knowledge, models, overview, project_secrets, projects, schedules, scm, screen, skills, ssh_keys,
                   terminal, tree, v1, voice)
@@ -80,6 +80,9 @@ async def _resync_ssh_keys() -> None:
 
 @asynccontextmanager
 async def _lifespan(app: FastAPI):
+    if app.state.gateway:
+        yield
+        return
     app.state.loop = asyncio.get_running_loop()
     await _send_memory_settings()
     app.state.ssh_resync = asyncio.create_task(_resync_ssh_keys())  # in the background: sandboxd may be restarting
@@ -122,20 +125,44 @@ def create_app() -> FastAPI:
     app = FastAPI(title="TeamBots", docs_url=None, redoc_url=None, openapi_url=None, lifespan=_lifespan)
     telemetry.setup(app, bridge.app)
     app.state.auth_limiter = auth.RateLimiter(auth.AUTH_RATE_LIMIT)
+    mode = os.environ.get("TEAMBOTS_MODE", "instance")
+    if mode not in ("instance", "gateway"):
+        raise ValueError("TEAMBOTS_MODE moet instance of gateway zijn")
+    app.state.gateway = mode == "gateway"
+    app.state.home = os.environ.get("TB_GATEWAY") == "on"
+    if app.state.gateway and app.state.home:
+        raise ValueError("TB_GATEWAY=on vereist TEAMBOTS_MODE=instance, niet de oude gatewaymodus")
+    if private_instance.enabled():
+        if app.state.gateway or not private_instance.owner_email():
+            raise ValueError("Een privé-instance vereist TB_PRIVATE_OWNER en TEAMBOTS_MODE=instance")
+        private_instance.max_projects()
+    oidc.providers()  # fail at startup on invalid operator configuration
     db.init_db()
-    agent.abandon_unfinished_turns()
     app.include_router(auth.router)
-    app.include_router(github_auth.router)
     app.include_router(social_login.router)
-    for module in (projects, project_secrets, mcp_servers, ssh_keys, admin, events, models, bots, chats, schedules,
-                   copilot_login, claude_login,
-                   files, docs, scm, tree, screen, terminal, v1, voice, overview, skills, knowledge):
-        app.include_router(module.router)
-    app.include_router(v1.pages)
-    app.include_router(mcp_keys.router)
-    app.include_router(mcp_server.router)
-    app.include_router(mcp_oauth.router)
-    discovery.install(app)
+    app.include_router(oidc.router)
+    if app.state.gateway or app.state.home:
+        from . import fleet, gateway, gateway_tokens
+        app.state.fleet = fleet.load()
+        gateway_tokens.jwks()  # refuse to start without a valid signing key
+        app.include_router(gateway.home_router if app.state.home and not app.state.gateway else gateway.router)
+    if not app.state.gateway:
+        agent.abandon_unfinished_turns()
+        app.include_router(github_auth.router)
+        app.include_router(private_instance.router)
+        for module in (projects, project_secrets, mcp_servers, ssh_keys, admin, events, models, bots, chats, schedules,
+                       copilot_login, claude_login, files, docs, scm, tree, screen, terminal, v1, voice, overview, skills, knowledge):
+            if module is admin and private_instance.enabled():
+                continue
+            app.include_router(module.router)
+        app.include_router(v1.pages)
+        app.include_router(mcp_keys.router)
+        app.include_router(mcp_server.router)
+        app.include_router(mcp_oauth.router)
+        discovery.install(app)
+        from . import federation, gateway_tokens
+        gateway_tokens.trusted_gateways()
+        app.include_router(federation.router)
 
     def stop_archived(project_id: int) -> None:
         """Archive runs in a worker thread; the stop runs on the app's loop."""
@@ -159,11 +186,23 @@ def create_app() -> FastAPI:
     @app.get("/api/config")
     def public_config():
         microsoft = ["microsoft"] if config.CLIENT_ID and config.TENANT_ID else []
-        return {"dev_login": config.DEV_LOGIN, "login_providers": microsoft + social_login.enabled()}
+        result = {"dev_login": config.DEV_LOGIN, "login_providers": microsoft + social_login.enabled()}
+        providers = oidc.providers()
+        if providers:
+            result["oidc_providers"] = {key: p.label for key, p in providers.items()}
+        if app.state.gateway or app.state.home:
+            result["gateway"] = True
+        if app.state.home:
+            result["home"] = True
+        if app.state.home or os.environ.get("TB_TRUSTED_GATEWAYS"):
+            result["federation_access"] = True
+        if private_instance.enabled():
+            result["profile"] = "private"
+        return result
 
     # The results page of a chat (plan docs/plans/chat-instellingen.md): a stable link that opens the app there.
     @app.get("/p/{project_id}/c/{chat_id}/resultaten", include_in_schema=False)
-    def results_page(project_id: int, chat_id: int):
+    def results_page(project_id: str, chat_id: int):
         from fastapi.responses import RedirectResponse
         return RedirectResponse(f"/?project={project_id}&chat={chat_id}&view=results", status_code=307)
 

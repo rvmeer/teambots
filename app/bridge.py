@@ -246,7 +246,8 @@ def _definitions(ctx: tools.TurnContext) -> list[dict]:
     from .chat_tools import CHAT_DEFINITIONS
     from .scm.tools import scm_definitions
     from .skills import SKILL_DEFINITIONS
-    return (BROWSER_DEFINITIONS + CHAT_DEFINITIONS + SKILL_DEFINITIONS + scm_definitions(ctx.bot, ctx.project)
+    from . import federation
+    return (BROWSER_DEFINITIONS + CHAT_DEFINITIONS + SKILL_DEFINITIONS + federation.definitions() + scm_definitions(ctx.bot, ctx.project)
             + mcp_client.definitions(ctx.project.id, ctx.requester.id))
 
 

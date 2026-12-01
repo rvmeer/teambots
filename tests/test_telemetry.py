@@ -116,3 +116,23 @@ def test_usage_in_every_api_shape(usage, expected):
 def test_no_connection_string_exports_nothing(monkeypatch):
     monkeypatch.delenv("APPLICATIONINSIGHTS_CONNECTION_STRING", raising=False)
     assert telemetry.setup() is False and not telemetry.enabled()
+
+
+@pytest.mark.parametrize("instance", ["org-alpha", ""])
+def test_azure_resource_has_instance_without_changing_privacy(monkeypatch, instance):
+    from azure.monitor import opentelemetry
+    captured = {}
+    monkeypatch.setattr(opentelemetry, "configure_azure_monitor", lambda **kwargs: captured.update(kwargs))
+    monkeypatch.setenv("TEAMBOTS_INSTANCE", instance)
+    monkeypatch.setenv("TB_VERSION", "revision-test")
+    telemetry._azure_monitor("test-connection")
+    attrs = captured["resource"].attributes
+    assert attrs["service.name"] == "teambots"
+    assert attrs["service.version"] == "revision-test"
+    if instance:
+        assert attrs["service.instance.id"] == instance
+    else:
+        assert attrs.get("service.instance.id") != ""
+    assert len(captured["span_processors"]) == 1
+    assert isinstance(captured["span_processors"][0], telemetry.RedactQuery)
+    assert captured["logger_name"] == "app"

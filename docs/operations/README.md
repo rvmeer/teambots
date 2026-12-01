@@ -8,6 +8,7 @@
 | [inloggen-google-github.md](inloggen-google-github.md) | Inloggen met Google en GitHub naast Microsoft: registreren, secrets, wie er binnen mag |
 | [github-app.md](github-app.md) | GitHub App registreren, secrets, installeren per organisatie |
 | [observability.md](observability.md) | Traces, metrics, logs en queries in Application Insights |
+| [organisatie-instances.md](organisatie-instances.md) | Fleet-register, operator-owned SSH-targets, digest-gepinde Compose-releases, gatewayprovisioning en fleet-pipeline |
 
 Bekende valkuilen (26-11):
 - Na een merge die `infra/` wijzigt rolt niets meer uit tot een Owner `./scripts/deploy.sh` lokaal draait.

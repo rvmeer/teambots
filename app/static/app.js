@@ -32,17 +32,35 @@ const h = (html) => { const t = document.createElement('template'); t.innerHTML 
 const initials = (name) => esc((name || '?').trim().slice(0, 1));
 const timeOf = (iso) => { try { return new Date(iso.endsWith('Z') || iso.includes('+') ? iso : iso + 'Z').toLocaleTimeString('nl-NL', { hour: '2-digit', minute: '2-digit' }); } catch (e) { return ''; } };
 
+function gatewayPath(path) {
+  if (!S.config.gateway || !path.startsWith('/api/')) return path;
+  if (path.startsWith('/api/federation/')) return path;
+  const project = /^\/api\/(v1\/)?projects\/([a-z][a-z0-9-]*):(\d+)(\/|$|\?)/.exec(path);
+  if (project) return path.replace(project[0], `/f/${project[2]}/api/${project[1] || ''}projects/${project[3]}${project[4]}`);
+  if (S.config.home && (/^\/api\/(?:v1\/)?projects\/\d+(?:\/|$|\?)/.test(path) || path.startsWith('/api/private-instance'))) return path;
+  if (/^\/api\/(?:projects(?:\?|$)|config$|me$|fleet(?:\/|$)|v1\/me\/)/.test(path)) return path;
+  const org = S.project && S.project.org;
+  return org ? `/f/${org}${path}` : path;
+}
+
+const remoteProject = (value) => /^[a-z][a-z0-9-]*:[1-9]\d*$/.test(String(value || ''));
+const projectId = (value) => S.config.gateway && remoteProject(value) ? value
+  : (!S.config.gateway || S.config.home) ? Number(value) || null : null;
+
 async function api(path, opts = {}) {
   const init = { method: opts.method || 'GET', headers: { ...(opts.headers || {}) }, credentials: 'same-origin' };
   if (opts.body instanceof FormData) init.body = opts.body;
   else if (opts.body !== undefined) { init.body = JSON.stringify(opts.body); init.headers['Content-Type'] = 'application/json'; }
   let r;
-  try { r = await fetch(path, init); } catch (e) {
+  try { r = await fetch(gatewayPath(path), init); } catch (e) {
     if (navigator.onLine !== false) { appDown(); throw new Unavailable(); }
     throw new Error('Geen internetverbinding');
   }
   if (isDownResponse(r)) { appDown(); throw new Unavailable(); }
-  if (r.status === 401 && !opts.allow401) { S.me = null; render(); throw new Error('Niet ingelogd'); }
+  if (r.status === 401 && !opts.allow401) {
+    if (S.config.gateway && gatewayPath(path).startsWith('/f/')) throw new Error('Log rechtstreeks in bij de organisatie en koppel je account opnieuw');
+    S.me = null; render(); throw new Error('Niet ingelogd');
+  }
   let data = null;
   try { data = await r.json(); } catch (e) { data = null; }
   if (!r.ok) {
@@ -350,13 +368,30 @@ function mentionsMe(text) {
 }
 
 // ---------------------------------------------------------------- data
-async function loadProjects() { S.projects = await api('/api/projects'); }
+async function loadProjects() {
+  S.projects = await api(S.config.home ? '/api/fleet/projects' : '/api/projects');
+  if (S.config.gateway) S.fleet = await api('/api/fleet');
+}
 
 async function openProject(id, chatId = null, { chat = true } = {}) {
   navStart();
-  S.project = await api(`/api/projects/${id}`);
-  S.bots = await api(`/api/projects/${id}/bots`);
-  S.members = await api(`/api/projects/${id}/members`);
+  const navigation = S.navigation = (S.navigation || 0) + 1;
+  const previous = S.project && S.project.id;
+  const project = await api(`/api/projects/${id}`);
+  if (S.navigation !== navigation) return;
+  S.project = project;
+  if (S.config.gateway && remoteProject(id)) {
+    S.project.org = id.split(':')[0];
+    S.me = S.project.instance_user;
+    if (previous !== id) { S.models = null; S.workOpen = {}; S.stepOpen = {}; S.secretDraft = {}; S.chatId = null; }
+  } else if (S.config.home) {
+    S.project.org = '';
+    S.me = S.homeMe;
+    if (previous !== id) { S.models = null; S.workOpen = {}; S.stepOpen = {}; S.secretDraft = {}; S.chatId = null; }
+  }
+  const [bots, members] = await Promise.all([api(`/api/projects/${id}/bots`), api(`/api/projects/${id}/members`)]);
+  if (S.navigation !== navigation) return;
+  S.bots = bots; S.members = members;
   try { localStorage.setItem('tb_project', id); } catch (e) {}
   connectEvents(id);
   if (!chat) { S.chatId = null; return; }
@@ -367,9 +402,17 @@ async function openProject(id, chatId = null, { chat = true } = {}) {
 
 async function refreshProject() {
   if (!S.project) return;
-  S.project = await api(`/api/projects/${S.project.id}`);
-  S.bots = await api(`/api/projects/${S.project.id}/bots`);
-  S.members = await api(`/api/projects/${S.project.id}/members`);
+  const pid = S.project.id;
+  const project = await api(`/api/projects/${pid}`);
+  if (!S.project || S.project.id !== pid) return;
+  S.project = project;
+  if (S.config.gateway) {
+    S.project.org = remoteProject(pid) ? pid.split(':')[0] : '';
+    S.me = remoteProject(pid) ? S.project.instance_user : S.homeMe;
+  }
+  const [bots, members] = await Promise.all([api(`/api/projects/${pid}/bots`), api(`/api/projects/${pid}/members`)]);
+  if (!S.project || S.project.id !== pid) return;
+  S.bots = bots; S.members = members;
   if (S.view === 'chat' && !S.project.chats.some((c) => c.id === S.chatId)) {
     S.chatId = null;
     await openChat(firstChatId());
@@ -398,10 +441,13 @@ async function openChat(chatId) {
   navStart();
   if (!chatId) { S.view = 'empty'; render(); return; }
   S.chatId = chatId; S.view = 'chat';
+  const project = S.project.id;
   // Opening an archived chat (link, notification) while the archive is closed opens it once; a click closes it again.
   const opened = S.project && S.project.chats.find((c) => c.id === chatId);
   if (opened && opened.archived) setArchiveOpen(S.project.id, true);
-  [S.messages, S.turns] = await Promise.all([api(`/api/chats/${chatId}/messages?limit=200`), api(`/api/chats/${chatId}/turns`)]);
+  const [messages, turns] = await Promise.all([api(`/api/chats/${chatId}/messages?limit=200`), api(`/api/chats/${chatId}/turns`)]);
+  if (!S.project || S.project.id !== project || S.chatId !== chatId) return;
+  S.messages = messages; S.turns = turns;
   if (seeing(chatId)) markRead(chatId);
   render();
   scrollDown();
@@ -412,10 +458,11 @@ function connectEvents(projectId) {
   S.screenOn = false;
   S.terminalOk = false;
   api(`/api/projects/${projectId}/terminal`).then((t) => { if (S.project?.id === projectId && S.terminalOk !== !!t.available) { S.terminalOk = !!t.available; renderSide(); } }).catch(() => {});
-  const es = new EventSource(`/api/projects/${projectId}/events`);
+  const es = new EventSource(gatewayPath(`/api/projects/${projectId}/events`));
   S.es = es;
   let opened = false;
   es.onmessage = (ev) => {
+    if (!S.project || S.project.id !== projectId) return;
     let e; try { e = JSON.parse(ev.data); } catch (x) { return; }
     onEvent(e);
   };
@@ -426,11 +473,13 @@ function connectEvents(projectId) {
 
 async function resync() {
   if (!S.project) return;
+  const project = S.project.id;
   await refreshProject();
+  if (!S.project || S.project.id !== project) return;
   if (S.view !== 'chat' || !S.chatId) return;
   const chatId = S.chatId;
   const [messages, turns] = await Promise.all([api(`/api/chats/${chatId}/messages?limit=200`), api(`/api/chats/${chatId}/turns`)]);
-  if (S.chatId !== chatId) return;
+  if (!S.project || S.project.id !== project || S.chatId !== chatId) return;
   const near = nearBottom();
   S.messages = messages; S.turns = turns;
   renderMessages(); renderRunning();
@@ -446,13 +495,13 @@ document.addEventListener('visibilitychange', () => {
 
 // ---------------------------------------------------------------- unsent messages, kept per chat
 const drafts = {};
-const draftKey = (chatId) => `tb-draft-${chatId}`;
+const draftKey = (chatId) => `tb-draft-${S.config.gateway && S.project && S.project.org ? S.project.org + '-' : ''}${chatId}`;
 function getDraft(chatId) {
-  if (chatId in drafts) return drafts[chatId];
+  if (draftKey(chatId) in drafts) return drafts[draftKey(chatId)];
   try { return localStorage.getItem(draftKey(chatId)) || ''; } catch (x) { return ''; }
 }
 function setDraft(chatId, text) {
-  drafts[chatId] = text;
+  drafts[draftKey(chatId)] = text;
   try { if (text) localStorage.setItem(draftKey(chatId), text); else localStorage.removeItem(draftKey(chatId)); } catch (x) { /* private mode */ }
 }
 
@@ -656,13 +705,13 @@ async function applyUrl(qs) {
   NAV.restoring = true;
   try {
     const view = qs.get('view');
-    if (view === 'admin' && S.me.is_admin) { await showAdmin(); return; }
-    if (view === 'overview' && Number(qs.get('project'))) { await showOverview(Number(qs.get('project'))); return; }
+    if (view === 'admin' && (S.homeMe || S.me).is_admin && (!S.config.gateway || S.config.home)) { await showAdmin(); return; }
+    if (view === 'overview' && projectId(qs.get('project'))) { await showOverview(projectId(qs.get('project'))); return; }
     const known = (id) => id && S.projects.some((p) => p.id === id);
-    let pid = Number(qs.get('project')) || null;
+    let pid = projectId(qs.get('project'));
     if (pid && !known(pid)) { toast('Dit project bestaat niet (meer) of je bent er geen lid van', true); pid = null; }
     if (!pid) pid = S.project ? S.project.id : null;
-    if (!pid) { try { pid = Number(localStorage.getItem('tb_project')) || null; } catch (e) {} }
+    if (!pid) { try { pid = projectId(localStorage.getItem('tb_project')); } catch (e) {} }
     if (!known(pid)) { if (S.project) { S.project = null; S.view = 'empty'; if (S.es) { S.es.close(); S.es = null; } } render(); return; }
     const chat = Number(qs.get('chat')) || null;
     const toChat = !['files', 'docs', 'settings', 'context', 'planned', 'results'].includes(view);
@@ -738,11 +787,13 @@ const LOGIN_PROVIDERS = { microsoft: ['Microsoft', '/auth/login'], google: ['Goo
 
 // One button per sign-in the server offers (/api/config login_providers); the first is the primary one.
 function loginButtons(next, retry) {
-  const list = (S.config.login_providers || ['microsoft']).filter((p) => LOGIN_PROVIDERS[p]);
+  const providers = { ...LOGIN_PROVIDERS };
+  for (const [key, label] of Object.entries(S.config.oidc_providers || {})) providers[`oidc:${key}`] = [label, `/auth/oidc/${encodeURIComponent(key)}`];
+  const list = [...(S.config.login_providers || ['microsoft']), ...Object.keys(providers).filter((p) => p.startsWith('oidc:'))].filter((p) => providers[p]);
   return list.map((p, i) => {
-    const [label, url] = LOGIN_PROVIDERS[p];
+    const [label, url] = providers[p];
     const text = retry && list.length === 1 ? 'Opnieuw inloggen' : `Inloggen met ${label}`;
-    return `<a class="btn${i ? '' : ' primary'} authbtn" href="${url}?next=${encodeURIComponent(next)}">${text}</a>`;
+    return `<a class="btn${i ? '' : ' primary'} authbtn" href="${url}?next=${encodeURIComponent(next)}">${esc(text)}</a>`;
   }).join('');
 }
 
@@ -838,7 +889,7 @@ function buildSide() {
       <span class="grow">${esc(S.me.name || S.me.email)}</span></button>`;
   const sc = $('#sideScroll');
   if (!S.projects.length) sc.append(h(`<div class="emptyhint">Nog geen projecten. Maak er een met +, of open een uitnodigingslink.</div>`));
-  const sub = (pr) => `${pr.role === 'owner' ? 'eigenaar' : 'lid'}${pr.scm ? ` · ${esc(pr.scm.label || 'repo')}` : ''}`;
+  const sub = (pr) => `${pr.org_label ? esc(pr.org_label) + ' · ' : ''}${pr.reachable === false ? 'Niet bereikbaar' : pr.role === 'owner' ? 'eigenaar' : 'lid'}${pr.scm ? ` · ${esc(pr.scm.label || 'repo')}` : ''}`;
   const cur = p && S.projects.find((x) => x.id === p.id);
   if (S.projects.length) {
     // The current project as a card; it opens a list of the other projects.
@@ -850,6 +901,7 @@ function buildSide() {
     for (const pr of S.projects) {
       const on = !!cur && pr.id === cur.id;
       const o = h(`<button class="popt ${on ? 'on' : ''}" role="option" aria-selected="${on}"><span class="pname"><b>${esc(pr.name)}</b><small>${sub(pr)}</small></span>${on ? '<span class="check">✓</span>' : badge(pr.unread)}</button>`);
+      o.disabled = pr.reachable === false;
       o.onclick = guard(() => { close(); if (on) return; closeSide(true); return openProject(pr.id); });
       list.append(o);
     }
@@ -950,7 +1002,20 @@ function buildSide() {
       sc.append(ov);
     }
   }
-  if (S.me.is_admin) {
+  if (S.config.gateway) {
+    const accounts = h('<button class="item"><span class="grow">Organisaties koppelen</span></button>');
+    accounts.onclick = guard(fleetDialog);
+    sc.append(accounts);
+    const status = h('<button class="item"><span class="grow">Alle organisaties: open acties</span></button>');
+    status.onclick = guard(fleetStatus);
+    sc.append(status);
+  }
+  if (S.config.federation_access) {
+    const incoming = h('<button class="item"><span class="grow">Toegang van andere instances</span></button>');
+    incoming.onclick = guard(federationAccess);
+    sc.append(incoming);
+  }
+  if ((S.homeMe || S.me).is_admin && (!S.config.gateway || S.config.home)) {
     const adm = h(`<div class="item ${S.view === 'admin' ? 'on' : ''}" style="margin-top:14px"><span class="lead">★</span><span class="grow">Beheer</span></div>`);
     adm.onclick = guard(() => { closeSide(true); return showAdmin(); });
     sc.append(adm);
@@ -962,12 +1027,27 @@ function buildSide() {
   $('#meBtn').onclick = (ev) => {
     ev.stopPropagation();
     const cur = document.documentElement.dataset.theme || (matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark');
-    popMenu($('#meBtn'), [
+    const items = [
       [cur === 'light' ? 'Donker thema' : 'Licht thema', () => setTheme(cur === 'light' ? 'dark' : 'light')],
       ['Thema van systeem', () => setTheme(null)],
       ['Uitloggen', guard(async () => { await api('/auth/logout', { method: 'POST' }); location.href = '/'; })],
-    ]);
+    ];
+    if (S.config.profile === 'private' && (S.homeMe || S.me).is_instance_owner) items.splice(2, 0, ['Privé-instance beheren', privateInstanceDialog]);
+    popMenu($('#meBtn'), items);
   };
+}
+
+function privateInstanceDialog() {
+  const d = dialog('Privé-instance beheren', `<p>Exporteer de applicatiegegevens en projectbestanden. Versleutelde velden blijven versleuteld; bewaar je encryptiesleutel zelf. Credentialmappen en configuratie worden niet geëxporteerd.</p>
+    <p><a class="btn" href="/api/private-instance/export">Download export (zip)</a></p>
+    <p class="warnnote">Verwijderen wist de applicatiegegevens en projectbestanden definitief. Hosting, back-ups en credentialvolumes moet je daarna zelf verwijderen. Stop eerst alle bots.</p>
+    <label class="field"><span>Typ DELETE PRIVATE INSTANCE</span><input name="confirmation" autocomplete="off"></label>`, {
+    ok: 'Definitief verwijderen', danger: true,
+    onOk: async () => {
+      await api('/api/private-instance', { method: 'DELETE', body: { confirmation: d.querySelector('[name=confirmation]').value } });
+      location.href = '/?instance_deleted=1';
+    },
+  });
 }
 
 // Search over all chats of the project (the read-only API's search): type, pick a hit, land on that message.
@@ -1541,8 +1621,15 @@ function renderSecretRequest(m) {
 
 function renderRelogin(m) {
   const mine = m.meta && m.meta.user_id === S.me.id;
-  const next = urlOf();
-  const login = (m.meta && m.meta.login) || '/auth/login';
+  let next = urlOf();
+  let login = (m.meta && m.meta.login) || '/auth/azure-devops/link';
+  if (S.config.gateway && S.project && S.project.org) {
+    const org = (S.fleet || []).find((i) => i.org === S.project.org);
+    if (org && login.startsWith('/') && !login.startsWith('//')) login = org.url + login;
+    const target = new URL(next, location.origin);
+    target.searchParams.set('project', S.project.id.split(':')[1]);
+    next = target.pathname + target.search;
+  }
   const label = login === '/auth/login' ? 'Opnieuw inloggen' : `Koppel ${(m.meta && m.meta.label) || 'account'}`;
   return h(`<div class="askbox"><span class="t">${esc(m.content)}</span>${mine ? `<a class="btn sm primary" href="${esc(login)}?next=${encodeURIComponent(next)}">${esc(label)}</a>` : ''}</div>`);
 }
@@ -1554,6 +1641,9 @@ function renderMessage(m) {
     <div class="who"><span class="av ${isBot ? 'bot' : ''}">${initials(m.author.name)}</span>${esc(m.author.name)}${ownerTag(m.author)}${m.meta && m.meta.via && m.meta.via.client === 'spraak' ? ' <span class="muted" title="Ingesproken">🎙</span>' : ''}${m.meta && m.meta.schedule && m.meta.schedule.description ? ` <span class="muted" title="Geplande opdracht ${m.meta.schedule.id}: ${esc(m.meta.schedule.description)}">🕒 gepland</span>` : ''}${m.meta && m.meta.pr_watch ? ` <span class="muted" title="Automatisch bericht: TeamBots volgt PR ${esc(String(m.meta.pr_watch.pr))} voor de bot">🔔 PR</span>` : ''}<time>${timeOf(m.created_at)}</time></div>
     <div class="body"></div></div>`);
   el.querySelector('.body').innerHTML = md(m.content);
+  if (m.meta && m.meta.federation_issuer) {
+    el.querySelector('.who').append(h(`<small class="muted"> · ${esc(m.meta.source_bot)} via ${esc(m.meta.federation_issuer)}, namens ${esc(m.author.name)}</small>`));
+  }
   markAutoMention(el, m);
   if (mine && m.meta && m.meta.mention_options) el.append(mentionPicker(m));
   return el;
@@ -1675,7 +1765,7 @@ async function startVoice(bot) {
   const mute = ctx.createGain(); mute.gain.value = 0;
   src.connect(node); node.connect(mute); mute.connect(ctx.destination); V.node = node;
   Object.assign(V, { bot, chatId: S.chatId, next: 0, status: 'verbinden…', heard: '', said: '', started: Date.now(), loudAt: 0, heardAt: 0, chunks: 0 });
-  const ws = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/api/chats/${S.chatId}/voice/ws?bot=${bot.id}`);
+  const ws = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}${gatewayPath(`/api/chats/${S.chatId}/voice/ws?bot=${bot.id}`)}`);
   ws.binaryType = 'arraybuffer';
   V.ws = ws;
   node.port.onmessage = (ev) => {
@@ -1886,13 +1976,55 @@ function renderComposer() {
 
 // ---------------------------------------------------------------- dialogs
 function newProjectDialog() {
-  dialog('Nieuw project', `<label class="field"><span>Naam</span><input name="name" required autofocus></label>
+  const organisations = (S.fleet || []).filter((i) => i.linked);
+  if (S.config.home) organisations.unshift({org: '', label: 'Deze instance'});
+  if (S.config.gateway && !organisations.length) { guard(fleetDialog)(); return; }
+  const orgField = S.config.gateway ? `<label class="field"><span>Organisatie</span><select name="org">${organisations.map((i) => `<option value="${esc(i.org)}">${esc(i.label)}</option>`).join('')}</select></label>` : '';
+  dialog('Nieuw project', `${orgField}<label class="field"><span>Naam</span><input name="name" required autofocus></label>
     <label class="field"><span>Omschrijving</span><textarea name="description" rows="2"></textarea></label>`, {
     ok: 'Aanmaken',
     onOk: async (d) => {
-      const p = await api('/api/projects', { method: 'POST', body: { name: d.querySelector('[name=name]').value, description: d.querySelector('[name=description]').value } });
+      const body = { name: d.querySelector('[name=name]').value, description: d.querySelector('[name=description]').value };
+      if (S.config.gateway) body.org = d.querySelector('[name=org]').value;
+      const path = S.config.home && body.org ? '/api/fleet/projects' : '/api/projects';
+      if (S.config.home && !body.org) delete body.org;
+      const p = await api(path, { method: 'POST', body });
       await loadProjects(); await openProject(p.id);
     },
+  });
+}
+
+async function fleetDialog() {
+  const rows = await api('/api/fleet');
+  const d = dialog('Organisaties koppelen', `<p>Log per organisatie in met het account dat je daar gebruikt. Projectrechten blijven bij de organisatie.</p>
+    ${rows.map((i) => `<div class="li"><div class="tx"><b>${esc(i.label)}</b><small>${i.linked ? esc(i.email) : 'Nog niet gekoppeld'} · <a href="${esc(i.url)}" target="_blank" rel="noopener">Rechtstreeks openen</a>${i.error ? '<br>' + esc(i.error) : ''}</small></div>
+    <div class="li-act"><a class="btn sm" href="/auth/fleet/${encodeURIComponent(i.org)}">${i.linked ? 'Opnieuw koppelen' : 'Koppelen'}</a>
+    ${i.linked ? `<button class="btn sm" data-unlink="${esc(i.org)}">Ontkoppelen</button>` : ''}</div></div>`).join('')}`);
+  for (const b of d.querySelectorAll('[data-unlink]')) b.onclick = guard(async () => {
+    if (!confirm('Dit account ontkoppelen van de voordeur? De gegevens blijven bij de organisatie.')) return;
+    await api(`/api/fleet/${b.dataset.unlink}`, { method: 'DELETE' });
+    location.href = '/';
+  });
+}
+
+async function fleetStatus() {
+  const [data, status] = await Promise.all([api(S.config.home ? '/api/fleet/me/open-items' : '/api/v1/me/open-items'), api('/api/fleet/status')]);
+  const labels = { questions: 'Vragen aan jou', approvals: 'Goedkeuringen', bot_tasks: 'Bezige bots', notifications: 'Meldingen' };
+  dialog('Open acties over alle organisaties', `<h3>Projecten</h3>${status.projects.map((p) => `<div class="li"><div class="tx"><b>${esc(p.org_label)} · ${esc(p.name)}</b><small>${p.reachable
+    ? `${p.open_actions} acties · ${p.pending_approvals} goedkeuringen · ${p.busy_bots} bezige bots${p.last_used_at ? ' · laatst gebruikt ' + esc(dateTimeOf(p.last_used_at)) : ''}`
+    : esc(p.error)}</small></div></div>`).join('')}
+    ${(data.errors || []).map((e) => `<p class="warnnote">${esc(e.org)}: ${esc(e.error)}</p>`).join('')}
+    ${Object.entries(labels).map(([key, title]) => `<h3>${title}</h3>${(data[key] || []).map((item) => `<div class="li"><div class="tx"><a href="${esc(item.url)}">${esc(item.title)}</a><small>${esc(remoteProject(item.project_id) ? item.project_id.split(':')[0] : 'Deze instance')} · ${esc(item.project)} · ${esc(item.channel)}</small></div></div>`).join('') || '<p class="muted">Geen</p>'}`).join('')}`);
+}
+
+async function federationAccess() {
+  const [rows, audit] = await Promise.all([api('/api/federation/access'), api('/api/federation/audit')]);
+  const d = dialog('Toegang van andere instances', `<p>Sta alleen thuisinstances toe die je vertrouwt. Zij kunnen namens jou bij jouw projecten. Intrekken blokkeert nieuwe verzoeken direct; open streams sluit je zelf.</p>
+    ${rows.map((r, n) => `<label class="check"><input type="checkbox" data-grant="${n}" ${r.enabled ? 'checked' : ''}><span>${esc(r.issuer)}</span></label>`).join('')}
+    <h3>Recente chatacties</h3>${audit.slice(0, 20).map((a) => `<p>${esc(a.action)} · ${esc(a.peer)} · ${esc(a.outcome)}</p>`).join('') || '<p>Geen</p>'}`);
+  for (const box of d.querySelectorAll('[data-grant]')) box.onchange = guard(async () => {
+    try { await api('/api/federation/access', {method: 'PUT', body: {issuer: rows[box.dataset.grant].issuer, enabled: box.checked}}); }
+    catch (e) { box.checked = !box.checked; throw e; }
   });
 }
 
@@ -2113,7 +2245,7 @@ async function openScreen() {
     try { ({ default: RFB } = await import('/novnc/core/rfb.js')); } catch (e) { msg('De schermviewer ontbreekt in deze installatie.'); return; }
     if (rfb || closed || !on) return;
     view.innerHTML = '';
-    const url = `${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/api/projects/${pid}/screen/ws`;
+    const url = `${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}${gatewayPath(`/api/projects/${pid}/screen/ws`)}`;
     const r = new RFB(view, url, { shared: true });
     r.scaleViewport = true; r.resizeSession = false; r.focusOnClick = true;
     r.addEventListener('disconnect', () => {
@@ -2186,7 +2318,7 @@ async function openTerminal() {
   ro = new ResizeObserver(() => { try { fit.fit(); } catch (e) { /* not visible yet */ } });
   ro.observe(view);
   const connect = () => {
-    ws = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/api/projects/${pid}/terminal/ws`);
+    ws = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}${gatewayPath(`/api/projects/${pid}/terminal/ws`)}`);
     ws.binaryType = 'arraybuffer';
     ws.onopen = () => { fit.fit(); sendSize(); term.focus(); };
     ws.onmessage = (ev) => term.write(new Uint8Array(ev.data));
@@ -3252,7 +3384,7 @@ function renderScm(owner) {
       f.org.onchange = load; load();
     };
     const github = () => {
-      const next = `/?project=${p.id}&view=context&tab=connectors&github=1`;
+      const next = `/?project=${remoteProject(p.id) ? p.id.split(':')[1] : p.id}&view=context&tab=connectors&github=1`;
       if (!gh.linked) {
         fields.innerHTML = `<div class="none">Koppel eerst je GitHub-account. De bots werken op GitHub namens wie ze aanspreekt.</div>
           <div class="rowbtns"><a class="btn" href="${esc(gh.login)}?next=${encodeURIComponent(next)}">Koppel GitHub</a></div>`;
@@ -3331,7 +3463,7 @@ function renderGithubAccount(box) {
   guard(async () => {
     const gh = (await api('/api/scm/providers')).find((x) => x.name === 'github');
     if (!gh) return;
-    const next = `/?project=${S.project.id}&view=context&tab=connectors&github=1`;
+    const next = `/?project=${remoteProject(S.project.id) ? S.project.id.split(':')[1] : S.project.id}&view=context&tab=connectors&github=1`;
     const linkUrl = `${esc(gh.login)}?next=${encodeURIComponent(next)}`;
     const as = gh.account ? `Gekoppeld als <b>@${esc(gh.account)}</b>` : 'Gekoppeld';
     const row = h(`<div class="li"><div class="tx">Jouw GitHub-account<small>${gh.linked ? `${as}: bots werken op GitHub namens dit account als jij ze aanspreekt, met de rechten die het daar heeft. Verkeerd account? Log op github.com eerst in met het goede en koppel opnieuw.` : 'Niet gekoppeld: bots kunnen op GitHub niets voor jou doen.'}</small></div>
@@ -3426,6 +3558,10 @@ async function renderInvites() {
 }
 
 async function showAdmin() {
+  if (S.config.home) {
+    S.project = null; S.me = S.homeMe;
+    if (S.es) S.es.close();
+  }
   navStart(); S.view = 'admin'; render();
   const [rows, targets] = await Promise.all([api('/api/admin/projects'), api('/api/admin/compute-targets')]);
   const col = $('#col');
@@ -3519,17 +3655,26 @@ async function adminMembers(r) {
 async function start() {
   try { S.config = await api('/api/config', { allow401: true }); } catch (e) { S.config = {}; }
   try { S.me = await api('/api/me', { allow401: true }); } catch (e) { S.me = null; }
+  S.homeMe = S.me;
   if (!S.me) { render(); return; }
   const qs = new URLSearchParams(location.search);
+  const fleetItem = qs.get('fleet_item');
+  if (S.config.gateway && /^\/f\/[a-z][a-z0-9-]*\/(?:projects\/\d+(?:\/(?:actions|approvals|notifications)\/[\w-]+)?|p\/\d+\/c\/\d+\/resultaten)$/.test(fleetItem || '')) {
+    location.replace(fleetItem); return;
+  }
   const invite = qs.get('invite');
   if (invite) {
     try {
-      qs.set('project', (await api(`/api/invites/${encodeURIComponent(invite)}/accept`, { method: 'POST' })).project_id);
+      const org = qs.get('org');
+      if (S.config.gateway && (!S.config.home || org) && !/^[a-z][a-z0-9-]*$/.test(org || '')) throw new Error('Open de uitnodiging rechtstreeks op de instance van de organisatie');
+      const prefix = S.config.gateway && org ? `/f/${org}` : '';
+      qs.set('project', (await api(`${prefix}/api/invites/${encodeURIComponent(invite)}/accept`, { method: 'POST' })).project_id);
       qs.delete('chat'); toast('Je bent lid van het project');
     } catch (e) { toast(e.message, true); }
   }
   await loadProjects();
   await guard(applyUrl)(qs); // also replaces the URL by the clean one: invite, github and message are used once
+  if (qs.get('fleet_error')) toast(qs.get('fleet_error'), true);
   const ghError = qs.get('github_error');
   if (ghError) toast(`GitHub koppelen mislukt (${ghError})`, true);
   else if (qs.get('github')) toast('GitHub gekoppeld');
@@ -3730,7 +3875,7 @@ async function resultRemarksDialog(pid, chat, r) {
 }
 
 async function fillResult(body, chat, r) {
-  const src = `/api/chats/${chat.id}/deliverables/${r.id}/content`;
+  const src = gatewayPath(`/api/chats/${chat.id}/deliverables/${r.id}/content`);
   const p = (r.path || '').toLowerCase();
   if (r.kind === 'url') { body.innerHTML = `<p class="muted small">Een link; open hem met de knop hierboven.</p>`; return; }
   if (/\.(html?)$/.test(p)) {

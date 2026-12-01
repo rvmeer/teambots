@@ -1,0 +1,106 @@
+{
+  "version": "Notebook/1.0",
+  "items": [
+    {
+      "type": 1,
+      "content": {
+        "json": "# TeamBots — organisatie-instances\nCounts and resource identifiers only; no chat, exception messages, URLs or request bodies. Last seen is an activity indicator, not an uptime probe: /healthz is excluded from tracing. No traffic can mean idle, offline or an ingestion cap. Missing instances require an external inventory/probe. Costs are a configurable token estimate, not an invoice; zero rates mean unconfigured. Cache discounts and provider-specific prices are not included."
+      },
+      "name": "intro"
+    },
+    {
+      "type": 9,
+      "content": {
+        "version": "KqlParameterItem/1.0",
+        "parameters": [
+          {
+            "id": "time-range",
+            "version": "KqlParameterItem/1.0",
+            "name": "TimeRange",
+            "type": 4,
+            "isRequired": true,
+            "value": { "durationMs": 86400000 },
+            "typeSettings": { "selectableValues": [{ "durationMs": 3600000 }, { "durationMs": 86400000 }, { "durationMs": 604800000 }] }
+          },
+          {
+            "id": "input-price",
+            "version": "KqlParameterItem/1.0",
+            "name": "InputPerMillion",
+            "type": 1,
+            "value": "0",
+            "label": "Input price per million tokens (same currency)",
+            "typeSettings": { "regEx": "^[0-9]+([.][0-9]+)?$" }
+          },
+          {
+            "id": "output-price",
+            "version": "KqlParameterItem/1.0",
+            "name": "OutputPerMillion",
+            "type": 1,
+            "value": "0",
+            "label": "Output price per million tokens",
+            "typeSettings": { "regEx": "^[0-9]+([.][0-9]+)?$" }
+          }
+        ]
+      },
+      "name": "parameters"
+    },
+    {
+      "type": 3,
+      "content": {
+        "version": "KqlItem/1.0",
+        "title": "Health signal and observed version (last activity)",
+        "query": "union AppRequests, AppDependencies\n| where TimeGenerated {TimeRange}\n| where AppRoleName in ('teambots', 'teambots.teambots')\n| extend Instance = iff(isempty(AppRoleInstance), '(unset)', AppRoleInstance)\n| summarize LastSeen=max(TimeGenerated), Calls=sum(ItemCount), Failed=sumif(ItemCount, Success == false), Versions=make_set(AppVersion, 20) by Instance\n| extend FailurePercent=round(100.0 * Failed / Calls, 2), Activity=iff(LastSeen < ago(15m), 'no recent telemetry', 'recent telemetry')\n| project Instance, Activity, LastSeen, Versions, Calls, Failed, FailurePercent",
+        "size": 0,
+        "timeContextFromParameter": "TimeRange",
+        "queryType": 0,
+        "resourceType": "microsoft.operationalinsights/workspaces",
+        "visualization": "table"
+      },
+      "name": "health-version"
+    },
+    {
+      "type": 3,
+      "content": {
+        "version": "KqlItem/1.0",
+        "title": "Use: completed turns and tool calls",
+        "query": "AppMetrics\n| where TimeGenerated {TimeRange}\n| where AppRoleName in ('teambots', 'teambots.teambots') and Name in ('teambots.turns', 'teambots.tool.calls')\n| extend Instance=iff(isempty(AppRoleInstance), '(unset)', AppRoleInstance)\n| summarize Turns=sumif(Sum, Name == 'teambots.turns'), ToolCalls=sumif(Sum, Name == 'teambots.tool.calls') by Instance\n| order by Instance asc",
+        "size": 0,
+        "timeContextFromParameter": "TimeRange",
+        "queryType": 0,
+        "resourceType": "microsoft.operationalinsights/workspaces",
+        "visualization": "table"
+      },
+      "name": "usage"
+    },
+    {
+      "type": 3,
+      "content": {
+        "version": "KqlItem/1.0",
+        "title": "Tokens by model and estimated costs (rates default to zero)",
+        "query": "AppMetrics\n| where TimeGenerated {TimeRange}\n| where AppRoleName in ('teambots', 'teambots.teambots') and Name == 'teambots.llm.tokens'\n| extend Instance=iff(isempty(AppRoleInstance), '(unset)', AppRoleInstance), Model=tostring(Properties['gen_ai.request.model']), Kind=tostring(Properties['gen_ai.token.type'])\n| summarize Input=sumif(Sum, Kind == 'input'), Output=sumif(Sum, Kind == 'output'), CacheRead=sumif(Sum, Kind == 'cache_read'), CacheWrite=sumif(Sum, Kind == 'cache_write') by Instance, Model\n| extend EstimatedCost=(Input * todouble('{InputPerMillion}') + Output * todouble('{OutputPerMillion}')) / 1000000.0\n| order by Instance asc, Model asc",
+        "size": 0,
+        "timeContextFromParameter": "TimeRange",
+        "queryType": 0,
+        "resourceType": "microsoft.operationalinsights/workspaces",
+        "visualization": "table"
+      },
+      "name": "tokens-costs"
+    },
+    {
+      "type": 3,
+      "content": {
+        "version": "KqlItem/1.0",
+        "title": "Request/dependency failures by code (no error text)",
+        "query": "union withsource=Source AppRequests, AppDependencies\n| where TimeGenerated {TimeRange}\n| where AppRoleName in ('teambots', 'teambots.teambots') and Success == false\n| extend Instance=iff(isempty(AppRoleInstance), '(unset)', AppRoleInstance)\n| summarize Failures=sum(ItemCount), LastSeen=max(TimeGenerated) by Instance, Source, ResultCode\n| order by Failures desc",
+        "size": 0,
+        "timeContextFromParameter": "TimeRange",
+        "queryType": 0,
+        "resourceType": "microsoft.operationalinsights/workspaces",
+        "visualization": "table"
+      },
+      "name": "failures"
+    }
+  ],
+  "fallbackResourceIds": [],
+  "$schema": "https://github.com/Microsoft/Application-Insights-Workbooks/blob/master/schema/workbook.json"
+}

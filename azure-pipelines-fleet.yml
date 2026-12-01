@@ -1,0 +1,77 @@
+# Explicit opt-in fleet pipeline. Configure the SSH key/known-hosts and operator manifests as secure files.
+# Image is built/promoted elsewhere once; this pipeline never builds or acquires Azure/DevOps credentials.
+trigger: none
+pr: none
+
+parameters:
+  - name: agentPool
+    type: string
+    default: teambots-fleet
+  - name: appImage
+    type: string
+  - name: fleetSecureFile
+    type: string
+  - name: targetsSecureFile
+    type: string
+  - name: sshKeySecureFile
+    type: string
+  - name: knownHostsSecureFile
+    type: string
+  - name: gatewayUrl
+    type: string
+    default: ''
+  - name: gatewayInstanceId
+    type: string
+    default: ''
+
+pool:
+  name: ${{ parameters.agentPool }}
+
+stages:
+  - stage: FleetRelease
+    jobs:
+      - deployment: FleetRelease
+        environment: teambots-fleet
+        timeoutInMinutes: 120
+        strategy:
+          runOnce:
+            deploy:
+              steps:
+                - checkout: self
+                - task: UsePythonVersion@0
+                  inputs:
+                    versionSpec: '3.12'
+                - task: DownloadSecureFile@1
+                  name: fleet
+                  inputs:
+                    secureFile: ${{ parameters.fleetSecureFile }}
+                - task: DownloadSecureFile@1
+                  name: targets
+                  inputs:
+                    secureFile: ${{ parameters.targetsSecureFile }}
+                - task: DownloadSecureFile@1
+                  name: sshKey
+                  inputs:
+                    secureFile: ${{ parameters.sshKeySecureFile }}
+                - task: DownloadSecureFile@1
+                  name: knownHosts
+                  inputs:
+                    secureFile: ${{ parameters.knownHostsSecureFile }}
+                - bash: |
+                    set -euo pipefail
+                    python -m pip install 'PyYAML>=6,<7'
+                    chmod 600 "$TB_FLEET_SSH_KEY_FILE"
+                    python scripts/release-fleet.py "$FLEET_FILE" \
+                      --image "$APP_IMAGE" \
+                      --gateway-url "$GATEWAY_URL" \
+                      --gateway-instance-id "$GATEWAY_INSTANCE_ID" \
+                      --hook scripts/deploy-fleet-instance.py --execute
+                  displayName: Release one immutable image to instances and gateway
+                  env:
+                    APP_IMAGE: ${{ parameters.appImage }}
+                    FLEET_FILE: $(fleet.secureFilePath)
+                    TB_FLEET_TARGETS: $(targets.secureFilePath)
+                    TB_FLEET_SSH_KEY_FILE: $(sshKey.secureFilePath)
+                    TB_FLEET_KNOWN_HOSTS_FILE: $(knownHosts.secureFilePath)
+                    GATEWAY_URL: ${{ parameters.gatewayUrl }}
+                    GATEWAY_INSTANCE_ID: ${{ parameters.gatewayInstanceId }}
