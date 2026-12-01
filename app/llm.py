@@ -411,6 +411,8 @@ _models_cache: dict[str, tuple[float, list[ModelInfo]]] = {}
 
 
 async def list_deployments() -> list[ModelInfo]:
+    if config.LOGIN_ONLY:
+        return []
     override = os.environ.get("TB_MODELS")
     if override:
         return [ModelInfo(m, m, "Anthropic" if m.startswith("claude") else "OpenAI")

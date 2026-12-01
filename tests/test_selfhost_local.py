@@ -55,7 +55,7 @@ def installer(tmp_path, monkeypatch):
     calls = tmp_path / "docker-calls"
     monkeypatch.setenv("DOCKER_CALLS", str(calls))
 
-    def install(login):
+    def install(login, login_only=False, omit_models=False, repeat=False, fail_start=False):
         settings = {
             "TB_PUBLIC_URL": "https://bots.example.org",
             "TB_SECRET_TEAMBOTS_ADMINS": "owner@example.org",
@@ -64,8 +64,22 @@ def installer(tmp_path, monkeypatch):
             "TB_MODELS": "test-deployment",
             **login,
         }
+        if login_only:
+            settings["TB_LOGIN_ONLY"] = "1"
+        if login_only or omit_models:
+            for key in ("TB_LLM_BASE_URL", "TB_LLM_API_KEY", "TB_MODELS"):
+                settings.pop(key)
         (directory / ".env").write_text("".join(f"{key}={value}\n" for key, value in settings.items()))
+        if fail_start:
+            docker.write_text(docker.read_text() + 'case "$*" in *"up -d"*) exit 1 ;; esac\n')
+        (directory / ".env").chmod(0o644)
         result = subprocess.run(["sh", str(directory / "install.sh")], capture_output=True, text=True, timeout=10)
+        if result.returncode == 0:
+            assert (directory / ".env").stat().st_mode & 0o777 == 0o600
+        if repeat:
+            before = (directory / ".env").read_text()
+            result = subprocess.run(["sh", str(directory / "install.sh")], capture_output=True, text=True, timeout=10)
+            assert (directory / ".env").read_text() == before
         return result, calls.read_text()
 
     return install
@@ -81,7 +95,37 @@ def installer(tmp_path, monkeypatch):
 def test_installer_accepts_each_complete_login_provider(installer, login):
     result, calls = installer(login)
     assert result.returncode == 0, result.stdout + result.stderr
-    assert "compose build\n" in calls and "compose up -d --remove-orphans\n" in calls
+    assert "compose --parallel 1 build\n" in calls
+    assert "compose up -d --remove-orphans --wait --wait-timeout 180\n" in calls
+
+
+def test_installer_accepts_login_only_without_model_settings(installer):
+    result, calls = installer({
+        "TB_GOOGLE_CLIENT_ID": "client",
+        "TB_SECRET_TEAMBOTS_GOOGLE_CLIENT_SECRET": "test",
+    }, login_only=True, repeat=True)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "compose --parallel 1 build\n" in calls
+    assert "compose up -d --remove-orphans --wait --wait-timeout 180\n" in calls
+
+
+def test_installer_does_not_report_success_when_start_or_health_check_fails(installer):
+    result, _ = installer({
+        "TB_GOOGLE_CLIENT_ID": "client",
+        "TB_SECRET_TEAMBOTS_GOOGLE_CLIENT_SECRET": "test",
+    }, fail_start=True)
+    assert result.returncode != 0
+    assert "Klaar:" not in result.stdout
+
+
+def test_installer_still_requires_models_outside_login_only(installer):
+    result, calls = installer({
+        "TB_GOOGLE_CLIENT_ID": "client",
+        "TB_SECRET_TEAMBOTS_GOOGLE_CLIENT_SECRET": "test",
+    }, omit_models=True)
+    assert result.returncode == 2
+    assert "TB_LLM_BASE_URL TB_LLM_API_KEY TB_MODELS" in result.stdout
+    assert "build" not in calls and "compose up" not in calls
 
 
 @pytest.mark.parametrize("login", [
@@ -95,4 +139,4 @@ def test_installer_refuses_missing_or_incomplete_login(installer, login):
     result, calls = installer(login)
     assert result.returncode == 2
     assert "login: volledige Entra-, Google- of GitHub-configuratie" in result.stdout
-    assert "compose build" not in calls and "compose up" not in calls
+    assert "build" not in calls and "compose up" not in calls

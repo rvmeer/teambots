@@ -104,6 +104,27 @@ def test_a_person_links_their_github_account(login, gh):
     assert _providers(c)["github"]["linked"] is False
 
 
+def test_oauth_app_credentials_show_configuration_error_instead_of_gateway_failure(login, gh, monkeypatch):
+    c = login("a@ict.nl")
+    _link_github(c)
+
+    def handler(request):
+        if request.url.path == "/user/installations":
+            return httpx.Response(403, json={
+                "message": "You must authenticate with an access token authorized to a GitHub App "
+                           "in order to list installations"})
+        return _handler(request)
+
+    monkeypatch.setattr(github, "_transport", httpx.MockTransport(handler))
+    for path in ("/api/scm/github/accounts", "/api/scm/projects?provider=github&org=koen"):
+        response = c.get(path)
+        assert response.status_code == 409
+        assert "GitHub OAuth App" in response.json()["detail"]
+        assert "GitHub App-client-id" in response.json()["detail"]
+        assert "X-TeamBots-Down" not in response.headers
+    assert c.get("/api/me").status_code == 200
+
+
 def test_callback_refuses_a_wrong_state(login, gh):
     c = login("a@ict.nl")
     c.get("/auth/github/login", follow_redirects=False)

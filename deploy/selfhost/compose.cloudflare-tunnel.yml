@@ -1,0 +1,7 @@
+# Use when cloudflared runs on this host and forwards to 127.0.0.1:18080.
+# Cloudflare terminates public HTTPS; Caddy serves HTTP on this loopback-only origin.
+services:
+  caddy:
+    environment:
+      TB_DOMAIN: ":80"
+    ports: ["127.0.0.1:18080:80"]

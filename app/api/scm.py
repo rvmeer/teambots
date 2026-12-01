@@ -9,7 +9,7 @@ from sqlmodel import Session, select
 from .. import access, auth, config, db, events, people
 from ..auth import current_user
 from ..scm.base import all_providers, get_provider
-from ..scm.github import AppNotInstalled
+from ..scm.github import AppNotInstalled, GitHubAppRequired
 from ..scm import file_prs
 from ..workitems import LinkError
 from .docs import REPO_DOC
@@ -55,7 +55,7 @@ async def _projects(provider: str, user: db.User, org: str) -> list[str]:
         return await p.list_projects(user.id, org)
     except auth.ReloginRequired:
         raise HTTPException(401, "relogin")
-    except AppNotInstalled as e:  # the UI then offers to install the app there
+    except (AppNotInstalled, GitHubAppRequired) as e:
         raise HTTPException(409, str(e))
     except ValueError as e:
         raise HTTPException(400, str(e))
@@ -87,6 +87,8 @@ async def github_accounts(user: db.User = Depends(current_user)):
         return await get_provider("github").accounts(user.id)
     except auth.ReloginRequired:
         raise HTTPException(401, "relogin")
+    except GitHubAppRequired as e:
+        raise HTTPException(409, str(e))
     except Exception as e:
         raise HTTPException(502, f"Kon de GitHub-installaties niet ophalen: {e}")
 
