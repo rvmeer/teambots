@@ -13,6 +13,7 @@
 | `TB_SANDBOX` | `docker` (production, via sandboxd) or `local` (development) |
 | `TB_IDLE_MINUTES` | Stop a project computer after this long without use (default 120) |
 | `TB_APPROVALS` | `1`: bots ask for approval before commands, file writes, DevOps writes and pushes (rules in `app/tools.py`). Off by default (every action allowed), also on the VM via `deploy.sh` (since 30-11-2026); pass `TB_APPROVALS=1` to `deploy.sh` to turn them on |
+| `TB_KNOWLEDGE_REPO` | Back-up of every project's `/workspace/knowledge`: `<org>/<project>/<repo>` in Azure DevOps, one branch `project/<id>-<slug>` per project (`app/knowledge.py`, besluit 037). Empty (default): no sync. `deploy.sh` sets `ictnv/Center of Innovation/teambots-knowledge` |
 | `TB_DEVOPS_ORG` | Default DevOps organisation (`ictnv`) |
 | `TB_DEV_LOGIN` | `1` enables the development login. Never on a server |
 | `TB_BRIDGE`, `TB_BRIDGE_PORT` | `1` starts the bridge for coding agents (default port 8091) |
@@ -34,7 +35,8 @@
 | `TB_GITHUB_MODELS` | `1`: chat-bots can use GitHub Models (`github:<publisher>/<model>`) on the GitHub token of the person who addresses them ([030](../decisions/030-github-models-op-eigen-account.md)); default off in the app, but `deploy.sh` sets `1` (Ralf, 30-11). The paying organisation is a project setting |
 | `TB_GITHUB_MODELS_URL` | Other GitHub Models endpoint than `https://models.github.ai/` (tests) |
 | `TB_GITHUB_HOSTS` | Extra GitHub hosts (GHE with data residency) as JSON, e.g. `{"ictgroup.ghe.com": {}}`; `api_url` and `models_url` default to `https://api.<host>/` and `https://models.<host>/`. People link such a host by pasting their own token (no GitHub App); its models are `github:<host>/<publisher>/<model>`; `deploy.sh` sets `{"ictgroup.ghe.com": {}}` |
-| `TB_COPILOT_CLI` | `1`: personal bots can use the owner's GitHub Copilot CLI (`copilot:<model>`), in the owner's own computer, with a device login per host ([033](../decisions/033-copilot-cli-voor-persoonlijke-bots.md)); default off in the app, but `deploy.sh` sets `1` (Ralf, 30-11). `TB_COPILOT_HOME` moves the login folder (tests) |
+| `TB_COPILOT_CLI` | `1`: personal bots can use the owner's GitHub Copilot CLI (`copilot:<model>`), in the owner's own computer, with a device login per host ([033](../decisions/033-copilot-cli-voor-persoonlijke-bots.md)); default off in the app, but `deploy.sh` and self-host compose enable it. Self-host: set `0` in `.env` to disable. `TB_COPILOT_HOME` moves the login folder (tests) |
+| `TB_CLAUDE_PERSONAL` | `1`: personal bots can use Claude Code on the owner's own Claude subscription (`claude:opus`, `claude:sonnet`, `claude:haiku`), in the owner's own computer, with a browser login or pasted `claude setup-token` and no AI Foundry ([038](../decisions/038-claude-op-eigen-abonnement-voor-persoonlijke-bots.md)); default off in the app, `deploy.sh` sets `1`. `TB_CLAUDE_PERSONAL_HOME` moves the login folder (tests) |
 | `TB_LLM_BASE_URL`, `TB_LLM_API_KEY`, `TB_MODELS` | OpenAI-compatible endpoint instead of Foundry (development, mock LLM) |
 | `TB_MCP_ALLOWED_ORIGINS` | Browser origins allowed on `/mcp` besides the app's own |
 | `TB_MCP_RATE_PER_MINUTE`, `TB_MCP_AUTH_FAILURES_PER_MINUTE`, `TB_MCP_WRITES_PER_MINUTE` | MCP limits: calls per key/grant (60), calls without a valid key per IP (10), `chat_post` per key/grant (10) |

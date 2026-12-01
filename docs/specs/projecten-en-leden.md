@@ -68,7 +68,7 @@ Bij de laatste eigenaar zijn deze knoppen uitgeschakeld ("Een project heeft alti
 - Bots krijgen in hun instructies het team (naam, handle, rol) en wie hen aanspreekt, en passen hun antwoord daarop aan.
 
 ### Projectinstellingen
-Instellingen bevat, in deze volgorde: Project (naam, omschrijving, **AGENTS.md**), Automatische @mention, Spraak, Coding-runs, Projectcomputer, Geheimen, MCP-servers, SSH (VS Code), Repo-koppeling, Leden en (eigenaars) Uitnodigingslinks. AGENTS.md zijn gedeelde instructies die elke bot van het project meekrijgt (afgekapt op 12.000 tekens in de prompt).
+Instellingen bevat, in deze volgorde: Project (naam, omschrijving), Automatische @mention, Spraak, Coding-runs, Projectcomputer, Geheimen, SSH (VS Code), Leden en (eigenaars) Uitnodigingslinks. De rest van wat bots meekrijgen staat onder **Context** (Instructies, Skills, Connectors, Kennis). AGENTS.md (Context › Instructies) zijn gedeelde instructies die elke bot van het project meekrijgt (afgekapt op 12.000 tekens in de prompt).
 
 ### Project archiveren
 Alleen een admin archiveert (Beheer → **Archiveren**, met bevestiging "Niemand kan er dan nog bij"):

@@ -1,4 +1,5 @@
-"""Chat settings (app/chat_notes.py): name, intent and notes; info; bots read intent and notes and append notes."""
+"""Chat settings: bots read the name, intent and notes, rename the chat and append notes."""
+import pytest
 from sqlmodel import Session
 
 from app import chat_notes, db, tools
@@ -56,6 +57,7 @@ def test_prompt_has_intent_and_newest_notes():
     p = chat_notes.prompt(chat)
     assert p.startswith("## This chat") and "Kosten bijhouden" in p and "you do not change it" in p
     assert "- regel 499" in p and "- regel 0\n" not in p and "older notes left out" in p
+    assert "Name: x." in p and "chat_rename" in p
     assert "no intent or notes yet" in chat_notes.prompt(db.Chat(project_id=1, name="x"))
 
 
@@ -88,3 +90,30 @@ def test_replacing_notes_asks_for_approval(login, agent_env):
     assert a.get(f"/api/chats/{chat}/settings").json()["notes"] == "samenvatting"
     with Session(db.get_engine()) as s:
         assert s.get(db.Chat, chat).notes_updated_by_bot is not None
+
+
+def test_bot_renames_the_chat_without_approval(login, agent_env):
+    (a,), pid, chat = setup_project(login, "a@ict.nl")
+    make_bot(a, pid)
+    assert tools.approval_policy("chat_rename", {}) == "never"
+    a.post(f"/api/chats/{chat}/messages", json={"content": "@dev " + tool("chat_rename", name="  Kosten   Azure ")})
+    assert "Kosten Azure" in wait_for(lambda: bot_texts(a, chat))[0]
+    assert not [m for m in messages(a, chat) if m["kind"] == "approval"]
+    assert a.get(f"/api/chats/{chat}/settings").json()["name"] == "Kosten Azure"
+    system = mock_llm.SEEN["requests"][-1]["messages"][0]["content"]
+    assert "Name: algemeen." in system
+    with Session(db.get_engine()) as s:
+        assert "Name: Kosten Azure." in chat_notes.prompt(s.get(db.Chat, chat))
+
+
+@pytest.mark.parametrize(("name", "archived", "error"), [
+    (" \n ", False, "naam is leeg"),
+    ("x" * (chat_notes.NAME_MAX + 1), False, "het maximum is 100"),
+    ("Nieuwe naam", True, "gearchiveerd"),
+])
+def test_rename_rejects_invalid_names_and_archived_chats(name, archived, error):
+    chat = db.Chat(project_id=1, name="oud", archived_at=db.now() if archived else None)
+    with Session(db.get_engine()) as s:
+        with pytest.raises(ValueError, match=error):
+            chat_notes.rename(s, chat, name)
+    assert chat.name == "oud"

@@ -311,3 +311,56 @@ def test_people_choose_which_chats_tab_the_screen_shows(login, fake):
     assert a.post(f"/api/projects/{pid}/screen/show", json={"key": None}).json() == {"shown": None}
     assert a.post(f"/api/projects/{pid}/screen/show", json={"key": "../x"}).status_code == 400
     assert login("y@ict.nl").post(f"/api/projects/{pid}/screen/show", json={"key": key}).status_code in (403, 404)
+
+
+# ---------------------------------------------------------------- the terminal
+
+def _terminal_fake(fake):
+    fake.typed = []
+
+    def terminal(project_id, user_id):
+        class Upstream:
+            async def __aenter__(self):
+                self.q = asyncio.Queue()
+                await self.q.put(b"$ ")
+                return self
+
+            async def __aexit__(self, *exc):
+                return False
+
+            def __aiter__(self):
+                return self
+
+            async def __anext__(self):
+                return await self.q.get()
+
+            async def send(self, data):
+                fake.typed.append(data)
+                await self.q.put(b"echo")
+        return Upstream()
+    fake.terminal = terminal
+
+
+def test_terminal_relays_keys_and_resizes_for_members_only(login, fake):
+    from app.api import terminal as terminal_api
+    terminal_api.get_sandbox = lambda: fake
+    _terminal_fake(fake)
+    (a,), pid, _ = setup_project(login, "a@ict.nl")
+    assert a.get(f"/api/projects/{pid}/terminal").json() == {"available": True}
+    url = f"/api/projects/{pid}/terminal/ws"
+    with a.websocket_connect(url, headers={"origin": "http://testserver"}) as ws:
+        assert ws.receive_bytes() == b"$ "
+        ws.send_text('{"resize":[100,30]}')
+        ws.receive_bytes()
+        ws.send_bytes(b"ls\r")
+        ws.receive_bytes()
+    assert fake.typed == ['{"resize":[100,30]}', b"ls\r"]
+    with pytest.raises(WebSocketDisconnect):
+        with a.websocket_connect(url, headers={"origin": "https://evil.example"}) as ws:
+            ws.receive_bytes()
+    for c in (login("y@ict.nl"), TestClient(a.app)):
+        with pytest.raises(WebSocketDisconnect):
+            with c.websocket_connect(url, headers={"origin": "http://testserver"}) as ws:
+                ws.receive_bytes()
+    fake.terminal = None
+    assert a.get(f"/api/projects/{pid}/terminal").json() == {"available": False}

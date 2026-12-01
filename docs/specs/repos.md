@@ -30,7 +30,7 @@ Een TeamBots-project kan gekoppeld worden aan een Azure DevOps-project of aan ee
 
 Een koppeling slaat geen token en geen installatie-id op: het is een toegestane lijst (provider, organisatie, project of repo's). Wie de koppeling maakte, doet er daarna niet meer toe; elke actie loopt met het token van wie op dat moment handelt.
 
-### Koppelen (Instellingen, *Repo-koppeling*)
+### Koppelen (Context › Connectors, *Repo-koppeling*)
 
 Alleen een eigenaar van het project koppelt, wijzigt of ontkoppelt; elk lid ziet de koppeling.
 
@@ -53,7 +53,7 @@ Alleen een eigenaar van het project koppelt, wijzigt of ontkoppelt; elk lid ziet
 
 ### GitHub-account koppelen (per persoon, één keer)
 
-1. *Koppel GitHub* staat in Instellingen (*Jouw GitHub-account*) en op de kaart die een bot in de chat zet als het token ontbreekt.
+1. *Koppel GitHub* staat in Context › Connectors (*Jouw GitHub-account*) en op de kaart die een bot in de chat zet als het token ontbreekt.
 2. `GET /auth/github/login?next=…` (alleen ingelogd, maximaal 10 per IP per minuut) zet een versleutelde cookie met `state`, `next` en het TeamBots-gebruikers-id (10 minuten geldig) en stuurt door naar GitHub.
 3. De persoon logt op github.com in met het account dat daar in de browser actief is en geeft toestemming. Gebruikt een organisatie SAML SSO, dan telt die organisatie alleen mee als er bij het koppelen een actieve SSO-sessie is.
 4. `GET /auth/github/callback` controleert `state` en dat het dezelfde TeamBots-gebruiker is, wisselt de code in, vraagt `GET /user` op voor de login en bewaart het refresh token versleuteld (of, als de App geen verlopende tokens gebruikt, het access token zelf). Het access token blijft alleen in het geheugen (8 uur, min een minuut).
@@ -115,9 +115,9 @@ Clone, fetch en push draaien niet in de shell van de bot maar in een aparte work
 
 Wat de bot op GitHub mag, is altijd het kleinste van drie dingen: de repo zit in de installatie van de App, de permissies van de App staan de actie toe (Contents en Pull requests lezen en schrijven, Metadata lezen), en het GitHub-account van de aanspreker heeft die rechten zelf (eigenaar, collaborator, basisrechten van de organisatie, team of rol). Iemand met alleen lezen kan via een bot clonen maar niet pushen ([1801], [1811]).
 
-### Controles in Instellingen
+### Controles in Context › Connectors
 
-- **Werkt de koppeling nog voor mij?** Bij het openen van Instellingen roept de app `GET /api/projects/{id}/scm/check` aan: `check_link` met het eigen token. Niet bereikbaar (App verwijderd, repo uit de selectie, geen toegang) geeft een waarschuwing; geen geldig token geeft `ok: null` met `relogin`.
+- **Werkt de koppeling nog voor mij?** Bij het openen van Context › Connectors roept de app `GET /api/projects/{id}/scm/check` aan: `check_link` met het eigen token. Niet bereikbaar (App verwijderd, repo uit de selectie, geen toegang) geeft een waarschuwing; geen geldig token geeft `ok: null` met `relogin`.
 - **Kunnen alle leden erbij?** `GET /api/projects/{id}/scm/members-check` doet dezelfde controle voor elk lid met diens eigen opgeslagen token, alleen lezend (de lijst projecten of repo's), parallel. In *Leden* krijgt een lid zonder toegang het label *geen repo-toegang* met de reden; zonder geldig token *repo-toegang onbekend* ("Moet (opnieuw) inloggen in TeamBots en GitHub koppelen …"). Leden met toegang krijgen geen label. Elk lid mag dit opvragen.
 
 ## Regels en randgevallen

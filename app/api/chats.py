@@ -51,6 +51,11 @@ class DeliverableIn(BaseModel):
     sort: int | None = None
 
 
+class ResultCommentsIn(BaseModel):
+    bot_id: int
+    content: str
+
+
 class WorkItemIn(BaseModel):
     ref: str  # AB#123, 123, repo#12 or the item's link
 
@@ -479,6 +484,33 @@ async def add_deliverable(chat_id: int, body: DeliverableIn, user: db.User = Dep
                           session: Session = Depends(db.get_session)):
     c, p = access.member_chat(session, user, chat_id)
     return await _save(session, c, user, body)
+
+
+@router.post("/chats/{chat_id}/deliverables/{deliverable_id}/process-comments")
+async def process_result_comments(chat_id: int, deliverable_id: int, body: ResultCommentsIn,
+                                   user: db.User = Depends(current_user), session: Session = Depends(db.get_session)):
+    c, p = access.member_chat(session, user, chat_id)
+    if c.archived_at is not None:
+        raise HTTPException(409, "Deze chat is gearchiveerd")
+    try:
+        result = deliverables.by_id(session, c.id, deliverable_id)
+    except LookupError as e:
+        raise HTTPException(404, str(e))
+    if result.kind != "file" or not result.path.lower().endswith(".md"):
+        raise HTTPException(400, "Alleen markdown-resultaten hebben opmerkingen")
+    bot = session.get(db.Bot, body.bot_id)
+    if bot is None or bot.project_id != p.id or bot.deleted_at is not None or not access.may_use_bot(bot, user.id):
+        raise HTTPException(404, "Bot niet gevonden")
+    if deliverables.repo_of(result.path) and not bot.scm_enabled:
+        raise HTTPException(400, "Kies een bot met repo-toegang")
+    if not body.content.strip():
+        raise HTTPException(400, "Lege opdracht")
+    message = agent.add_message(session, p.id, chat_id=c.id, author_user_id=user.id, kind="text",
+                                content=f"@{bot.handle} {body.content.strip()}",
+                                meta={"deliverable_id": result.id})
+    # Quoted remarks may name other bots; only the explicitly chosen bot should start.
+    agent.start_turn(session, p, bot, message)
+    return agent.message_out(session, message)
 
 
 @router.put("/chats/{chat_id}/deliverables/{deliverable_id}")

@@ -339,7 +339,7 @@ def _team_section(members: list[tuple[db.User, db.Membership]]) -> str:
 
 
 def _system_prompt(session: Session, bot: db.Bot, project: db.Project, requester: db.User,
-                   task_owner: db.User | None = None, chat_id: int | None = None) -> str:
+                   task_owner: db.User | None = None, chat_id: int | None = None, skills_section: str = "") -> str:
     members = people.team(session, project.id)
     owner = task_owner or requester
     handle = next((m.handle for u, m in members if u.id == owner.id), "")
@@ -356,6 +356,8 @@ def _system_prompt(session: Session, bot: db.Bot, project: db.Project, requester
         if len(md) > AGENTS_MD_LIMIT:
             md = md[:AGENTS_MD_LIMIT] + f"\n... (AGENTS.md ingekort, {len(project.agents_md)} tekens)"
         parts.append("## Project instructions (AGENTS.md)\n" + md)
+    if skills_section:
+        parts.append(skills_section)
     from .scm.tools import scm_prompt
     scm = scm_prompt(bot, project)
     if scm:
@@ -373,6 +375,16 @@ def _system_prompt(session: Session, bot: db.Bot, project: db.Project, requester
     now = datetime.now(ZoneInfo(config.TIMEZONE))
     parts.append(f"Current date and time: {now:%A %d %B %Y %H:%M} ({config.TIMEZONE}).")
     return "\n\n".join(parts)
+
+
+async def skills_prompt(session: Session, ctx: tools.TurnContext) -> str:
+    """## Skills (name and description of the bot's skills) and the full text of skills asked for with @skill:NAME
+    in the message that started the turn."""
+    from . import skills
+    mine = await skills.bot_skills(session, ctx.sandbox, ctx.bot)
+    trigger = session.get(db.Message, ctx.turn.trigger_message_id) if ctx.turn.trigger_message_id else None
+    asked = await skills.mentioned(ctx.sandbox, ctx.project.id, trigger.content if trigger else "", mine)
+    return skills.prompt_section(mine) + (f"\n\n{asked}" if asked else "")
 
 
 def via_label(m: db.Message) -> str:
@@ -591,7 +603,7 @@ async def _run_locked(session: Session, turn: db.Turn, bot: db.Bot, chat: db.Cha
     if project.archived_at is not None:
         _finish(session, turn, "stopped")
         return
-    slot = bot.kind == "coding" and bot.engine != "copilot"  # Copilot runs in its owner's own computer
+    slot = bot.kind == "coding" and bot.engine not in db.PERSONAL_ENGINES  # those run in their owner's own computer
     try:
         if slot:
             waiting = time.monotonic()
@@ -623,9 +635,11 @@ async def _run_started(session: Session, turn: db.Turn, bot: db.Bot, chat: db.Ch
     session.add(project)
     session.commit()
     _publish_turn(project.id, turn)
+    from . import knowledge
+    await knowledge.restore(project.id, requester.id if requester else None)
     try:
         from . import coding
-        runner = coding.run if bot.kind == "coding" or bot.engine == "copilot" else _loop
+        runner = coding.run if bot.kind == "coding" or bot.engine in db.PERSONAL_ENGINES else _loop
         status = await runner(session, tools.TurnContext(turn, bot, chat, project, requester, get_sandbox(),
                                                         task_owner(session, turn)),
                               cancel)
@@ -646,11 +660,13 @@ async def _run_started(session: Session, turn: db.Turn, bot: db.Bot, chat: db.Ch
     except Exception:
         log.exception("could not check the results after turn %s", turn_id)
     _finish(session, turn, status)
+    knowledge.schedule(project.id, requester.id if requester else None)
 
 
 async def _loop(session: Session, ctx: tools.TurnContext, cancel: asyncio.Event) -> str:
     params = llm.model_params(ctx.bot.model)
-    system = _system_prompt(session, ctx.bot, ctx.project, ctx.requester, ctx.task_owner, ctx.chat.id)
+    system = _system_prompt(session, ctx.bot, ctx.project, ctx.requester, ctx.task_owner, ctx.chat.id,
+                            await skills_prompt(session, ctx))
     if ctx.turn.resumes:
         system += "\n\n" + resume_note(session, ctx.turn)
     budget = params.context_tokens - REPLY_RESERVE_TOKENS - len(system) // 4

@@ -1,6 +1,7 @@
 """Linking a project to a source-control project of one of the providers in app/scm/base.py."""
 import asyncio
 
+import httpx
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 from sqlmodel import Session, select
@@ -8,9 +9,35 @@ from sqlmodel import Session, select
 from .. import access, auth, config, db, events, people
 from ..auth import current_user
 from ..scm.base import all_providers, get_provider
-from ..scm.github import AppNotInstalled
+from ..scm.github import AppNotInstalled, GitHubAppRequired
+from ..scm import file_prs
+from ..workitems import LinkError
+from .docs import REPO_DOC
+from ..deliverables import clean_path
 
 router = APIRouter(prefix="/api")
+
+
+@router.get("/projects/{project_id}/scm/file-prs")
+async def file_pull_requests(project_id: int, path: str, user: db.User = Depends(current_user),
+                             session: Session = Depends(db.get_session)):
+    p = access.member_project(session, user, project_id)
+    try:
+        match = REPO_DOC.fullmatch(clean_path(path))
+        if not match:
+            raise ValueError("Kies een bestand onder repos/<repo>/")
+        if not p.scm_provider:
+            raise ValueError("Dit project heeft geen repo-koppeling")
+        async with asyncio.timeout(25):
+            return await file_prs.for_file(p, user.id, match[1], match[2])
+    except auth.ReloginRequired:
+        raise HTTPException(401, "relogin")
+    except LinkError as e:
+        raise HTTPException(502, f"Kon de open PR's niet volledig controleren: {e}")
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    except (RuntimeError, httpx.HTTPError, TimeoutError) as e:
+        raise HTTPException(502, f"Kon de open PR's niet volledig controleren: {e or 'time-out'}")
 
 
 class LinkIn(BaseModel):
@@ -28,7 +55,7 @@ async def _projects(provider: str, user: db.User, org: str) -> list[str]:
         return await p.list_projects(user.id, org)
     except auth.ReloginRequired:
         raise HTTPException(401, "relogin")
-    except AppNotInstalled as e:  # the UI then offers to install the app there
+    except (AppNotInstalled, GitHubAppRequired) as e:
         raise HTTPException(409, str(e))
     except ValueError as e:
         raise HTTPException(400, str(e))
@@ -60,6 +87,8 @@ async def github_accounts(user: db.User = Depends(current_user)):
         return await get_provider("github").accounts(user.id)
     except auth.ReloginRequired:
         raise HTTPException(401, "relogin")
+    except GitHubAppRequired as e:
+        raise HTTPException(409, str(e))
     except Exception as e:
         raise HTTPException(502, f"Kon de GitHub-installaties niet ophalen: {e}")
 

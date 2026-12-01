@@ -25,6 +25,30 @@ def test_coding_bot_needs_a_claude_model(login, claude_models):
     assert a.patch(f"/api/bots/{coder}", json={"model": "gpt-4o"}).status_code == 400
 
 
+def test_opencode_project_bot_model_selection_and_engine_switch(login, claude_models):
+    from app import db
+    from sqlmodel import select
+    (a,), pid, chat = setup_project(login, "a@ict.nl")
+    r = a.post(f"/api/projects/{pid}/bots", json={
+        "name": "OpenCoder", "model": "gpt-4o", "kind": "coding", "engine": "opencode"})
+    assert r.status_code == 200 and r.json()["engine"] == "opencode"
+    coder = r.json()["id"]
+    assert a.patch(f"/api/bots/{coder}", json={"model": "claude-sonnet-5-5"}).json()["engine"] == "opencode"
+    with db.Session(db.get_engine()) as s:
+        s.add(db.CodingSession(bot_id=coder, chat_id=chat, session_id="ses_old"))
+        s.commit()
+    assert a.patch(f"/api/bots/{coder}", json={"engine": "claude-code"}).json()["engine"] == "claude-code"
+    with db.Session(db.get_engine()) as s:
+        assert s.exec(select(db.CodingSession).where(db.CodingSession.bot_id == coder)).all() == []
+    assert a.patch(f"/api/bots/{coder}", json={"model": "gpt-4o"}).status_code == 400
+    assert a.patch(f"/api/bots/{coder}", json={"model": "gpt-4o", "engine": "opencode"}).status_code == 200
+    for data in ({"kind": "chat", "engine": "opencode"},
+                 {"kind": "coding", "engine": "opencode", "personal": True},
+                 {"kind": "coding", "engine": "opencode", "model": "unknown"}):
+        body = {"name": "Invalid", "model": "gpt-4o", **data}
+        assert a.post(f"/api/projects/{pid}/bots", json=body).status_code == 400
+
+
 def test_only_admins_set_project_memory(login, monkeypatch):
     from app.sandbox.local import LocalSandbox
     calls = []
@@ -130,6 +154,7 @@ info = {"prompt": prompt, "resume": opt("--resume"), "model": opt("--model"),
         "mcp_url": mcp["url"], "mcp_auth": mcp["headers"]["Authorization"].startswith("Bearer tbt_"),
         "foundry": os.environ.get("CLAUDE_CODE_USE_FOUNDRY"), "base": os.environ.get("ANTHROPIC_FOUNDRY_BASE_URL"),
         "key": os.environ.get("ANTHROPIC_FOUNDRY_API_KEY", "")[:4], "system": "Team" in opt("--append-system-prompt"),
+        "skills": "## Skills" in opt("--append-system-prompt") and "teambots MCP tool use_skill" in opt("--append-system-prompt"),
         "conf": conf, "sid": sid, "tasks": os.environ.get("CLAUDE_CODE_ENABLE_TODO_TOOLS"),
         "mcp_timeout": os.environ.get("MCP_TOOL_TIMEOUT"),
         "chat": os.environ.get("TB_CHAT_ID"), "handle": os.environ.get("TB_BOT_HANDLE"),
@@ -171,7 +196,7 @@ def test_coding_bot_runs_claude_code_and_resumes(login, fake_claude, tmp_path):
     first = _result(wait_for(lambda: bot_texts(a, chat))[0])
     assert "maak een README" in first["prompt"] and first["resume"] is None and first["model"] == "claude-opus-5-5"
     assert first["prompt_tool"] == "mcp__teambots__approve" and not first["skip"]
-    assert first["mcp_url"].endswith(":8091/mcp") and first["mcp_auth"] and first["system"]
+    assert first["mcp_url"].endswith(":8091/mcp") and first["mcp_auth"] and first["system"] and first["skills"]
     assert first["tasks"] == "1"
     assert int(first["mcp_timeout"]) >= 60 * 60 * 1000  # waiting for a person's approval must not time out
     assert first["foundry"] == "1" and first["base"].endswith(":8091/anthropic") and first["key"] == "tbt_"

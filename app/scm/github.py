@@ -27,6 +27,10 @@ class AppNotInstalled(ValueError):
     """The TeamBots GitHub App is not installed on this account or organisation (or the person cannot see it)."""
 
 
+class GitHubAppRequired(ValueError):
+    """The configured OAuth application cannot access GitHub App installations."""
+
+
 def _api() -> str:
     return os.environ.get("TB_GITHUB_API_URL", "https://api.github.com/").rstrip("/") + "/"
 
@@ -93,6 +97,10 @@ class GitHubProvider(ScmProvider):
 
     async def _get(self, user_id: int, path: str) -> dict:
         status, text = await self._request(user_id, "GET", path, None)
+        if status == 403 and "access token authorized to a GitHub App" in text:
+            raise GitHubAppRequired(
+                "De server gebruikt een GitHub OAuth App, maar repo-koppelingen vereisen een GitHub App. "
+                "Laat de beheerder de GitHub App-client-id en het bijbehorende client-secret instellen.")
         if status != 200:
             raise RuntimeError(f"GitHub gaf HTTP {status}")
         return json.loads(text)

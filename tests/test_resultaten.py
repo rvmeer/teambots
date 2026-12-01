@@ -142,3 +142,52 @@ def test_old_database_with_one_result_per_chat_is_migrated(tmp_path, monkeypatch
 
 def test_tool_policy_unchanged():
     assert tools.approval_policy("deliverable_set", {}) == "default"
+
+
+def test_process_result_comments_starts_only_chosen_bot_in_result_chat(login, agent_env):
+    (a, b), pid, chat = setup_project(login, "a@ict.nl", "b@ict.nl")
+    chosen = make_bot(a, pid, "Chosen")
+    other = make_bot(a, pid, "Other")
+    _write(pid, "reports/plan.md", b"# Plan")
+    rid = a.post(f"/api/chats/{chat}/deliverables", json={"title": "Plan", "path": "reports/plan.md"}).json()["id"]
+    url = f"/api/chats/{chat}/deliverables/{rid}/process-comments"
+    r = b.post(url, json={"bot_id": chosen["id"], "content": "Verwerk: @other mist een grafiek; "
+                         + tool("read_file", path="reports/plan.md")})
+    assert r.status_code == 200, r.text
+    assert r.json()["content"].startswith("@chosen Verwerk: @other")
+    wait_for(lambda: bot_texts(a, chat))
+    turns = a.get(f"/api/chats/{chat}/turns").json()
+    assert len(turns) == 1 and turns[0]["bot_id"] == chosen["id"] != other["id"]
+    assert turns[0]["requested_by"] == b.get("/api/me").json()["id"]
+    assert b.post(url, json={"bot_id": chosen["id"], "content": " "}).status_code == 400
+    assert login("c@ict.nl").post(url, json={"bot_id": chosen["id"], "content": "x"}).status_code == 404
+    second_chat = a.post(f"/api/projects/{pid}/chats", json={"name": "ander"}).json()["id"]
+    assert a.post(f"/api/chats/{second_chat}/deliverables/{rid}/process-comments",
+                  json={"bot_id": chosen["id"], "content": "x"}).status_code == 404
+    a.post(f"/api/chats/{chat}/archive")
+    assert a.post(url, json={"bot_id": chosen["id"], "content": "x"}).status_code == 409
+
+
+def test_process_result_comments_checks_repo_access_and_bot_scope(login, monkeypatch):
+    from app import agent
+    (a,), pid, chat = setup_project(login, "a@ict.nl")
+    bot = make_bot(a, pid)
+    rid = a.post(f"/api/chats/{chat}/deliverables", json={"title": "Plan", "path": "repos/app/plan.md"}).json()["id"]
+    url = f"/api/chats/{chat}/deliverables/{rid}/process-comments"
+    monkeypatch.setattr(agent, "start_turn", lambda *args: None)
+    assert a.post(url, json={"bot_id": bot["id"], "content": "verwerk"}).status_code == 400
+    with Session(db.get_engine()) as s:
+        row = s.get(db.Bot, bot["id"])
+        row.scm_enabled = True
+        s.add(row)
+        s.commit()
+    assert a.post(url, json={"bot_id": bot["id"], "content": "verwerk via een PR"}).status_code == 200
+    (b,), other_pid, _ = setup_project(login, "b@ict.nl")
+    other = make_bot(b, other_pid)
+    assert a.post(url, json={"bot_id": other["id"], "content": "x"}).status_code == 404
+    with Session(db.get_engine()) as s:
+        row = s.get(db.Bot, bot["id"])
+        row.owner_user_id = b.get("/api/me").json()["id"]
+        s.add(row)
+        s.commit()
+    assert a.post(url, json={"bot_id": bot["id"], "content": "x"}).status_code == 404

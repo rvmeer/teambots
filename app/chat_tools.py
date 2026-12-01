@@ -9,7 +9,7 @@ from sqlmodel import Session, select
 from . import db
 
 CHAT_TOOLS = {"list_chats", "read_chat", "post_chat", "request_secret", "schedule_create", "schedule_list",
-              "schedule_delete", "deliverable_set", "chat_notes_append", "chat_notes_set"}
+              "schedule_delete", "deliverable_set", "chat_notes_append", "chat_notes_set", "chat_rename"}
 POST_LIMIT = 20_000  # characters per posted message
 DEFAULT_MESSAGES = 40
 MAX_MESSAGES = 200
@@ -84,6 +84,9 @@ CHAT_DEFINITIONS = [
     _fn("chat_notes_set", "Replace all notes of this chat, e.g. to tidy them into a summary. Asks the person you work "
         "for to approve. To add something, use chat_notes_append instead.",
         {"text": {"type": "string", "description": "the new notes (markdown, max 20000 characters)"}}, ["text"]),
+    _fn("chat_rename", "Rename this chat: its name is its subject, shown in the chat list and in your prompt. Use it "
+        "when the subject has changed or the name no longer fits. Keep it short and descriptive.",
+        {"name": {"type": "string", "description": "the new name (max 100 characters)"}}, ["name"]),
 ]
 
 
@@ -243,6 +246,14 @@ def execute_chat(ctx, name: str, args: dict) -> str | None:
             return request_secret(session, ctx, args)
         if name.startswith("schedule_"):
             return _schedule_tool(session, ctx, name, args)
+        if name == "chat_rename":
+            from . import chat_notes, events
+            chat = session.get(db.Chat, ctx.chat.id)
+            chat_notes.rename(session, chat, args.get("name", ""))
+            session.commit()
+            events.publish(chat.project_id, {"type": "chats"})
+            chat_notes.changed(chat)
+            return f"chat heet nu: {chat.name}"
         if name in ("chat_notes_append", "chat_notes_set"):
             from . import chat_notes
             chat = session.get(db.Chat, ctx.chat.id)

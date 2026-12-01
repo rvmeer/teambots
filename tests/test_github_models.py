@@ -90,10 +90,10 @@ def test_github_models_only_in_personal_bots(login, ghm):
     r = a.post(f"/api/projects/{pid}/bots", json={"name": "Shared", "model": "github:openai/gpt-4.1"})
     assert r.status_code == 400 and "persoonlijke bot" in r.json()["detail"]
     r = a.post(f"/api/projects/{pid}/bots", json={"name": "Mine", "model": "gpt-4o", "personal": True})
-    assert r.status_code == 400 and "Copilot-model" in r.json()["detail"]
+    assert r.status_code == 400 and "Claude-model van je eigen account" in r.json()["detail"]
     r = a.post(f"/api/projects/{pid}/bots", json={"name": "Code", "model": "github:openai/gpt-4.1",
                                                   "kind": "coding", "personal": True})
-    assert r.status_code == 400 and "copilot:" in r.json()["detail"]  # a personal coding bot runs on Copilot
+    assert r.status_code == 400 and "copilot:" in r.json()["detail"]  # a personal coding bot: Copilot or Claude
     r = b.post(f"/api/projects/{pid}/bots", json={"name": "Other", "model": "github:openai/gpt-4.1",
                                                   "personal": True})
     assert r.status_code == 400 and "GitHub-account" in r.json()["detail"]  # b has no GitHub link

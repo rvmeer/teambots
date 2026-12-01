@@ -47,7 +47,7 @@ async function api(path, opts = {}) {
   try { data = await r.json(); } catch (e) { data = null; }
   if (!r.ok) {
     const msg = data && data.detail ? (typeof data.detail === 'string' ? data.detail : JSON.stringify(data.detail)) : `HTTP ${r.status}`;
-    const err = new Error(msg); err.status = r.status; throw err;
+    const err = new Error(msg); err.status = r.status; err.detail = data && data.detail; throw err;
   }
   return data;
 }
@@ -410,6 +410,8 @@ async function openChat(chatId) {
 function connectEvents(projectId) {
   if (S.es) S.es.close();
   S.screenOn = false;
+  S.terminalOk = false;
+  api(`/api/projects/${projectId}/terminal`).then((t) => { if (S.project?.id === projectId && S.terminalOk !== !!t.available) { S.terminalOk = !!t.available; renderSide(); } }).catch(() => {});
   const es = new EventSource(`/api/projects/${projectId}/events`);
   S.es = es;
   let opened = false;
@@ -457,6 +459,7 @@ function setDraft(chatId, text) {
 function onEvent(e) {
   if (e.type === 'turn') trackBusy(e.turn);
   docOnEvent(e); // documents and their remarks (docs.js)
+  if (S.view === 'results' && ['doc', 'doc_comments', 'files'].includes(e.type)) resultsRefreshSoon();
   if (e.type === 'message' && e.chat_id === S.chatId) {
     if (!S.messages.some((m) => m.id === e.message.id)) {
       const near = nearBottom();
@@ -483,12 +486,18 @@ function onEvent(e) {
     if (c && c.unread) { c.unread = 0; renderSide(); syncUnread(); }
   } else if (['bots', 'chats', 'project', 'members'].includes(e.type)) {
     guard(refreshProject)();
+  } else if (e.type === 'skills' && S.view === 'context' && S.ctx === 'skills' && !document.querySelector('dialog.skilldlg')) {
+    guard(renderSkills)();
+  } else if (e.type === 'schedules' && S.view === 'planned') {
+    guard(renderPlanned)();
   } else if (e.type === 'secrets' && S.view === 'settings' && !document.querySelector('#secrets form')) {
     guard(renderSecrets)();
-  } else if (e.type === 'mcp_servers' && S.view === 'settings' && !document.querySelector('#mcpservers form')) {
+  } else if (e.type === 'mcp_servers' && S.view === 'context' && S.ctx === 'connectors' && !document.querySelector('#mcpservers form')) {
     guard(renderMcpServers)(S.project?.role === 'owner');
   } else if (e.type === 'ssh_keys' && S.view === 'settings' && !document.querySelector('#sshkeys form')) {
     guard(renderSshKeys)(S.project?.role === 'owner');
+  } else if (e.type === 'terminal') {
+    if (e.open && e.user) toast(`${e.user} heeft een terminal open`);
   } else if (e.type === 'screen') {
     if (S.screenOn !== !!e.on) { S.screenOn = !!e.on; renderSide(); }
     if (S.screenView) S.screenView(!!e.on);
@@ -587,6 +596,8 @@ function urlOf() {
       if (FILES.open) q.set('open', FILES.open);
     } else if (S.view === 'docs') { q.set('view', 'docs'); if (D.cur) q.set('doc', D.cur); }
     else if (S.view === 'settings') q.set('view', 'settings');
+    else if (S.view === 'context') { q.set('view', 'context'); q.set('tab', S.ctx); }
+    else if (S.view === 'planned') q.set('view', 'planned');
     else if (S.view === 'results' && S.resultsChat) { q.set('chat', S.resultsChat); q.set('view', 'results'); }
   }
   const s = q.toString();
@@ -596,7 +607,7 @@ function urlOf() {
 function pageTitle() {
   const chat = S.view === 'chat' && S.project && chatById(S.chatId);
   const rchat = S.view === 'results' && S.project && chatById(S.resultsChat);
-  const what = rchat ? `Resultaten · # ${rchat.name}` : chat ? `# ${chat.name}` : { files: 'Bestanden', docs: D.cur ? D.cur.split('/').pop() : 'Documenten', settings: 'Instellingen', admin: 'Beheer', overview: 'Overzicht' }[S.view];
+  const what = rchat ? `Resultaten · # ${rchat.name}` : chat ? `# ${chat.name}` : { files: 'Bestanden', docs: D.cur ? D.cur.split('/').pop() : 'Documenten', settings: 'Instellingen', context: `Context · ${CTX_TABS[S.ctx] ? CTX_TABS[S.ctx][1] : ''}`, planned: 'Gepland', admin: 'Beheer', overview: 'Overzicht' }[S.view];
   return [what, S.view === 'overview' ? S.overviewName : S.view !== 'admin' && S.project && S.project.name, 'TeamBots'].filter(Boolean).join(' · ');
 }
 
@@ -654,7 +665,7 @@ async function applyUrl(qs) {
     if (!pid) { try { pid = Number(localStorage.getItem('tb_project')) || null; } catch (e) {} }
     if (!known(pid)) { if (S.project) { S.project = null; S.view = 'empty'; if (S.es) { S.es.close(); S.es = null; } } render(); return; }
     const chat = Number(qs.get('chat')) || null;
-    const toChat = !['files', 'docs', 'settings', 'results'].includes(view);
+    const toChat = !['files', 'docs', 'settings', 'context', 'planned', 'results'].includes(view);
     if (!S.project || S.project.id !== pid) await openProject(pid, toChat ? chat : null, { chat: toChat });
     if (view === 'files') {
       const open = qs.get('open');
@@ -663,8 +674,19 @@ async function applyUrl(qs) {
       await showFiles();
     } else if (view === 'docs') {
       const doc = qs.get('doc');
-      try { if (doc) await openDoc(doc); else await showDocs(); } catch (e) { toast(`${doc}: ${e.message}`, true); await showDocs(); }
+      try {
+        if (doc) {
+          await openDoc(doc, Number(qs.get('line')) || null);
+          if (qs.get('thread')) {
+            await docLoadComments(doc);
+            const thread = document.querySelector(`.dthr[data-thread="${Number(qs.get('thread'))}"]`);
+            if (thread) thread.scrollIntoView({ block: 'center' });
+          }
+        } else await showDocs();
+      } catch (e) { toast(`${doc}: ${e.message}`, true); await showDocs(); }
     } else if (view === 'settings') { S.view = 'settings'; render(); }
+    else if (view === 'context') { S.view = 'context'; S.ctx = CTX_TABS[qs.get('tab')] ? qs.get('tab') : 'instructies'; render(); }
+    else if (view === 'planned') { S.view = 'planned'; render(); }
     else if (view === 'results' && chat && chatById(chat)) { S.view = 'results'; S.resultsChat = chat; render(); }
     else {
       const target = chat && chatById(chat) ? chat : (S.view === 'chat' && S.chatId) || firstChatId();
@@ -910,7 +932,18 @@ function buildSide() {
     settings.onclick = () => { closeSide(true); navStart(); S.view = 'settings'; render(); };
     const screen = h(`<div class="item"><span class="lead">▣</span><span class="grow">Scherm</span>${S.screenOn ? '<span class="screendot" title="Het scherm staat aan"></span>' : ''}</div>`);
     screen.onclick = () => { closeSide(true); openScreen(); };
-    sc.append(docs, files, screen, settings);
+    const term = h(`<div class="item"><span class="lead">&gt;_</span><span class="grow">Terminal</span></div>`);
+    term.onclick = () => { closeSide(true); openTerminal(); };
+    sc.append(docs, files, screen, ...(S.terminalOk ? [term] : []), settings);
+    sc.append(h(`<div class="sec">Context</div>`));
+    for (const [tab, [icon, label]] of Object.entries(CTX_TABS)) {
+      const it = h(`<div class="item ${S.view === 'context' && S.ctx === tab ? 'on' : ''}"><span class="lead">${icon}</span><span class="grow">${label}</span></div>`);
+      it.onclick = () => { closeSide(true); navStart(); S.view = 'context'; S.ctx = tab; render(); };
+      sc.append(it);
+    }
+    const planned = h(`<div class="item ${S.view === 'planned' ? 'on' : ''}"><span class="lead">🕒</span><span class="grow">Gepland</span></div>`);
+    planned.onclick = () => { closeSide(true); navStart(); S.view = 'planned'; render(); };
+    sc.append(planned);
     if (S.project.role === 'owner') {
       const ov = h(`<div class="item ${S.view === 'overview' && S.overviewId === S.project.id ? 'on' : ''}"><span class="lead">∑</span><span class="grow">Overzicht</span></div>`);
       ov.onclick = guard(() => { closeSide(true); return showOverview(S.project.id); });
@@ -1013,7 +1046,7 @@ function closeSide(navigating = false) {
 function renderTop() {
   const top = $('#top');
   const chat = S.project && S.project.chats.find((c) => c.id === S.chatId);
-  const titles = { chat: chat ? `# ${chat.name}${chat.archived ? ' (gearchiveerd)' : ''}` : '', files: 'Bestanden', docs: 'Documenten', settings: 'Instellingen', admin: 'Beheer', overview: 'Overzicht', empty: '' };
+  const titles = { chat: chat ? `# ${chat.name}${chat.archived ? ' (gearchiveerd)' : ''}` : '', files: 'Bestanden', docs: 'Documenten', settings: 'Instellingen', context: `Context · ${CTX_TABS[S.ctx] ? CTX_TABS[S.ctx][1] : ''}`, planned: 'Gepland', admin: 'Beheer', overview: 'Overzicht', empty: '' };
   top.innerHTML = `<button class="ib" id="menuBtn" title="Menu">☰</button>
     <span class="title">${esc(titles[S.view] || '')}</span>
     ${S.view === 'chat' && chat ? deliverableChip(chat) + workItemChips(chat) : ''}
@@ -1360,6 +1393,8 @@ function renderView() {
   if (S.view === 'files') return; // filled by showFiles
   if (S.view === 'admin' || S.view === 'overview') return; // filled by showAdmin / showOverview
   if (S.view === 'settings') { renderSettings(); return; }
+  if (S.view === 'context') { renderContext(); return; }
+  if (S.view === 'planned') { guard(renderPlanned)(); return; }
   if (S.view === 'results') { guard(renderResults)(); return; }
   col.innerHTML = `<div class="empty"><img class="logo" src="/static/icon.svg" alt="" style="width:52px;height:52px">
     <h1>${S.projects.length ? 'Kies een project' : 'Welkom bij TeamBots'}</h1>
@@ -1906,14 +1941,16 @@ async function botDialog(bot) {
     S.models = S.models.filter((m) => m.format !== 'Copilot').concat(own);
   } catch (e) { /* keep the list without a login */ }
   const kind = bot ? bot.kind : 'chat';
-  // A personal bot (besluiten 031, 033) runs on your own account: a GitHub model, or the Copilot CLI (also for coding).
-  // A project bot runs on the project's Foundry; its coding bots on Claude Code.
-  const own = (m) => m.format === 'GitHub' || m.format === 'Copilot';
+  // A personal bot (besluiten 031, 033, 038) runs on your own account: a GitHub model, the Copilot CLI or Claude Code
+  // on your own Claude subscription (both also for coding). Project coding bots run Claude Code or OpenCode on Foundry.
+  let engine = bot && bot.engine === 'opencode' ? 'opencode' : 'claude-code';
+  const own = (m) => m.format === 'GitHub' || m.format === 'Copilot' || m.format === 'Claude';
   const canPersonal = S.models.some(own);
   const modelsFor = (k, personal) => {
     const list = S.models.filter((m) => own(m) === personal
-      && (k !== 'coding' || m.format === (personal ? 'Copilot' : 'Anthropic'))).map((m) => m.name);
-    if (bot && bot.model && !list.includes(bot.model)) list.unshift(bot.model);
+      && (k !== 'coding' || (personal ? ['Copilot', 'Claude'].includes(m.format)
+        : engine === 'opencode' ? ['Anthropic', 'OpenAI'].includes(m.format) : m.format === 'Anthropic'))).map((m) => m.name);
+    if (bot && bot.model && !list.includes(bot.model) && !S.models.some((m) => m.name === bot.model)) list.unshift(bot.model);
     return list;
   };
   const opt = (m, sel) => `<option ${sel === m ? 'selected' : ''}>${esc(m)}</option>`;
@@ -1930,7 +1967,7 @@ async function botDialog(bot) {
   };
   const modelHint = (personal) => {
     if (!personal) return 'Deployments in AI Foundry tandi-openai, betaald door het project.';
-    let text = 'Van je eigen account: github:… via GitHub Models, copilot:… via de Copilot CLI (log in bij Instellingen → Copilot).';
+    let text = 'Van je eigen account: github:… via GitHub Models, copilot:… via de Copilot CLI (log in bij Instellingen → Copilot), claude:… via je Claude-abonnement (log in bij Instellingen → Claude).';
     if (S.models.some((m) => m.group === 'extra')) text += ' Overige modellen van je abonnement: Copilot biedt deze niet in zijn eigen keuzelijst aan.';
     if (S.models.some((m) => m.group === 'default')) text += ' Standaard, nog niet ingelogd: dit is geen bevestiging dat deze modellen voor jou werken. Log eerst in om je abonnementsmodellen op te halen.';
     return text;
@@ -1944,21 +1981,27 @@ async function botDialog(bot) {
     <label class="field"><span>Soort</span><select name="kind" ${bot ? 'disabled' : ''}>
       <option value="chat" ${kind === 'chat' ? 'selected' : ''}>Chatbot</option>
       <option value="coding" ${kind === 'coding' ? 'selected' : ''}>Coding-bot</option></select>
-      <small>Een coding-bot werkt zelfstandig in /workspace: als projectbot met Claude Code op de projectcomputer, als persoonlijke bot met jouw GitHub Copilot in je eigen computer. De soort ligt vast na het aanmaken.</small></label>
-    ${bot ? (personal0 ? '<p class="muted">Persoonlijke bot: alleen jij ziet, stelt in en spreekt hem aan; hij draait op je eigen GitHub-account. Anderen zien zijn antwoorden in de chat.</p>' : '')
+      <small>Een coding-bot werkt zelfstandig in /workspace: als projectbot met Claude Code of OpenCode op de projectcomputer, als persoonlijke bot met jouw GitHub Copilot of je eigen Claude-abonnement in je eigen computer. De soort ligt vast na het aanmaken.</small></label>
+    ${bot ? (personal0 ? '<p class="muted">Persoonlijke bot: alleen jij ziet, stelt in en spreekt hem aan; hij draait op je eigen account (GitHub, Copilot of Claude). Anderen zien zijn antwoorden in de chat.</p>' : '')
       : `<label class="check ${canPersonal ? '' : 'off'}"><input type="checkbox" name="personal" ${canPersonal ? '' : 'disabled'}><span>Persoonlijke bot
-      <small>${canPersonal ? 'Alleen voor jou, op je eigen GitHub-account en kosten (GitHub-modellen of Copilot). Anderen zien zijn antwoorden in de chat, maar kunnen hem niet aanspreken of instellen.' : 'Koppel eerst GitHub of log in bij Copilot (Instellingen) om een persoonlijke bot op je eigen account te maken.'}</small></span></label>`}
+      <small>${canPersonal ? 'Alleen voor jou, op je eigen account en kosten (GitHub-modellen, Copilot of je Claude-abonnement). Anderen zien zijn antwoorden in de chat, maar kunnen hem niet aanspreken of instellen.' : 'Koppel eerst GitHub (Context › Connectors) of log in bij Copilot of Claude (Instellingen) om een persoonlijke bot op je eigen account te maken.'}</small></span></label>`}
+    <label class="field" data-engine ${kind === 'coding' && !personal0 ? '' : 'hidden'}><span>Coding-engine</span><select name="engine">
+      <option value="claude-code" ${engine === 'claude-code' ? 'selected' : ''}>Claude Code</option>
+      <option value="opencode" ${engine === 'opencode' ? 'selected' : ''}>OpenCode</option></select>
+      <small>OpenCode gebruikt Claude- en GPT-deployments uit AI Foundry. Wisselen start een nieuwe agentsessie.</small></label>
     <label class="field"><span>Model</span><select name="model">${options(kind, personal0)}</select>
       <small data-modelhint>${modelHint(personal0)}</small></label>
     <label class="field"><span>Instructies</span><textarea name="instructions" rows="5">${esc(bot ? bot.instructions : '')}</textarea></label>
     <label class="check"><input type="checkbox" name="auto_approve" ${bot && bot.auto_approve ? 'checked' : ''}><span>Commando's automatisch goedkeuren
       <small>Terminal-commando's en het schrijven van bestanden vragen dan geen goedkeuring. Dit geldt niet voor pushes en andere wijzigingen in de repo's: die vragen om goedkeuring van wie de bot aanspreekt.</small></span></label>
     <label class="check ${linked ? '' : 'off'}"><input type="checkbox" name="scm_enabled" ${repoOn ? 'checked' : ''} ${linked ? '' : 'disabled'}><span>Repo's gebruiken
-      <small>${linked ? `De bot werkt in ${esc(scm.org)} / ${esc(scm.project)} (${esc(scm.label || scm.provider)}), altijd namens wie hem aanspreekt.` : 'Dit project heeft geen repo-koppeling (Instellingen).'}</small></span></label>
+      <small>${linked ? `De bot werkt in ${esc(scm.org)} / ${esc(scm.project)} (${esc(scm.label || scm.provider)}), altijd namens wie hem aanspreekt.` : 'Dit project heeft geen repo-koppeling (Context › Connectors).'}</small></span></label>
     ${bot ? `<label class="check"><input type="checkbox" name="disabled" ${bot.disabled ? 'checked' : ''}><span>Bot uitzetten
       <small>Een bot die uit staat reageert niet op @${esc(bot.handle)}, wordt niet gekozen bij automatisch noemen en start niet via andere bots of geplande opdrachten. Instellingen en geschiedenis blijven bewaard.</small></span></label>` : ''}
     ${bot ? `<label class="check"><input type="checkbox" name="push_auto" ${bot.my_push_auto ? 'checked' : ''}><span>Mijn pushes naar feature-branches automatisch toestaan
       <small>Alleen voor jou: pusht deze bot in jouw opdracht naar een feature-branch, dan vraagt hij niet om je goedkeuring. Pushes naar main en master en andere wijzigingen in de repo's vragen wel om goedkeuring.</small></span></label>` : ''}
+    <div class="field"><span>Skills</span><div class="skillpick" data-skills><small>Laden…</small></div>
+      <small>Stappenplannen van dit project (Context › Skills). De bot ziet van zijn skills de naam en beschrijving en laadt de stappen als hij ze nodig heeft.</small></div>
     ${bot ? '<div class="rowbtns"><button type="button" class="btn sm danger" data-del>Bot verwijderen</button></div>' : ''}`, {
     ok: bot ? 'Opslaan' : 'Aanmaken',
     onOk: async (dl) => {
@@ -1969,9 +2012,15 @@ async function botDialog(bot) {
       };
       if (bot) body.disabled = dl.querySelector('[name=disabled]').checked;
       if (!bot) { body.kind = dl.querySelector('[name=kind]').value; body.personal = !!(dl.querySelector('[name=personal]') || {}).checked; }
+      if (dl.querySelector('[name=kind]').value === 'coding' && !(bot ? bot.personal : body.personal)) {
+        body.engine = dl.querySelector('[name=engine]').value;
+      }
       if (!body.model) throw new Error('Kies een model');
-      if (bot) await api(`/api/bots/${bot.id}`, { method: 'PATCH', body });
-      else await api(`/api/projects/${S.project.id}/bots`, { method: 'POST', body });
+      const saved = bot ? await api(`/api/bots/${bot.id}`, { method: 'PATCH', body })
+        : await api(`/api/projects/${S.project.id}/bots`, { method: 'POST', body });
+      const picked = dl.querySelector('[data-skills]').dataset.loaded
+        ? [...dl.querySelectorAll('[data-skills] input:checked')].map((i) => i.value) : null;
+      if (picked && (bot || picked.length)) await api(`/api/bots/${saved.id}/skills`, { method: 'PUT', body: { skills: picked } });
       const pushAuto = dl.querySelector('[name=push_auto]');
       if (bot && pushAuto && pushAuto.checked !== !!bot.my_push_auto) {
         await api(`/api/bots/${bot.id}/push-auto`, { method: 'PUT', body: { enabled: pushAuto.checked } });
@@ -1979,20 +2028,37 @@ async function botDialog(bot) {
       await refreshProject();
     },
   });
+  guard(fillSkillPick)(d.querySelector('[data-skills]'), bot);
   const kindSel = d.querySelector('[name=kind]'); const modelSel = d.querySelector('[name=model]');
   const personalCb = d.querySelector('[name=personal]');
+  const engineSel = d.querySelector('[name=engine]');
   const refill = () => {
     const personal = personalCb ? personalCb.checked : personal0;
+    const previous = modelSel.value;
+    engine = engineSel.value;
+    d.querySelector('[data-engine]').hidden = kindSel.value !== 'coding' || personal;
     modelSel.innerHTML = options(kindSel.value, personal);
+    if ([...modelSel.options].some((o) => o.value === previous)) modelSel.value = previous;
     d.querySelector('[data-modelhint]').textContent = modelHint(personal);
   };
   kindSel.onchange = refill;
+  engineSel.onchange = refill;
   if (personalCb) personalCb.onchange = refill;
   const del = d.querySelector('[data-del]');
   if (del) del.onclick = guard(async () => {
     if (!confirm(`Bot ${bot.name} verwijderen? Zijn berichten blijven staan.`)) return;
     await api(`/api/bots/${bot.id}`, { method: 'DELETE' }); d.close(); await refreshProject();
   });
+}
+
+// The checkboxes in the bot dialog: every skill of the project, ticked when the bot has it. A new bot starts without.
+async function fillSkillPick(box, bot) {
+  const [all, mine] = await Promise.all([api(`/api/projects/${S.project.id}/skills`),
+    bot ? api(`/api/bots/${bot.id}/skills`) : Promise.resolve({ skills: [] })]);
+  box.innerHTML = all.length ? all.map((s) => `<label class="check"><input type="checkbox" value="${esc(s.name)}" ${mine.skills.includes(s.name) ? 'checked' : ''}>
+    <span><code>${esc(s.name)}</code><small>${esc(s.description || '(geen beschrijving)')}</small></span></label>`).join('')
+    : '<div class="none">Dit project heeft nog geen skills.</div>';
+  box.dataset.loaded = '1';
 }
 
 // ---------------------------------------------------------------- draw.io
@@ -2080,6 +2146,59 @@ async function openScreen() {
   overlay = overlayOpened(close); // browser back closes the screen
   try { const st = await api(`/api/projects/${pid}/screen`); viewer = st.viewer !== false; show(st.on); }
   catch (e) { msg(e.message || 'De projectcomputer reageerde niet.'); }
+}
+
+// A terminal in the project computer (app/api/terminal.py): xterm.js (/xterm/) over a websocket the app only opens for
+// project members. It is a tmux session per person, so closing the tab or losing the connection keeps it running.
+async function openTerminal() {
+  if (!S.project) return;
+  const pid = S.project.id;
+  const d = h(`<dialog class="dlg screen" aria-label="Terminal van de projectcomputer">
+    <div class="screenbar"><span class="title">Terminal</span><span class="sub grow">${esc(S.project.name)}</span>
+      <button class="ib" data-act="close" title="Sluiten">✕</button></div>
+    <div class="screenview"><div class="termview"></div></div></dialog>`);
+  document.body.append(d);
+  const view = d.querySelector('.termview');
+  const msg = (text) => { view.innerHTML = `<div class="screenmsg muted">${esc(text)}</div>`; };
+  let ws = null, term = null, fit = null, closed = false, ro = null, timer = null, overlay = null;
+  const close = () => { closed = true; clearTimeout(timer); if (ro) ro.disconnect(); if (ws) ws.close(); if (term) term.dispose(); d.close(); d.remove(); overlayClosed(overlay); };
+  d.querySelector('[data-act=close]').onclick = close;
+  d.addEventListener('cancel', (ev) => { ev.preventDefault(); close(); });
+  d.showModal();
+  overlay = overlayOpened(close);
+  let Terminal, FitAddon;
+  try {
+    ({ Terminal } = await import('/xterm/xterm/lib/xterm.mjs'));
+    ({ FitAddon } = await import('/xterm/addon-fit/lib/addon-fit.mjs'));
+  } catch (e) { msg('De terminal ontbreekt in deze installatie.'); return; }
+  if (closed) return;
+  if (!document.getElementById('xterm-css')) document.head.append(Object.assign(document.createElement('link'), { id: 'xterm-css', rel: 'stylesheet', href: '/xterm/xterm/css/xterm.css' }));
+  term = new Terminal({ cursorBlink: true, fontSize: 14, fontFamily: 'ui-monospace, Menlo, Consolas, monospace', scrollback: 5000 });
+  fit = new FitAddon();
+  term.loadAddon(fit);
+  view.innerHTML = '';
+  term.open(view);
+  const enc = new TextEncoder();
+  const sendSize = () => { if (ws && ws.readyState === 1) ws.send(JSON.stringify({ resize: [term.cols, term.rows] })); };
+  term.onData((data) => { if (ws && ws.readyState === 1) ws.send(enc.encode(data)); });
+  term.onBinary((data) => { if (ws && ws.readyState === 1) ws.send(Uint8Array.from(data, (c) => c.charCodeAt(0))); });
+  term.onResize(sendSize);
+  ro = new ResizeObserver(() => { try { fit.fit(); } catch (e) { /* not visible yet */ } });
+  ro.observe(view);
+  const connect = () => {
+    ws = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/api/projects/${pid}/terminal/ws`);
+    ws.binaryType = 'arraybuffer';
+    ws.onopen = () => { fit.fit(); sendSize(); term.focus(); };
+    ws.onmessage = (ev) => term.write(new Uint8Array(ev.data));
+    ws.onclose = (ev) => {
+      if (closed) return;
+      if (ev.code === 1008 || ev.code === 1011) { msg('Geen toegang tot de terminal, of deze computer heeft er geen.'); return; }
+      term.write('\r\n\x1b[33m[verbinding verbroken, opnieuw verbinden…]\x1b[0m\r\n');
+      timer = setTimeout(connect, 2000);
+    };
+  };
+  fit.fit();
+  connect();
 }
 
 // The self-hosted draw.io editor (/drawio/, docker-compose.yml) in embed mode, in an iframe over the page.
@@ -2264,7 +2383,7 @@ async function showFiles(path, fallback = false) {
   syncUrl();
   const col = $('#col');
   col.innerHTML = `<div class="page files"><h1>Bestanden</h1>
-    <p class="muted">De hele /workspace van de projectcomputer, alleen lezen. Je begint in de worktree van deze chat; via het pad ga je omhoog naar de andere worktrees en mappen.</p>
+    <p class="muted">De hele /workspace van de projectcomputer. HTML en CSV kun je hier bewerken; markdown open je in Documenten. Repobestanden wijzigen via een PR. Je begint in de worktree van deze chat; via het pad ga je naar andere mappen.</p>
     <h2>Worktrees</h2><div id="wtl"></div>
     <h2>Map</h2><div class="crumbs" id="crumbs"></div><div id="wtinfo"></div>
     <label class="hidtog"><input type="checkbox" id="hid" ${FILES.hidden ? 'checked' : ''}> Verborgen mappen tonen (.git, node_modules, …)</label>
@@ -2355,11 +2474,13 @@ async function showFileIn(el, path) {
   const base = `/api/projects/${S.project.id}/tree/file?path=${encodeURIComponent(path)}`;
   const box = h(`<div class="fview"><div class="rowbtns"><button class="btn sm" id="fclose">Terug naar de map</button>
     ${/\.md$/i.test(path) ? '<button class="btn sm primary" id="fdoc">Bewerken en opmerkingen</button>' : ''}
+    ${/\.(html?|csv)$/i.test(path) && !path.startsWith('repos/') ? '<button class="btn sm" id="fsource">Bron bewerken</button>' : ''}
     <a class="btn sm" href="${base}&download=1">Downloaden</a>
     <button class="btn sm" id="fres" title="Maak dit het resultaat van een chat">🎯 Aan chat hangen</button>${resultChatTags(path)}</div><div class="fbody"><div class="spin"></div></div></div>`);
   el.append(box);
   box.querySelector('#fclose').onclick = () => { FILES.open = null; guard(showFiles)(); };
   const fdoc = box.querySelector('#fdoc'); if (fdoc) fdoc.onclick = () => guard(openDoc)(path);
+  const fsource = box.querySelector('#fsource'); if (fsource) fsource.onclick = guard(() => openTextSource(path));
   box.querySelector('#fres').onclick = () => attachResultDialog(path);
   const body = box.querySelector('.fbody');
   const r = await fetch(base, { credentials: 'same-origin' });
@@ -2371,6 +2492,37 @@ async function showFileIn(el, path) {
   else { let d = `HTTP ${r.status}`; try { d = (await r.json()).detail || d; } catch (e) { /* no JSON */ } body.replaceChildren(h(`<div class="none">${esc(d)}</div>`)); }
 }
 
+async function openTextSource(path) {
+  const pid = S.project.id;
+  const url = `/api/projects/${pid}/tree/file?path=${encodeURIComponent(path)}`;
+  const res = await fetch(url, { credentials: 'same-origin', cache: 'no-store' });
+  if (!res.ok) {
+    const data = await res.json();
+    throw new Error(data.detail || `HTTP ${res.status}`);
+  }
+  const version = res.headers.get('X-Content-Version');
+  if (!(res.headers.get('Content-Type') || '').startsWith('text/plain') || !version) throw new Error('Geen bewerkbaar tekstbestand');
+  const text = await res.text();
+  let saved = false;
+  const d = dialog(`Bron bewerken · ${path.split('/').pop()}`, `
+    <label class="field"><span>${esc(path)}</span><textarea name="source" rows="20" class="mono" spellcheck="false">${esc(text)}</textarea></label>
+    <p class="muted small">Opslaan controleert of een bot of collega het bestand intussen heeft gewijzigd.</p>`, {
+    onOk: async (dlg) => {
+      await api(url, { method: 'PUT', body: { text: dlg.querySelector('[name=source]').value, base_version: version } });
+      saved = true; toast('Opgeslagen');
+      if (S.project?.id === pid && S.view === 'results') resultsRefreshSoon();
+      else if (S.project?.id === pid && S.view === 'files') await showFiles();
+    },
+  });
+  const dirty = () => !saved && d.querySelector('[name=source]').value !== text;
+  const mayClose = () => !dirty() || confirm('Er zijn niet-opgeslagen wijzigingen. Toch sluiten?');
+  d.querySelector('[data-x]').onclick = () => { if (mayClose()) d.close(); };
+  d.addEventListener('cancel', (ev) => { if (!mayClose()) ev.preventDefault(); });
+  const leaving = (ev) => { if (dirty()) { ev.preventDefault(); ev.returnValue = ''; } };
+  window.addEventListener('beforeunload', leaving);
+  d.addEventListener('close', () => window.removeEventListener('beforeunload', leaving), { once: true });
+}
+
 function renderSettings() {
   const p = S.project; const owner = p.role === 'owner';
   const col = $('#col');
@@ -2378,41 +2530,269 @@ function renderSettings() {
     <form id="pform"><h2>Project</h2>
       <label class="field"><span>Naam</span><input name="name" required value="${esc(p.name)}"></label>
       <label class="field"><span>Omschrijving</span><textarea name="description" rows="2">${esc(p.description)}</textarea></label>
-      <label class="field"><span>AGENTS.md</span><textarea name="agents_md" rows="10" class="mono">${esc(p.agents_md)}</textarea>
-        <small>Gedeelde instructies voor alle bots in dit project. Elk lid kan dit aanpassen.</small></label>
       <button class="btn primary">Opslaan</button></form>
     <h2>Automatische @mention <span class="beta">beta</span></h2><div id="automention"></div>
     <div id="githubmodels"></div>
     <div id="copilotlogin"></div>
+    <div id="claudelogin"></div>
     <h2>Spraak <span class="beta">beta</span></h2><p class="muted">${p.voice && p.voice.enabled
       ? 'Staat aan: met 🎙 naast 📎 in een chat praat je met een bot (GPT-Live).'
       : 'Staat uit. Een TeamBots-admin zet het per project aan via Beheer → Spraak (beta).'}${S.me.is_admin ? ' <a href="?view=admin">Naar Beheer</a>' : ''}</p>
     <h2>Coding-runs</h2><div id="coding"></div>
     <h2>Projectcomputer</h2><div id="computer"></div>
     <h2>Geheimen</h2><div id="secrets"></div>
-    <h2>MCP-servers</h2><div id="mcpservers"></div>
     <h2>SSH (VS Code) <span class="beta">beta</span></h2><div id="sshkeys"></div>
-    <h2>Repo-koppeling</h2><div id="scm"></div>
     <h2>Leden</h2><div id="members"></div>
     ${owner ? '<h2>Uitnodigingslinks</h2><div id="invites"></div><div class="rowbtns"><button class="btn" id="newInvite">Nieuwe link</button></div>' : ''}
   </div>`;
   $('#pform').onsubmit = guard(async (ev) => {
     ev.preventDefault();
     const f = ev.target;
-    await api(`/api/projects/${p.id}`, { method: 'PATCH', body: { name: f.name.value, description: f.description.value, agents_md: f.agents_md.value } });
+    await api(`/api/projects/${p.id}`, { method: 'PATCH', body: { name: f.name.value, description: f.description.value } });
     await loadProjects(); await refreshProject(); toast('Opgeslagen');
   });
   renderAutoMention(owner);
   renderGithubModels(owner);
   renderCopilotLogin();
+  renderClaudeLogin();
   renderCoding(owner);
   guard(renderComputer)();
   guard(renderSecrets)();
-  guard(renderMcpServers)(owner);
   guard(renderSshKeys)(owner);
-  renderScm(owner);
   guard(renderMembers)(owner);
   if (owner) { guard(renderInvites)(); $('#newInvite').onclick = guard(async () => { await api(`/api/projects/${p.id}/invites`, { method: 'POST' }); await renderInvites(); }); }
+}
+
+// Skills of the project (app/api/skills.py): /workspace/knowledge/skills/<name>/SKILL.md, one git commit per change.
+// Every member may create, change and delete them; which bots have a skill is chosen here or in the bot's dialog.
+async function renderSkills() {
+  const p = S.project;
+  const list = await api(`/api/projects/${p.id}/skills`);
+  const box = $('#skills'); if (!box || S.project !== p) return;
+  box.replaceChildren(h(`<small class="muted secnote">Stappenplannen voor taken die terugkomen, centraal voor het hele project in /workspace/knowledge/skills (git: elke wijziging is te zien en terug te draaien). Een bot gebruikt alleen de skills die hij heeft, en kan zelf skills maken en bijwerken. Met @skill:naam in een bericht geef je een skill direct mee.</small>`));
+  if (!list.length) box.append(h('<div class="none">Nog geen skills.</div>'));
+  for (const sk of list) {
+    const who = sk.bots.length ? sk.bots.map((b) => '@' + esc(b.handle)).join(', ') : 'geen bot';
+    const row = h(`<div class="li"><div class="tx"><code>${esc(sk.name)}</code>${sk.valid ? '' : ' <span class="beta">frontmatter onvolledig</span>'} <small>${esc(sk.description || '')}<br>${who}</small></div>
+      <div class="li-act"><button class="btn sm" data-e>Bewerken</button><button class="btn sm" data-h>Historie</button><button class="btn sm" data-m title="Meer">⋯</button></div></div>`);
+    row.querySelector('[data-e]').onclick = guard(() => skillDialog(sk.name));
+    row.querySelector('[data-h]').onclick = guard(() => skillHistory(sk.name));
+    row.querySelector('[data-m]').onclick = (ev) => { ev.stopPropagation(); popMenu(ev.currentTarget, [
+      ['Hernoemen', guard(() => renameSkillDialog(sk))],
+      ['Verwijderen', guard(async () => {
+        if (!confirm(`Skill ${sk.name} verwijderen? Hij verdwijnt bij alle bots; de historie blijft in git.`)) return;
+        await api(`/api/projects/${p.id}/skills/${encodeURIComponent(sk.name)}?base_version=${sk.version}`, { method: 'DELETE' });
+        toast('Verwijderd'); await renderSkills();
+      })]]); };
+    box.append(row);
+  }
+  const add = h('<div class="rowbtns"><button class="btn" type="button">Nieuwe skill</button></div>');
+  add.firstElementChild.onclick = guard(() => skillDialog(null));
+  box.append(add);
+}
+
+async function skillDialog(name) {
+  const p = S.project;
+  const sk = name ? await api(`/api/projects/${p.id}/skills/${encodeURIComponent(name)}`) : null;
+  const has = new Set((sk ? sk.bots : []).map((b) => b.id));
+  const bots = S.bots || [];
+  const d = dialog(sk ? `Skill ${sk.name}` : 'Nieuwe skill', `
+    ${sk ? '' : '<label class="field"><span>Naam</span><input name="name" required pattern="[a-z0-9][a-z0-9\\-]{0,62}" placeholder="deploy-teambots" autocapitalize="off" spellcheck="false"><small>Kleine letters, cijfers en -. Wordt skills/&lt;naam&gt;/SKILL.md.</small></label>'}
+    <label class="field"><span>Beschrijving</span><input name="description" required maxlength="300" value="${esc(sk ? sk.description : '')}"><small>Eén regel: wat de skill doet en wanneer een bot hem gebruikt. Dit ziet de bot altijd.</small></label>
+    <label class="field"><span>Stappen</span><textarea name="body" rows="14" class="mono">${esc(sk ? sk.body : '')}</textarea><small>Markdown. De bot laadt dit pas als hij de skill nodig heeft.</small></label>
+    <div class="field"><span>Bots met deze skill</span>${bots.length ? bots.map((b) => `<label class="check"><input type="checkbox" value="${b.id}" ${has.has(b.id) ? 'checked' : ''}><span>${esc(b.name)} <small>@${esc(b.handle)}</small></span></label>`).join('') : '<div class="none">Dit project heeft nog geen bots.</div>'}</div>`, {
+    ok: sk ? 'Opslaan' : 'Aanmaken',
+    onOk: async (dl) => {
+      const description = dl.querySelector('[name=description]').value; const body = dl.querySelector('[name=body]').value;
+      const picked = new Set([...dl.querySelectorAll('.field input[type=checkbox]:checked')].map((i) => Number(i.value)));
+      let skillName = name;
+      if (!sk) {
+        skillName = dl.querySelector('[name=name]').value.trim();
+        await api(`/api/projects/${p.id}/skills`, { method: 'POST', body: { name: skillName, description, body, bots: [...picked] } });
+      } else {
+        await saveSkill(sk, description, body);
+        for (const b of bots) {
+          if (picked.has(b.id) === has.has(b.id)) continue;
+          const cur = (await api(`/api/bots/${b.id}/skills`)).skills.filter((n) => n !== skillName);
+          await api(`/api/bots/${b.id}/skills`, { method: 'PUT', body: { skills: picked.has(b.id) ? [...cur, skillName] : cur } });
+        }
+      }
+      toast('Opgeslagen'); await renderSkills();
+    },
+  });
+  d.classList.add('skilldlg');
+}
+
+// Saving checks the version the editor started from; changed in the meantime: show who and what, and let the person
+// choose to overwrite it anyway.
+async function saveSkill(sk, description, body, force = false) {
+  const p = S.project;
+  try {
+    await api(`/api/projects/${p.id}/skills/${encodeURIComponent(sk.name)}`, { method: 'PUT', body: { description, body, base_version: sk.version, force } });
+  } catch (e) {
+    if (e.status !== 409 || !e.detail || typeof e.detail !== 'object') throw e;
+    const c = e.detail;
+    await new Promise((resolve, reject) => {
+      const cd = dialog('Skill is intussen gewijzigd', `<p>Gewijzigd door <b>${esc(c.author || 'iemand anders')}</b>${c.date ? ` (${esc(new Date(c.date).toLocaleString('nl-NL'))})` : ''}. Opslaan overschrijft die wijziging.</p>
+        <pre class="skilldiff">${esc(c.diff || '')}</pre>`, { ok: 'Toch opslaan', danger: true, onOk: async () => { await saveSkill(sk, description, body, true); resolve(); } });
+      cd.addEventListener('close', () => reject(new Error('Niet opgeslagen: de skill is intussen gewijzigd')));
+    });
+  }
+}
+
+function renameSkillDialog(sk) {
+  const p = S.project;
+  dialog(`Skill ${sk.name} hernoemen`, `<label class="field"><span>Nieuwe naam</span><input name="new_name" required pattern="[a-z0-9][a-z0-9\\-]{0,62}" value="${esc(sk.name)}" autocapitalize="off" spellcheck="false"><small>Bots met deze skill houden hem.</small></label>`, {
+    onOk: async (dl) => {
+      await api(`/api/projects/${p.id}/skills/${encodeURIComponent(sk.name)}/rename`, { method: 'POST', body: { new_name: dl.querySelector('[name=new_name]').value.trim(), base_version: sk.version } });
+      toast('Hernoemd'); await renderSkills();
+    },
+  });
+}
+
+async function skillHistory(name) {
+  const p = S.project;
+  const commits = await api(`/api/projects/${p.id}/skills/${encodeURIComponent(name)}/history`);
+  const d = dialog(`Historie van ${name}`, `<div class="skillhist">${commits.length ? commits.map((c) => `<div class="li"><div class="tx">${esc(c.message)}<small>${esc(c.author)} · ${esc(new Date(c.date).toLocaleString('nl-NL'))} · <code>${esc(c.sha)}</code></small></div>
+    <div class="li-act"><button type="button" class="btn sm" data-sha="${esc(c.sha)}">Wijziging</button></div></div>`).join('') : '<div class="none">Nog geen historie.</div>'}</div><pre class="skilldiff" hidden></pre>
+    <small class="muted">Terugdraaien: vraag een bot om <code>git -C /workspace/knowledge revert &lt;commit&gt;</code>, of bewerk de skill.</small>`);
+  const pre = d.querySelector('.skilldiff');
+  d.querySelectorAll('[data-sha]').forEach((b) => { b.onclick = guard(async () => {
+    const c = await api(`/api/projects/${p.id}/skills/${encodeURIComponent(name)}/history/${b.dataset.sha}`);
+    pre.textContent = c.diff || '(geen wijziging in dit bestand)'; pre.hidden = false;
+  }); });
+}
+
+// ---------------------------------------------------------------- Context (sidebar, under Project)
+// What a bot gets: instructions, skills, connectors and knowledge. Settings keeps only the management.
+const CTX_TABS = { instructies: ['≡', 'Instructies'], skills: ['✦', 'Skills'], connectors: ['⇄', 'Connectors'], kennis: ['❖', 'Kennis'] };
+
+function renderContext() {
+  const p = S.project; const owner = p.role === 'owner';
+  if (!CTX_TABS[S.ctx]) S.ctx = 'instructies';
+  const col = $('#col');
+  const intro = {
+    instructies: 'Wat alle bots van dit project altijd meekrijgen, en wat elke bot daarbovenop krijgt.',
+    skills: 'Stappenplannen voor taken die terugkomen. Een bot gebruikt alleen de skills die hij heeft.',
+    connectors: 'Waarmee bots buiten TeamBots werken: de repo van dit project en MCP-servers.',
+    kennis: 'Geheugen en profielen in /workspace/knowledge. Bots lezen en schrijven dit zelf ook.',
+  }[S.ctx];
+  const body = {
+    instructies: '<form id="ctxInstr"></form><h2>Instructies per bot</h2><div id="ctxBots"></div>',
+    skills: '<div id="skills"></div>',
+    connectors: '<h2>Repo-koppeling</h2><div id="scm"></div><h2>MCP-servers</h2><div id="mcpservers"></div>',
+    kennis: '<div id="knowledge"></div>',
+  }[S.ctx];
+  col.innerHTML = `<div class="page"><h1>${esc(CTX_TABS[S.ctx][1])}</h1><p class="muted">${esc(intro)}</p>${body}</div>`;
+  if (S.ctx === 'instructies') renderInstructions();
+  else if (S.ctx === 'skills') guard(renderSkills)();
+  else if (S.ctx === 'connectors') { renderScm(owner); guard(renderMcpServers)(owner); }
+  else guard(renderKnowledge)();
+}
+
+function renderInstructions() {
+  const p = S.project;
+  const f = $('#ctxInstr');
+  f.innerHTML = `<h2>AGENTS.md van het project</h2>
+    <label class="field"><textarea name="agents_md" rows="12" class="mono">${esc(p.agents_md)}</textarea>
+      <small>Gedeelde instructies voor alle bots in dit project. Elk lid kan dit aanpassen.</small></label>
+    <button class="btn primary">Opslaan</button>`;
+  f.onsubmit = guard(async (ev) => {
+    ev.preventDefault();
+    await api(`/api/projects/${p.id}`, { method: 'PATCH', body: { agents_md: f.agents_md.value } });
+    await loadProjects(); await refreshProject(); toast('Opgeslagen');
+  });
+  const box = $('#ctxBots');
+  const bots = S.bots.filter((b) => !b.deleted_at);
+  if (!bots.length) { box.append(h('<div class="none">Dit project heeft nog geen bots.</div>')); return; }
+  for (const b of bots) {
+    const text = (b.instructions || '').trim();
+    const row = h(`<div class="li"><div class="tx">${esc(b.name)} <span class="muted">@${esc(b.handle)}</span>
+      <small>${text ? esc(text.length > 140 ? text.slice(0, 140) + '…' : text) : 'Geen eigen instructies'}</small></div>
+      <div class="li-act"><button class="btn sm" type="button">Bewerken</button></div></div>`);
+    row.querySelector('button').onclick = () => botDialog(b);
+    box.append(row);
+  }
+}
+
+// memory/ and users/ of /workspace/knowledge (app/api/knowledge.py); every change is a git commit there.
+const KNOWLEDGE_AREAS = { memory: 'Geheugen', users: 'Profielen' };
+
+async function renderKnowledge() {
+  const p = S.project;
+  const files = await api(`/api/projects/${p.id}/knowledge`);
+  const box = $('#knowledge'); if (!box || S.project !== p) return;
+  box.replaceChildren();
+  for (const [area, label] of Object.entries(KNOWLEDGE_AREAS)) {
+    box.append(h(`<h2>${label}</h2>`));
+    const mine = files.filter((f) => f.path.startsWith(area + '/'));
+    if (!mine.length) box.append(h('<div class="none">Nog niets.</div>'));
+    for (const f of mine) {
+      const row = h(`<div class="li"><div class="tx"><code>${esc(f.path.slice(area.length + 1))}</code>
+        <small>${f.size} tekens · gewijzigd ${esc(new Date(f.mtime * 1000).toLocaleString('nl-NL'))}</small></div>
+        <div class="li-act"><button class="btn sm" type="button">Openen</button></div></div>`);
+      row.querySelector('button').onclick = guard(() => knowledgeDialog(f.path));
+      box.append(row);
+    }
+  }
+  const add = h('<div class="rowbtns"><button class="btn" type="button">Nieuw bestand</button></div>');
+  add.firstElementChild.onclick = () => knowledgeDialog(null);
+  box.append(add);
+}
+
+async function knowledgeDialog(path) {
+  const p = S.project;
+  const url = `/api/projects/${p.id}/knowledge/file?path=`;
+  const cur = path ? await api(url + encodeURIComponent(path)) : null;
+  const d = dialog(path ? path : 'Nieuw bestand', `
+    ${path ? '' : `<label class="field"><span>Map</span><select name="area">${Object.entries(KNOWLEDGE_AREAS).map(([k, v]) => `<option value="${k}">${v} (${k}/)</option>`).join('')}</select></label>
+    <label class="field"><span>Naam</span><input name="name" required pattern="[A-Za-z0-9][A-Za-z0-9._\\-]*\\.(md|txt)" placeholder="notities.md" autocapitalize="off" spellcheck="false"><small>Eindigt op .md of .txt.</small></label>`}
+    <label class="field"><span>Tekst</span><textarea name="text" rows="16" class="mono">${esc(cur ? cur.text : '')}</textarea></label>
+    ${path ? '<div class="rowbtns"><button type="button" class="btn danger" data-del>Verwijderen</button></div>' : ''}`, {
+    onOk: async (dl) => {
+      const target = path || `${dl.querySelector('[name=area]').value}/${dl.querySelector('[name=name]').value.trim()}`;
+      await api(url + encodeURIComponent(target), { method: 'PUT', body: { text: dl.querySelector('[name=text]').value, base_mtime: cur ? cur.mtime : null } });
+      toast('Opgeslagen'); await renderKnowledge();
+    } });
+  const del = d.querySelector('[data-del]');
+  if (del) del.onclick = guard(async () => {
+    if (!confirm(`${path} verwijderen? De historie blijft in git.`)) return;
+    await api(url + encodeURIComponent(path), { method: 'DELETE' });
+    d.close(); toast('Verwijderd'); await renderKnowledge();
+  });
+}
+
+// ---------------------------------------------------------------- Gepland (all planned tasks of the project)
+async function renderPlanned() {
+  const p = S.project;
+  const rows = await api(`/api/projects/${p.id}/schedules`);
+  const col = $('#col'); if (S.view !== 'planned' || S.project !== p) return;
+  col.innerHTML = `<div class="page"><h1>Gepland</h1>
+    <p class="muted">Alle geplande opdrachten van dit project. Een nieuwe plan je in een chat, via ⋯ › Instellingen › Gepland.</p><div id="plannedList"></div></div>`;
+  const box = $('#plannedList');
+  if (!rows.length) { box.append(h('<div class="none">Nog niets gepland.</div>')); return; }
+  for (const s of rows) {
+    const chat = chatById(s.chat_id);
+    const el = h(`<div class="sched ${s.enabled ? '' : 'off'}">
+      <div><b>@${esc(s.bot ? s.bot.handle : '?')}</b> · ${esc(s.cron ? s.description : `eenmalig ${s.run_at}`)}${s.enabled ? '' : ' · <i>uit</i>'}
+        · ${chat ? `<a href="#" data-chat>#${esc(chat.name)}</a>` : '<span class="muted">chat weg</span>'}</div>
+      <div class="muted small">${esc(s.content.length > 160 ? s.content.slice(0, 160) + '…' : s.content)}</div>
+      <div class="muted small">door ${esc(s.creator)}${s.enabled && s.upcoming.length ? ` · volgende: ${esc(s.upcoming.join(', '))}` : ''}${s.last_run_at ? ` · laatst: ${timeOf(s.last_run_at)} (${esc(s.last_status || '?')})` : ''}${s.note ? ` · ${esc(s.note)}` : ''}</div>
+      <div class="sched-act">
+        ${s.can_edit || (s.can_manage && s.enabled) ? `<button type="button" class="btn" data-a="toggle">${s.enabled ? 'Uitzetten' : 'Aanzetten'}</button>` : ''}
+        ${s.can_edit ? '<button type="button" class="btn" data-a="run">Nu draaien</button>' : ''}
+        ${s.can_manage ? '<button type="button" class="btn danger" data-a="del">Verwijderen</button>' : ''}
+      </div></div>`);
+    const link = el.querySelector('[data-chat]');
+    if (link) link.onclick = guard(async (ev) => { ev.preventDefault(); navStart(); await openChat(s.chat_id); });
+    el.querySelectorAll('[data-a]').forEach((b) => { b.onclick = guard(async () => {
+      if (b.dataset.a === 'toggle') await api(`/api/schedules/${s.id}`, { method: 'PATCH', body: { enabled: !s.enabled } });
+      if (b.dataset.a === 'run') { await api(`/api/schedules/${s.id}/run`, { method: 'POST' }); toast('Gestart'); }
+      if (b.dataset.a === 'del') { if (!confirm('Deze geplande opdracht verwijderen?')) return; await api(`/api/schedules/${s.id}`, { method: 'DELETE' }); }
+      await renderPlanned();
+    }); });
+    box.append(el);
+  }
 }
 
 // A message without @ gets one when the router model is sure enough; owner only, as each message costs a model call.
@@ -2479,6 +2859,81 @@ function renderCopilotLogin() {
       box.append(row);
     }
     if (waiting) copilotPoll = setTimeout(() => { if ($('#copilotlogin')) renderCopilotLogin(); }, 3000);
+  })();
+}
+
+// Claude Code on your own Claude subscription for personal bots (besluit 038), for yourself only: TeamBots starts
+// `claude setup-token` in your own computer; you sign in at claude.ai in your browser and paste the code shown there.
+let claudePoll = null;
+function renderClaudeLogin() {
+  const pid = S.project.id; const box = $('#claudelogin');
+  if (!box) return;
+  clearTimeout(claudePoll);
+  guard(async () => {
+    const x = await api(`/api/projects/${pid}/claude`);
+    if (x.state === 'off' || !$('#claudelogin') || S.project.id !== pid) { box.innerHTML = ''; return; }
+    box.innerHTML = '<h2>Claude (persoonlijke bots)</h2>';
+    let text; let btns = ''; let poll = false;
+    if (x.state === 'linked') {
+      text = 'Token opgeslagen: je persoonlijke bots met een claude:-model draaien op je eigen Claude-abonnement, in je eigen computer. De CLI controleert de geldigheid bij de eerstvolgende beurt.';
+      btns = '<button class="btn sm" data-out>Uitloggen</button>';
+    } else if (x.state === 'waiting') {
+      text = `1. Open <a href="${esc(x.url)}" target="_blank" rel="noopener">claude.ai</a> en log in met je eigen account.<br>2. Kopieer de code die claude.ai daarna toont en plak hem hier:
+        <form data-code class="row" style="margin-top:.4em"><input name="code" required autocomplete="off" placeholder="code van claude.ai" style="flex:1"><button class="btn sm primary">Versturen</button></form>`;
+      btns = '<button class="btn sm" data-out>Annuleren</button>';
+    } else if (x.state === 'checking') {
+      poll = true; text = 'Code wordt gecontroleerd…';
+    } else if (x.state === 'starting') {
+      poll = true; text = 'Inloggen wordt gestart…';
+    } else {
+      text = (x.state === 'failed' ? `Inloggen is niet gelukt; probeer het opnieuw.${x.detail ? ` <span class="mono">${esc(x.detail.slice(-160))}</span>` : ''} ` : 'Niet ingelogd. ')
+        + 'Je logt in via de browser op claude.ai (Pro of Max nodig); TeamBots krijgt je wachtwoord niet te zien.';
+      btns = '<button class="btn sm primary" data-in>Inloggen via browser</button>';
+    }
+    const row = h(`<div class="li"><div class="tx">claude.ai<small>${text}</small></div><div class="li-act">${btns}</div></div>`);
+    const inBtn = row.querySelector('[data-in]');
+    if (inBtn) inBtn.onclick = guard(async () => {
+      inBtn.disabled = true;
+      await api(`/api/projects/${pid}/claude/login`, { method: 'POST' });
+      renderClaudeLogin();
+    });
+    const outBtn = row.querySelector('[data-out]');
+    if (outBtn) outBtn.onclick = guard(async () => {
+      await api(`/api/projects/${pid}/claude/login`, { method: 'DELETE' });
+      renderClaudeLogin();
+    });
+    const form = row.querySelector('[data-code]');
+    if (form) form.onsubmit = guard(async (e) => {
+      e.preventDefault();
+      form.querySelector('button').disabled = true;
+      try {
+        await api(`/api/projects/${pid}/claude/login/code`, { method: 'POST', body: { code: form.querySelector('[name=code]').value } });
+      } finally { renderClaudeLogin(); }
+    });
+    box.append(row);
+    if (!['starting', 'waiting', 'checking'].includes(x.state)) {
+      const tokenForm = h(`<form data-claude-token>
+        <label class="field"><span>Eigen Claude setup-token</span>
+          <input name="token" type="password" required autocomplete="new-password" spellcheck="false" placeholder="sk-ant-oat…">
+          <small>Al getest op je eigen computer? Voer daar <code>claude setup-token</code> uit en plak het token hier, nooit in de chat of bij Geheimen.
+          Het blijft in jouw eigen container en geldt voor al je projecten. Gebruik alleen een abonnement en databeleid waarmee je bedrijfscode mag verwerken.</small></label>
+        <div class="rowbtns"><button class="btn sm primary">${x.state === 'linked' ? 'Token vervangen' : 'Token opslaan'}</button></div>
+        <p class="muted">Maak daarna een persoonlijke coding-bot met claude:opus of claude:sonnet. Azure Claude en Copilot blijven apart werken.</p>
+      </form>`);
+      tokenForm.onsubmit = guard(async (e) => {
+        e.preventDefault();
+        const input = tokenForm.querySelector('input'); const button = tokenForm.querySelector('button');
+        button.disabled = true;
+        try {
+          await api(`/api/projects/${pid}/claude/login/token`, { method: 'PUT', body: { token: input.value } });
+          input.value = '';
+          toast('Claude-token opgeslagen; de CLI controleert het bij de eerstvolgende beurt');
+          renderClaudeLogin();
+        } finally { button.disabled = false; }
+      });
+      box.append(tokenForm);
+    }
+    if (poll) claudePoll = setTimeout(() => { if ($('#claudelogin')) renderClaudeLogin(); }, 3000);
   })();
 }
 
@@ -2797,7 +3252,7 @@ function renderScm(owner) {
       f.org.onchange = load; load();
     };
     const github = () => {
-      const next = `/?project=${p.id}&view=settings&github=1`;
+      const next = `/?project=${p.id}&view=context&tab=connectors&github=1`;
       if (!gh.linked) {
         fields.innerHTML = `<div class="none">Koppel eerst je GitHub-account. De bots werken op GitHub namens wie ze aanspreekt.</div>
           <div class="rowbtns"><a class="btn" href="${esc(gh.login)}?next=${encodeURIComponent(next)}">Koppel GitHub</a></div>`;
@@ -2876,7 +3331,7 @@ function renderGithubAccount(box) {
   guard(async () => {
     const gh = (await api('/api/scm/providers')).find((x) => x.name === 'github');
     if (!gh) return;
-    const next = `/?project=${S.project.id}&view=settings&github=1`;
+    const next = `/?project=${S.project.id}&view=context&tab=connectors&github=1`;
     const linkUrl = `${esc(gh.login)}?next=${encodeURIComponent(next)}`;
     const as = gh.account ? `Gekoppeld als <b>@${esc(gh.account)}</b>` : 'Gekoppeld';
     const row = h(`<div class="li"><div class="tx">Jouw GitHub-account<small>${gh.linked ? `${as}: bots werken op GitHub namens dit account als jij ze aanspreekt, met de rechten die het daar heeft. Verkeerd account? Log op github.com eerst in met het goede en koppel opnieuw.` : 'Niet gekoppeld: bots kunnen op GitHub niets voor jou doen.'}</small></div>
@@ -3106,7 +3561,7 @@ async function showOverview(pid) {
     }
     if (c.per_model.length > 1) cost.append(h(`<div class="li"><div class="tx">Per model<small>${c.per_model.map((m) => `${esc(m.model)}: ${m.unpriced_calls === m.calls ? 'prijs onbekend' : usd(m.cost_usd)}`).join(' · ')}</small></div></div>`));
     if (c.per_month.length > 1) cost.append(h(`<div class="li"><div class="tx">Per maand<small>${c.per_month.map((m) => `${esc(m.month)}: ${usd(m.cost_usd)}`).join(' · ')}</small></div></div>`));
-    cost.append(h(`<p class="muted" style="font-size:12.5px">Schatting in USD tegen de lijstprijs per model; de factuur van de AI Foundry is leidend. Coding bots: het totaal dat Claude Code per run meldt.</p>`));
+    cost.append(h(`<p class="muted" style="font-size:12.5px">Schatting in USD tegen de lijstprijs per model; de factuur van de AI Foundry is leidend. Claude Code meldt een totaal per run; OpenCode wordt per modelaanroep geteld.</p>`));
   }
   const mem = $('#ovMembers');
   for (const m of o.members) mem.append(h(`<div class="li"><span class="av">${initials(m.name || m.email)}</span><div class="tx">${esc(m.name || m.email)}${m.role === 'owner' ? ' <span class="tag">eigenaar</span>' : ''}<small>${m.handle ? '@' + esc(m.handle) + ' · ' : ''}${esc(m.email)}</small></div></div>`));
@@ -3117,7 +3572,7 @@ async function showOverview(pid) {
   }
   const parts = ['ovRepos', 'ovRuns', 'ovIssues'];
   if (!p.scm_provider) {
-    for (const id of parts) $('#' + id).textContent = 'Dit project is niet gekoppeld aan Azure DevOps of GitHub (Instellingen, Repo\'s).';
+    for (const id of parts) $('#' + id).textContent = 'Dit project is niet gekoppeld aan Azure DevOps of GitHub (Context › Connectors).';
     return;
   }
   let scm;
@@ -3143,12 +3598,44 @@ async function showOverview(pid) {
 // All results of one chat, each as a card: a link opens the app, markdown is rendered, HTML (e.g. charts) runs in a
 // sandboxed iframe (the content endpoint sends CSP sandbox allow-scripts: no access to the session or the API),
 // images and .drawio (its PNG) are shown, csv becomes a table. Opened in its own tab from the chat menu.
+let resultsRender = 0;
+let resultsTimer = null;
+function resultsRefreshSoon() {
+  if (S.view !== 'results' || document.visibilityState !== 'visible') return;
+  clearTimeout(resultsTimer);
+  resultsTimer = setTimeout(() => { if (S.view === 'results') guard(renderResults)(); }, 200);
+}
+window.addEventListener('focus', resultsRefreshSoon);
+document.addEventListener('visibilitychange', resultsRefreshSoon);
+
+function resultEditor(r, pid) {
+  if (r.kind === 'url') return `<a class="btn sm primary" href="${esc(r.url)}" target="_blank" rel="noopener">Openen ↗</a>`;
+  const p = r.path;
+  if (r.repo) return `<a class="btn sm" href="${esc(resultFileUrl(pid, p))}" target="_blank" rel="noopener">Bekijken · wijzigen via PR ↗</a>`;
+  if (/\.md$/i.test(p)) return `<a class="btn sm" href="${esc(resultFileUrl(pid, p))}" target="_blank" rel="noopener">Bewerken en opmerkingen ↗</a>`;
+  if (/\.drawio$/i.test(p)) return `<button class="btn sm" data-drawio="/workspace/${esc(p)}">Bewerken in draw.io</button>`;
+  if (/\.(html?|csv)$/i.test(p)) return `<button class="btn sm" data-source="${esc(p)}">Bron bewerken</button>`;
+  return `<a class="btn sm" href="${esc(resultFileUrl(pid, p))}" target="_blank" rel="noopener">Openen in TeamBots ↗</a>`;
+}
+
+function resultFileUrl(pid, path, thread = null) {
+  const q = new URLSearchParams({ project: pid, view: /\.md$/i.test(path) ? 'docs' : 'files' });
+  if (/\.md$/i.test(path)) {
+    q.set('doc', path);
+    if (thread) { q.set('line', thread.line_start); q.set('thread', thread.id); }
+  } else q.set('open', path);
+  return `/?${q}`;
+}
+
 async function renderResults() {
+  const generation = ++resultsRender;
   const col = $('#col');
   const chat = chatById(S.resultsChat);
   if (!chat) { col.innerHTML = '<div class="empty"><p class="muted">Deze chat bestaat niet (meer).</p></div>'; return; }
+  const pid = S.project.id;
   const [st, rows] = await Promise.all([api(`/api/chats/${chat.id}/settings`), api(`/api/chats/${chat.id}/deliverables`)]);
-  if (S.view !== 'results' || S.resultsChat !== chat.id) return;
+  if (generation !== resultsRender || S.project?.id !== pid || S.view !== 'results' || S.resultsChat !== chat.id) return;
+  const scroll = $('#view').scrollTop;
   const last = rows.map((r) => (r.changed && r.changed.at) || r.updated_at).filter(Boolean).sort().pop();
   col.innerHTML = `<div class="results">
     <div class="reshead"><h1>Resultaten · # ${esc(chat.name)}</h1>
@@ -3156,11 +3643,77 @@ async function renderResults() {
       ${st.intent ? `<details class="intent"><summary>Intentie</summary><div class="md">${md(st.intent)}</div></details>` : ''}</div>
     ${rows.map((r) => `<section class="rescard" data-rid="${r.id}">
       <div class="reshd"><h2>🎯 ${esc(r.title)}</h2><span class="muted small">${esc(r.kind === 'url' ? r.url : r.path)}${r.changed ? ` · bijgewerkt door ${esc(r.changed.bot || r.changed.user || '?')} op ${esc(dateTimeOf(r.changed.at))}` : ''}</span>
-        ${r.kind === 'url' ? `<a class="btn sm primary" href="${esc(r.url)}" target="_blank" rel="noopener">Openen ↗</a>` : `<a class="btn sm" href="#" ${/\.drawio$/i.test(r.path) ? `data-drawio="/workspace/${esc(r.path)}"` : `data-wsfile="/workspace/${esc(r.path)}"`}>Openen in TeamBots</a>`}</div>
+        ${resultEditor(r, pid)}</div>
       ${r.brief ? `<details class="brief"><summary class="muted small">Opdracht</summary><div class="small">${md(r.brief)}</div></details>` : ''}
+      ${r.repo ? '<div class="resprs small" aria-live="polite">Open PR’s controleren…</div>' : ''}
+      ${r.kind === 'file' && /\.md$/i.test(r.path) ? '<div class="resreview small" aria-live="polite">Opmerkingen laden…</div>' : ''}
       <div class="resbody"><div class="spin"></div></div></section>`).join('') || `<div class="empty"><p class="muted">Deze chat heeft nog geen resultaten. Voeg er een toe via ⋯ → Instellingen, of vraag een bot.</p></div>`}
   </div>`;
-  for (const r of rows) guard(fillResult)(col.querySelector(`[data-rid="${r.id}"] .resbody`), chat, r);
+  $('#view').scrollTop = scroll;
+  col.querySelectorAll('[data-source]').forEach((b) => { b.onclick = guard(() => openTextSource(b.dataset.source)); });
+  for (const r of rows) {
+    const card = col.querySelector(`[data-rid="${r.id}"]`);
+    guard(fillResult)(card.querySelector('.resbody'), chat, r);
+    if (r.kind === 'file' && /\.md$/i.test(r.path)) fillResultReview(card.querySelector('.resreview'), pid, chat, r);
+    if (r.repo) fillResultPrs(card.querySelector('.resprs'), pid, r);
+  }
+}
+
+async function fillResultPrs(box, pid, r) {
+  try {
+    const prs = await api(`/api/projects/${pid}/scm/file-prs?path=${encodeURIComponent(r.path)}`, { allow401: true });
+    box.innerHTML = `<span class="muted">Repobestand · wijzigen via PR.</span> ${prs.length
+      ? prs.map((p) => `<a href="${esc(p.url)}" target="_blank" rel="noopener">PR ${p.id}: ${esc(p.title)}</a>`).join(' · ')
+      : '<span class="muted">Geen open PR die dit bestand wijzigt.</span>'}`;
+  } catch (e) { box.textContent = `Open PR's niet beschikbaar: ${e.message === 'relogin' ? 'meld je opnieuw aan bij de repo-provider' : e.message}`; }
+}
+
+const openResultThreads = (data) => data.threads.filter((t) => t.status === 'open');
+function latestResultRemark(threads) {
+  return threads.flatMap((t) => t.items.filter((i) => i.body).map((i) => ({ thread: t, item: i })))
+    .sort((a, b) => b.item.id - a.item.id)[0];
+}
+
+async function fillResultReview(box, pid, chat, r) {
+  try {
+    const data = await api(`/api/projects/${pid}/doc-comments?path=${encodeURIComponent(r.path)}`);
+    const threads = openResultThreads(data);
+    const latest = latestResultRemark(threads);
+    box.innerHTML = `<a class="tag" href="${esc(resultFileUrl(pid, r.path, latest?.thread))}" target="_blank" rel="noopener">💬 ${threads.length} open</a>
+      ${threads.length && !chat.archived ? '<button class="btn sm" data-process>Opmerkingen laten verwerken…</button>' : ''}
+      ${latest ? `<p>Laatste open opmerking · ${esc(latest.item.author.name)} · ${esc(dateTimeOf(latest.item.created_at))}<br>
+        <a href="${esc(resultFileUrl(pid, r.path, latest.thread))}" target="_blank" rel="noopener">${esc(latest.item.body.slice(0, 240))}</a></p>` : ''}`;
+    const process = box.querySelector('[data-process]');
+    if (process) process.onclick = guard(() => resultRemarksDialog(pid, chat, r));
+  } catch (e) { box.textContent = `Opmerkingen niet beschikbaar: ${e.message}`; }
+}
+
+function resultRemarksPrompt(r, threads) {
+  const remarks = threads.map((t) => `Opmerking #${t.id}, regels ${t.line_start}–${t.line_end}${t.quote ? `\nCitaat:\n${t.quote}` : ''}\n`
+    + t.items.filter((i) => i.body).map((i) => `${i.author.name}: ${i.body}`).join('\n')).join('\n\n');
+  return `Verwerk de onderstaande open opmerkingen in /workspace/${r.path}. Lees eerst de nieuwste bestandsversie en beperk je tot deze opmerkingen. `
+    + (r.repo ? 'Dit is een repobestand: werk uitsluitend in een eigen chat-worktree en branch en bied de wijziging via een PR aan; wijzig nooit de gedeelde clone. ' : '')
+    + `Schrijf daarna met chat_notes_append kort in de notities wat er veranderde. Laat opmerkingen open voor menselijke controle.\n\n${remarks}`;
+}
+
+async function resultRemarksDialog(pid, chat, r) {
+  const bots = S.bots.filter((b) => !b.deleted_at && (!r.repo || b.scm_enabled));
+  if (!bots.length) throw new Error(r.repo ? 'Er is geen beschikbare bot met repo-toegang' : 'Dit project heeft nog geen bots');
+  const data = await api(`/api/projects/${pid}/doc-comments?path=${encodeURIComponent(r.path)}`);
+  const threads = openResultThreads(data);
+  if (!threads.length) { toast('Er zijn geen open opmerkingen meer'); resultsRefreshSoon(); return; }
+  dialog(`Opmerkingen verwerken · ${r.title}`, `
+    <label class="field"><span>Bot</span><select name="bot">${bots.map((b) => `<option value="${b.id}">${esc(b.name)} (@${esc(b.handle)})</option>`).join('')}</select></label>
+    <label class="field"><span>Bericht in # ${esc(chat.name)}</span><textarea name="content" rows="12">${esc(resultRemarksPrompt(r, threads))}</textarea></label>`, {
+    ok: 'In chat versturen',
+    onOk: async (d) => {
+      const bot = bots.find((b) => b.id === Number(d.querySelector('[name=bot]').value));
+      const text = d.querySelector('[name=content]').value.trim();
+      if (!text) throw new Error('Vul een opdracht in');
+      await api(`/api/chats/${chat.id}/deliverables/${r.id}/process-comments`, { method: 'POST', body: { bot_id: bot.id, content: text } });
+      if (S.project?.id !== pid) await openProject(pid, chat.id); else await openChat(chat.id);
+    },
+  });
 }
 
 async function fillResult(body, chat, r) {

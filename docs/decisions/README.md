@@ -38,3 +38,7 @@ Elk besluit is een los bestand: context, besluit, gevolgen, en waar het in de co
 | [032](032-bots-wachten-niet-op-builds.md) | Bots wachten niet op builds; TeamBots wekt ze bij merge of mislukte build | 30-11 | wachten op builds |
 | [033](033-copilot-cli-voor-persoonlijke-bots.md) | *Achter vlag:* persoonlijke bots op de eigen Copilot CLI, in een eigen computer | 30-11 | 333501 |
 | [034](034-devcontainer-projectcomputer.md) | Projectcomputer uit de devcontainer.json van een repo (ACR Tasks, vaste TeamBots-laag) | 30-11 | devcontainers |
+| [035](035-opencode-als-coding-engine.md) | OpenCode als coding-engine voor projectbots | 30-11 | OpenCode |
+| [036](036-skills-per-bot.md) | Skills centraal per project, per bot te kiezen | 30-11 | skills support |
+| [037](037-kennisbank-sync.md) | Kennisbank per project bewaard in één repo, branch per project | 30-11 | Vibe-context |
+| [038](038-claude-op-eigen-abonnement-voor-persoonlijke-bots.md) | *Achter vlag:* persoonlijke bots op Claude Code met het eigen Claude-abonnement, in een eigen computer | 30-11 | persoonlijke Claude-bot |

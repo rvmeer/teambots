@@ -181,7 +181,7 @@ class SandboxBase:
 
     async def run_personal(self, project_id, user_id, argv, stdin, env, timeout) -> ExecResult:
         """In the person's own computer for this project (personal bots, besluit 031): same image and workspace,
-        but their login (Copilot CLI) lives only there, out of sight of the project computer's processes. The local
+        but their login (Copilot CLI, Claude) lives only there, out of sight of the project computer's processes. The local
         backend has no isolation and runs it like `run`."""
         await self.ensure(project_id)
         return await self._exec(project_id, argv, stdin, env, timeout)
