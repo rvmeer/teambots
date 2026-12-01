@@ -38,7 +38,15 @@ Het verschil met de Azure-VM ([uitrollen.md](uitrollen.md)): secrets staan als `
 
 Alleen poort 22, 80 en 443 hoeven open. De bridge voor coding-bots (8091) luistert alleen op het projectnetwerk.
 
-**Bijwerken**: `cd /opt/teambots && git pull && sudo sh deploy/selfhost/install.sh`. Lopende beurten worden na de herstart hervat, net als op de VM.
+**Bijwerken op een VPS met een Git-checkout**: `cd /opt/teambots && git pull && sudo sh deploy/selfhost/install.sh`. Lopende beurten worden na de herstart hervat, net als op de VM.
+
+**Handmatig uitrollen vanaf deze werkplek naar de bestaande Hetzner-server** (zonder Git-toegang op de VPS):
+
+```sh
+TB_DEPLOY_HOST=root@2.29.204.82 bash deploy/deploy-hetzner.sh origin/main
+```
+
+Dit haalt `origin/main` op, bouwt de app- en sandbox-images lokaal uit die vastgelegde commit en stuurt de gecomprimeerde images via SSH naar de VPS. De VPS hoeft de images niet zelf te bouwen en heeft geen Git-toegang nodig. Broncode wordt in een nieuwe map onder `/opt/teambots/releases/` gezet; de bestaande checkout op de VPS wordt niet overschreven. De uitrol hergebruikt de bestaande `/opt/teambots/deploy/selfhost/.env` en vereist dat `TB_DATA_PATH` naar de bestaande absolute datamap wijst. Niet-gecommitte appwijzigingen worden niet meegenomen. Lokaal en op de VPS moet Docker dezelfde OS/CPU-architectuur gebruiken. Oude releases worden bewaard; er wordt geen data of release automatisch verwijderd. De scriptinstelling `TB_DEPLOY_HOST` kan ook een SSH-alias gebruiken als die op je werkplek bereikbaar is.
 
 **Back-up**: de map `TB_DATA_PATH` (standaard `deploy/selfhost/data`: database en bestanden), `.env` (de `TB_SECRET_TEAMBOTS_SECRET_KEY` ontsleutelt opgeslagen tokens) en de Docker-volumes `tb-p<id>` (de werkmap van elke projectcomputer).
 

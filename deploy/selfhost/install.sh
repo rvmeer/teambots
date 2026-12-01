@@ -68,10 +68,22 @@ fi
 data="$(sed -n 's/^TB_DATA_PATH=//p' .env)"
 mkdir -p "${data:-./data}"
 
-echo "Images bouwen (de eerste keer duurt dit een tijd: het projectimage bevat Chromium)"
-docker compose --parallel 1 build
-echo "Starten"
-docker compose up -d --remove-orphans --wait --wait-timeout 180
+case "${SKIP_BUILD:-0}" in
+  0)
+    echo "Images bouwen (de eerste keer duurt dit een tijd: het projectimage bevat Chromium)"
+    docker compose --parallel 1 build
+    echo "Starten"
+    docker compose up -d --remove-orphans --wait --wait-timeout 180
+    ;;
+  1)
+    echo "Vooraf gebouwde images gebruiken"
+    docker compose up -d --no-build --pull never --remove-orphans --wait --wait-timeout 180
+    ;;
+  *)
+    echo "SKIP_BUILD moet 0 of 1 zijn"
+    exit 2
+    ;;
+esac
 
 if [ "${SKIP_FIREWALL:-}" = 1 ]; then
   echo "Let op: projectnetwerk niet afgeschermd (SKIP_FIREWALL=1)"
