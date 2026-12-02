@@ -3563,9 +3563,21 @@ async function showAdmin() {
     if (S.es) S.es.close();
   }
   navStart(); S.view = 'admin'; render();
-  const [rows, targets] = await Promise.all([api('/api/admin/projects'), api('/api/admin/compute-targets')]);
+  const [rows, targets, inst] = await Promise.all([api('/api/admin/projects'), api('/api/admin/compute-targets'), api('/api/admin/settings')]);
   const col = $('#col');
-  col.innerHTML = `<div class="page"><h1>Beheer</h1><p class="muted">Alle projecten. Je ziet geen inhoud van projecten waar je geen lid van bent. Een gearchiveerd project is voor niemand toegankelijk; de gegevens blijven bewaard. Het geheugen per projectcomputer delen alle projecten samen (16 GB op de VM).</p><h2>Projecten</h2><div id="adm"></div></div>`;
+  col.innerHTML = `<div class="page"><h1>Beheer</h1>
+    <h2>AI Foundry</h2>
+    <label class="check"><input type="checkbox" data-foundry ${inst.foundry_blocked ? 'checked' : ''}><span>AI Foundry dichtzetten voor alle projecten
+      <small>Om kosten te besparen. Projectbots (chat, Claude Code, OpenCode) en spraak draaien dan niet en melden dat in de chat; een lopende run stopt bij de volgende modelaanroep. Persoonlijke bots op een eigen GitHub-, Copilot- of Claude-account blijven werken.</small></span></label>
+    <h2>Projecten</h2><p class="muted">Alle projecten. Je ziet geen inhoud van projecten waar je geen lid van bent. Een gearchiveerd project is voor niemand toegankelijk; de gegevens blijven bewaard. Het geheugen per projectcomputer delen alle projecten samen (16 GB op de VM).</p><div id="adm"></div></div>`;
+  const foundry = $('[data-foundry]');
+  foundry.onchange = guard(async () => {
+    try {
+      const r = await api('/api/admin/settings', { method: 'PUT', body: { foundry_blocked: foundry.checked } });
+      foundry.checked = r.foundry_blocked;
+      toast(r.foundry_blocked ? 'AI Foundry staat dicht voor alle projecten' : 'AI Foundry staat weer open');
+    } catch (e) { foundry.checked = !foundry.checked; throw e; }
+  });
   const box = $('#adm');
   if (!rows.length) box.append(h(`<div class="none">Geen projecten.</div>`));
   for (const r of rows) {

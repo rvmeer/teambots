@@ -638,7 +638,9 @@ async def _run_started(session: Session, turn: db.Turn, bot: db.Bot, chat: db.Ch
     from . import knowledge
     await knowledge.restore(project.id, requester.id if requester else None)
     try:
-        from . import coding
+        from . import coding, settings
+        if settings.uses_foundry(bot) and settings.foundry_blocked():
+            raise llm.FoundryBlocked()
         runner = coding.run if bot.kind == "coding" or bot.engine in db.PERSONAL_ENGINES else _loop
         status = await runner(session, tools.TurnContext(turn, bot, chat, project, requester, get_sandbox(),
                                                         task_owner(session, turn)),

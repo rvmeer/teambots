@@ -93,6 +93,14 @@ class ModelAccessError(RuntimeError):
     """The person who addressed the bot cannot use this model (GitHub not linked, no access)."""
 
 
+class FoundryBlocked(ModelAccessError):
+    """An admin closed the AI Foundry for all projects (settings.foundry_blocked)."""
+
+    def __init__(self):
+        from .settings import FOUNDRY_BLOCKED_TEXT
+        super().__init__(FOUNDRY_BLOCKED_TEXT)
+
+
 async def _post(model: str, url: str, body: dict, headers: dict, quota: str = FOUNDRY_QUOTA) -> httpx.Response:
     """POST, waiting out rate limits (HTTP 429) as long as the server asks, a few times. A quota other than
     the Foundry's may ask for hours (a daily limit): then it gives up at once."""
@@ -116,6 +124,10 @@ async def _post(model: str, url: str, body: dict, headers: dict, quota: str = FO
 
 
 async def _auth_headers(key_header: str) -> dict:
+    """The credentials of the AI Foundry: every call to it gets them here, so a closed Foundry stops here."""
+    from . import settings
+    if settings.foundry_blocked():
+        raise FoundryBlocked()
     if os.environ.get("TB_LLM_BASE_URL"):
         return {key_header: os.environ.get("TB_LLM_API_KEY", "")}
     token = await asyncio.to_thread(_bearer, "https://cognitiveservices.azure.com/.default")

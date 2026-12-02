@@ -50,7 +50,10 @@ def url() -> str:
 
 
 async def _headers() -> dict:
+    from . import settings
     from .secrets import get_secret
+    if settings.foundry_blocked():  # also with its own key: it is the same Foundry resource
+        raise llm.FoundryBlocked()
     try:
         key = get_secret("teambots-voice-key")
     except Exception:
