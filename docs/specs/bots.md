@@ -159,6 +159,7 @@ De kaart staat in de chat ("<bot> wil <tool> uitvoeren", met de argumenten) en g
 - **Namen:** de `@handle` volgt uit de naam, is uniek binnen het project en mag niet gelijk zijn aan de handle van een lid.
 - **Limieten:** 40 model-aanroepen per beurt (`TB_MAX_STEPS`), `run_command` max 600 s en 16 000 tekens uitvoer, `read_file` 20 000 tekens, afbeeldingen 3,75 MB, `post_chat` 20 000 tekens, `read_chat` 200 berichten, ketenlimiet 5, open vragen 72 uur, `AGENTS.md` 12 000 tekens, browseractie 90 s.
 - **Fouten van tools** komen als tekst ("fout: ...") terug bij het model, dat verder kan. Een verlopen DevOps/GitHub-login geeft een kaart "log opnieuw in" voor de handelende persoon.
+- **AI Foundry dicht:** een TeamBots-admin kan in Beheer > AI Foundry de Foundry dichtzetten voor alle projecten, om kosten te besparen (`AppSetting` `foundry_blocked`, `app/settings.py`). Een projectbot (chat, Claude Code, OpenCode) start dan niet maar meldt dat in de chat; elke andere Foundry-aanroep (bridge, keuzevragen, spraak) wordt ook geweigerd, dus een lopende run stopt bij de volgende modelaanroep. Persoonlijke bots op een eigen GitHub-, Copilot- of Claude-account blijven werken.
 - **Herhaalde stappen na een herstart:** een chat-bot die midden in een tool-aanroep stopte, kan die stap opnieuw doen; zijn instructies zeggen dat hij eerst moet controleren.
 
 ## Configuratie
@@ -195,7 +196,7 @@ Omgevingsvariabelen (app):
 - `app/chat_tools.py` (chat-, geheim- en plantools), `app/browser.py` (browser en scherm), `app/scm/tools.py` (repo- en werkitem-tools, `PROTECTED_BRANCHES`, `scm_approval_policy`), `app/mcp_client.py` (`approval_policy`).
 - `app/llm.py`: `chat`, `_chat_anthropic`, `_chat_responses`, `_chat_completions`, `model_params`, `list_deployments`.
 - `app/people.py`: `continuation_note`, `team`.
-- Endpoints: `GET/POST /api/projects/{id}/bots`, `PATCH/DELETE /api/bots/{id}`, `PUT /api/bots/{id}/push-auto`, `GET /api/models`, `POST /api/approvals/{id}`, `GET /api/chats/{id}/turns`.
+- Endpoints: `GET/PUT /api/admin/settings` (Foundry dichtzetten), `GET/POST /api/projects/{id}/bots`, `PATCH/DELETE /api/bots/{id}`, `PUT /api/bots/{id}/push-auto`, `GET /api/models`, `POST /api/approvals/{id}`, `GET /api/chats/{id}/turns`.
 - Database: `Bot`, `Turn` (`requested_by`, `task_by`, `bot_depth`, `parent_turn_id`, `voice`, `resumes`, `status`, `progress`), `Approval`, `AlwaysAllow` (`user_id` alleen bij niveau `always`), `PushAllow`, `Question`, `Message` (`kind`: text, step, approval, error, relogin, secret_request).
 
 ## Geschiedenis en bronnen

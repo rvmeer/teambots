@@ -608,6 +608,14 @@ class PrWatch(SQLModel, table=True):
     created_at: datetime = Field(default_factory=now)
 
 
+class AppSetting(SQLModel, table=True):
+    """A setting for the whole TeamBots instance, set by an admin (settings.py), e.g. foundry_blocked."""
+    key: str = Field(primary_key=True)
+    value: str = ""
+    updated_by: Optional[int] = Field(default=None, foreign_key="user.id")
+    updated_at: datetime = Field(default_factory=now)
+
+
 class Schedule(SQLModel, table=True):
     """A planned task (schedules.py): at the planned moment the app posts `content` in the chat as the person who
     created it, with @handle of the bot in front, and the bot starts as if that person had typed it."""

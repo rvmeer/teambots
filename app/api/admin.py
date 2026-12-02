@@ -7,7 +7,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 from sqlmodel import Session, select
 
-from .. import access, db, devcontainer, events
+from .. import access, db, devcontainer, events, settings
 from ..admins import is_admin
 from ..auth import current_user
 
@@ -48,6 +48,24 @@ def list_all(_: db.User = Depends(admin_user), session: Session = Depends(db.get
                     "voice_beta": p.voice_beta, "devcontainer": devcontainer.status(p),
                     "compute_target": p.compute_target})
     return out
+
+
+class InstanceSettings(BaseModel):
+    foundry_blocked: bool
+
+
+@router.get("/settings")
+def get_settings(_: db.User = Depends(admin_user)):
+    """Settings for the whole instance (settings.py)."""
+    return {"foundry_blocked": settings.foundry_blocked()}
+
+
+@router.put("/settings")
+def put_settings(body: InstanceSettings, admin: db.User = Depends(admin_user),
+                 session: Session = Depends(db.get_session)):
+    settings.put(session, settings.FOUNDRY_BLOCKED, "1" if body.foundry_blocked else "", admin.id)
+    log.warning("AI Foundry %s by user %s", "closed" if body.foundry_blocked else "opened", admin.id)
+    return {"foundry_blocked": settings.foundry_blocked()}
 
 
 @router.get("/compute-targets")

@@ -126,6 +126,9 @@ async def _model_proxy(request: Request, api: str):
                if m.format == ("Anthropic" if api == "anthropic" else "OpenAI")}
     if not isinstance(model, str) or model not in allowed:
         raise HTTPException(403, f"model {model} is not available here")
+    from . import settings
+    if settings.foundry_blocked():  # an admin closed the Foundry (Beheer): also for a run that was already going
+        raise HTTPException(403, settings.FOUNDRY_BLOCKED_TEXT)
     if api == "openai" and llm.model_params(allowed[model].model).use_max_completion_tokens:
         if "max_tokens" in request_body:
             request_body.setdefault("max_completion_tokens", request_body.pop("max_tokens"))
