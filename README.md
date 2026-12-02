@@ -148,7 +148,7 @@ Or open the repo in a dev container (`.devcontainer/`: Python 3.12 and tmux as i
 The script runs these steps in order, and is safe to run again:
 
 1. Creates `rg-teambots`.
-2. Deploys `infra/main.bicep`: VM, network, ACR, Key Vault, backup and roles on `tandi-openai` (Log Analytics and Application Insights come with `infra/observability`, not yet on `main`).
+2. Deploys `infra/main.bicep`: VM, network, ACR, Key Vault, backup, the office-hours schedule (VM on 09:00-18:00, [decision 039](docs/decisions/039-vm-alleen-tijdens-kantooruren.md)) and roles on `tandi-openai` (Log Analytics and Application Insights come with `infra/observability`, not yet on `main`).
 3. Creates the Entra app registration `TeamBots`.
 4. Sets the Key Vault secrets.
 5. Builds the images in ACR.

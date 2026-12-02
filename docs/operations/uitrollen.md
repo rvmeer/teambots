@@ -37,7 +37,7 @@ The script runs these steps in order, and is safe to run again:
 3. Creates the Entra app registration `TeamBots`.
 4. Sets the Key Vault secrets that are missing: `teambots-entra-client-secret`, `teambots-secret-key`, `teambots-mcp-key-pepper`, and `teambots-admins` from `TB_FIRST_ADMINS`.
 5. Builds the images in ACR; the sandbox image and sandboxd (own tag) only when their code changed.
-6. Waits for cloud-init, runs `sandbox-net.sh`, reloads Caddy and starts the app on the VM with `docker compose up -d`.
+6. Starts the VM when it is stopped (outside office hours, see [decision 039](../decisions/039-vm-alleen-tijdens-kantooruren.md)), waits for cloud-init, runs `sandbox-net.sh`, reloads Caddy and starts the app on the VM with `docker compose up -d`. A VM that was stopped is stopped again afterwards, unless it is already between 09:00 and 18:00.
 
 You need Owner on the subscription and the right to create app registrations. If users in the tenant may not consent to Azure DevOps themselves, an Entra admin must grant admin consent once for the `TeamBots` app.
 

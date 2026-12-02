@@ -15,6 +15,12 @@ param foundryAccountName string = 'tandi-openai'
 param logRetentionDays int = 30
 @description('Daily ingestion cap of the Log Analytics workspace in GB; ingestion stops for the day when reached.')
 param logDailyCapGb int = 1
+@description('Stop (deallocate) the VM every evening and start it every morning, to save costs outside office hours.')
+param officeHoursEnabled bool = true
+@description('Time the VM is stopped every day (HHmm, W. Europe time).')
+param autoShutdownTime string = '1800'
+@description('Hour the VM is started every day (W. Europe time).')
+param autoStartHour int = 9
 
 var suffix = take(uniqueString(resourceGroup().id), 8)
 var vmName = 'vm-teambots'
@@ -24,6 +30,7 @@ var roles = {
   kvSecretsUser: '4633458b-17de-408a-b874-0445c86b69e6'
   kvSecretsOfficer: 'b86a8fe4-44ce-4948-aee5-eccb2c155cd7'
   monitoringMetricsPublisher: '3913510d-42f4-4e42-8a64-420c390055eb'
+  vmContributor: '9980e02c-c2be-4d73-94e8-173b1dc7cf3c'
 }
 
 resource nsg 'Microsoft.Network/networkSecurityGroups@2024-05-01' = {
@@ -152,6 +159,61 @@ resource deployerKv 'Microsoft.Authorization/roleAssignments@2022-04-01' = {
   name: guid(kv.id, deployerObjectId, roles.kvSecretsOfficer)
   scope: kv
   properties: { roleDefinitionId: subscriptionResourceId('Microsoft.Authorization/roleDefinitions', roles.kvSecretsOfficer), principalId: deployerObjectId, principalType: 'User' }
+}
+
+// Office hours: Azure's auto-shutdown deallocates the VM in the evening (no compute costs at night), a Logic App
+// starts it again in the morning with its own managed identity. W. Europe time follows daylight saving time.
+resource autoShutdown 'Microsoft.DevTestLab/schedules@2018-09-15' = {
+  name: 'shutdown-computevm-${vmName}'
+  location: location
+  properties: {
+    status: officeHoursEnabled ? 'Enabled' : 'Disabled'
+    taskType: 'ComputeVmShutdownTask'
+    dailyRecurrence: { time: autoShutdownTime }
+    timeZoneId: 'W. Europe Standard Time'
+    targetResourceId: vm.id
+    notificationSettings: { status: 'Disabled' }
+  }
+}
+
+resource autoStart 'Microsoft.Logic/workflows@2019-05-01' = {
+  name: 'logic-teambots-start'
+  location: location
+  identity: { type: 'SystemAssigned' }
+  properties: {
+    state: officeHoursEnabled ? 'Enabled' : 'Disabled'
+    definition: {
+      '$schema': 'https://schema.management.azure.com/providers/Microsoft.Logic/schemas/2016-06-01/workflowdefinition.json#'
+      contentVersion: '1.0.0.0'
+      triggers: {
+        daily: {
+          type: 'Recurrence'
+          recurrence: {
+            frequency: 'Day'
+            interval: 1
+            timeZone: 'W. Europe Standard Time'
+            schedule: { hours: [ autoStartHour ], minutes: [ 0 ] }
+          }
+        }
+      }
+      actions: {
+        startVm: {
+          type: 'Http'
+          inputs: {
+            method: 'POST'
+            uri: '${environment().resourceManager}${substring(vm.id, 1)}/start?api-version=2024-07-01'
+            authentication: { type: 'ManagedServiceIdentity', audience: environment().resourceManager }
+          }
+        }
+      }
+    }
+  }
+}
+
+resource autoStartVm 'Microsoft.Authorization/roleAssignments@2022-04-01' = {
+  name: guid(vm.id, autoStart.id, roles.vmContributor)
+  scope: vm
+  properties: { roleDefinitionId: subscriptionResourceId('Microsoft.Authorization/roleDefinitions', roles.vmContributor), principalId: autoStart.identity.principalId, principalType: 'ServicePrincipal' }
 }
 
 module foundryRoles 'foundry-roles.bicep' = {
