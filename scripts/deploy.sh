@@ -261,9 +261,9 @@ EOF
 az vm run-command invoke -g "$RG" -n "$VM" --command-id RunShellScript --scripts "@$STATE/remote.sh" \
   --query "value[0].message" -o tsv
 
-# Not when the deploy ran into office hours (09:00-18:00, see autoStartHour/autoShutdownTime in infra/main.bicep).
-HOUR="$(TZ=Europe/Amsterdam date +%-H)"
-if [ "$VM_POWER" != "PowerState/running" ] && { [ "$HOUR" -lt 9 ] || [ "$HOUR" -ge 18 ]; }; then
+# Not when the deploy ran into office hours (weekdays 09:00-18:00, see autoStartHour/autoShutdownTime in infra/main.bicep).
+HOUR="$(TZ=Europe/Amsterdam date +%-H)"; WEEKDAY="$(TZ=Europe/Amsterdam date +%u)"
+if [ "$VM_POWER" != "PowerState/running" ] && { [ "$WEEKDAY" -ge 6 ] || [ "$HOUR" -lt 9 ] || [ "$HOUR" -ge 18 ]; }; then
   log "$VM weer stoppen (stond uit voor de uitrol)"
   az vm deallocate -g "$RG" -n "$VM" --no-wait
 fi

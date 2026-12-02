@@ -201,7 +201,7 @@ Alles in `rg-teambots`, regio **westeurope** *(keuze van de ontwerper: dichtbij 
 - **Rollen op `tandi-openai`** voor de VM-identity: Cognitive Services OpenAI User (chat completions) en Reader (deployments lijsten).
 - **Entra app-registratie** `TeamBots`: single-tenant, redirect URI `https://<dns-naam>/auth/callback`, client secret in Key Vault. API-permissies: Microsoft Graph `openid`, `profile`, `email`, `offline_access` en Azure DevOps `user_impersonation` (gedelegeerd). Aangemaakt door het deploy-script met `az ad app` (of handmatig door een Entra-beheerder als de rechten ontbreken).
 - **Backup**: Azure Backup van de VM (dagelijks, 7 dagen bewaren) via een Recovery Services-kluis.
-- **Kantooruren**: de VM draait van 09:00 tot 18:00. Azure auto-shutdown zet hem om 18:00 uit en de Logic App `logic-teambots-start` start hem om 09:00 ([besluit 039](../../decisions/039-vm-alleen-tijdens-kantooruren.md)).
+- **Kantooruren**: de VM draait op werkdagen van 09:00 tot 18:00. Azure auto-shutdown zet hem om 18:00 uit en de Logic App `logic-teambots-start` start hem van maandag tot en met vrijdag om 09:00; in het weekend blijft hij uit ([besluit 039](../../decisions/039-vm-alleen-tijdens-kantooruren.md)).
 
 ### Deployen
 

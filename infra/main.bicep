@@ -15,11 +15,11 @@ param foundryAccountName string = 'tandi-openai'
 param logRetentionDays int = 30
 @description('Daily ingestion cap of the Log Analytics workspace in GB; ingestion stops for the day when reached.')
 param logDailyCapGb int = 1
-@description('Stop (deallocate) the VM every evening and start it every morning, to save costs outside office hours.')
+@description('Stop (deallocate) the VM every evening and start it on weekday mornings, to save costs outside office hours.')
 param officeHoursEnabled bool = true
 @description('Time the VM is stopped every day (HHmm, W. Europe time).')
 param autoShutdownTime string = '1800'
-@description('Hour the VM is started every day (W. Europe time).')
+@description('Hour the VM is started on weekdays (W. Europe time); it stays off in the weekend.')
 param autoStartHour int = 9
 
 var suffix = take(uniqueString(resourceGroup().id), 8)
@@ -162,7 +162,7 @@ resource deployerKv 'Microsoft.Authorization/roleAssignments@2022-04-01' = {
 }
 
 // Office hours: Azure's auto-shutdown deallocates the VM in the evening (no compute costs at night), a Logic App
-// starts it again in the morning with its own managed identity. W. Europe time follows daylight saving time.
+// starts it again on weekday mornings with its own managed identity, so it stays off in the weekend. W. Europe time follows daylight saving time.
 resource autoShutdown 'Microsoft.DevTestLab/schedules@2018-09-15' = {
   name: 'shutdown-computevm-${vmName}'
   location: location
@@ -186,13 +186,13 @@ resource autoStart 'Microsoft.Logic/workflows@2019-05-01' = {
       '$schema': 'https://schema.management.azure.com/providers/Microsoft.Logic/schemas/2016-06-01/workflowdefinition.json#'
       contentVersion: '1.0.0.0'
       triggers: {
-        daily: {
+        weekdays: {
           type: 'Recurrence'
           recurrence: {
-            frequency: 'Day'
+            frequency: 'Week'
             interval: 1
             timeZone: 'W. Europe Standard Time'
-            schedule: { hours: [ autoStartHour ], minutes: [ 0 ] }
+            schedule: { weekDays: [ 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday' ], hours: [ autoStartHour ], minutes: [ 0 ] }
           }
         }
       }
