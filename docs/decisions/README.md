@@ -42,3 +42,4 @@ Elk besluit is een los bestand: context, besluit, gevolgen, en waar het in de co
 | [036](036-skills-per-bot.md) | Skills centraal per project, per bot te kiezen | 30-11 | skills support |
 | [037](037-kennisbank-sync.md) | Kennisbank per project bewaard in één repo, branch per project | 30-11 | Vibe-context |
 | [038](038-claude-op-eigen-abonnement-voor-persoonlijke-bots.md) | *Achter vlag:* persoonlijke bots op Claude Code met het eigen Claude-abonnement, in een eigen computer | 30-11 | persoonlijke Claude-bot |
+| [039](039-vm-alleen-tijdens-kantooruren.md) | De VM draait alleen op werkdagen van 09:00 tot 18:00: auto-shutdown en een Logic App die hem start | 02-12 | infra |

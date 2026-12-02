@@ -192,6 +192,13 @@ fi
 rm -rf "$SRC"
 echo "  tag $TAG, sandbox $SANDBOX_TAG, $SANDBOXD_TAG"
 
+# Outside office hours the VM is deallocated (infra/main.bicep): start it for the deploy and stop it again afterwards.
+VM_POWER="$(az vm get-instance-view -g "$RG" -n "$VM" --query "instanceView.statuses[?starts_with(code, 'PowerState/')].code | [0]" -o tsv)"
+if [ "$VM_POWER" != "PowerState/running" ]; then
+  log "$VM staat uit ($VM_POWER), starten voor de uitrol"
+  az vm start -g "$RG" -n "$VM" -o none
+fi
+
 log "Wachten op cloud-init van $VM"
 az vm run-command invoke -g "$RG" -n "$VM" --command-id RunShellScript \
   --scripts "cloud-init status --wait >/dev/null; cloud-init status" --query "value[0].message" -o tsv | tail -3
@@ -253,6 +260,13 @@ docker compose ps --format '{{.Service}} {{.State}} {{.Health}}'
 EOF
 az vm run-command invoke -g "$RG" -n "$VM" --command-id RunShellScript --scripts "@$STATE/remote.sh" \
   --query "value[0].message" -o tsv
+
+# Not when the deploy ran into office hours (weekdays 09:00-18:00, see autoStartHour/autoShutdownTime in infra/main.bicep).
+HOUR="$(TZ=Europe/Amsterdam date +%-H)"; WEEKDAY="$(TZ=Europe/Amsterdam date +%u)"
+if [ "$VM_POWER" != "PowerState/running" ] && { [ "$WEEKDAY" -ge 6 ] || [ "$HOUR" -lt 9 ] || [ "$HOUR" -ge 18 ]; }; then
+  log "$VM weer stoppen (stond uit voor de uitrol)"
+  az vm deallocate -g "$RG" -n "$VM" --no-wait
+fi
 
 log "Klaar"
 echo "  https://$FQDN"
