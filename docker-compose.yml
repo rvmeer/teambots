@@ -1,48 +1,20 @@
-# TeamBots on a VPS. The app uses the *host's* Tailscale (the node you join
-# with an interactive `tailscale up`) to reach the tailnet. There is no
-# sidecar: a second tailscaled would be another node, and the official
-# Tailscale image exits when TS_AUTHKEY is empty — which does not fit an
-# interactive login.
+# TeamBots on the Azure VM. Placed in /opt/teambots by scripts/deploy.sh, with ACR, TAG and SANDBOX_TAG in .env
+# and the app's non-secret settings in /etc/teambots/app.env (secrets come from Key Vault).
 #
-# The UI is published on 127.0.0.1 and on the host's Tailscale IPv4, never
-# on 0.0.0.0 / the public NIC. network_mode: host is avoided for the same
-# reason: uvicorn would then listen on the public address too.
-# Sandboxes join the `teambots` Docker network so the app can reach their
-# interactive screens. See docs/deploy-vps.md.
-#
-# The app has no Docker access. Only `sandboxd` mounts the Docker socket; it
-# has no network and listens on a Unix socket shared with the app alone. It
-# runs sandboxes with TB_SANDBOX_RUNTIME (set `runsc` once gVisor is
-# installed on the host, see README "Security").
-#
-#   cp .env.example .env   # fill TB_SECRET_KEY and TB_TAILSCALE_IP
-#   docker compose up -d --build
-#
-# For a laptop / Docker Desktop, use docker-compose.local.yml
-# (./start.sh and .\start.ps1).
+# Only sandboxd holds the Docker socket; it has no network and talks to the app over a Unix socket.
+# Project containers (tb-p<id>) run on the tb-sandbox network, which deploy/sandbox-net.sh isolates.
 services:
-  sandbox-image:
-    build: ./sandbox
-    image: teambots-sandbox:latest
-    command: ["true"]
-    restart: "no"
-
   sandboxd:
-    build: .
-    image: teambots-app:latest
-    depends_on:
-      sandbox-image:
-        condition: service_completed_successfully
-    command:
-      - sh
-      - -c
-      - rm -f /run/teambots/sandboxd.sock && exec uvicorn app.sandboxd:app --uds /run/teambots/sandboxd.sock
+    # Own tag (scripts/deploy.sh): only recreated when sandboxd's code changed, so a release does not restart it.
+    image: ${ACR}/teambots-app:${SANDBOXD_TAG}
+    command: ["sh", "-c", "rm -f /run/teambots/sandboxd.sock && exec uvicorn app.sandboxd:app --uds /run/teambots/sandboxd.sock"]
     environment:
-      TB_SANDBOX: docker
-      TB_SANDBOX_IMAGE: teambots-sandbox:latest
-      TB_SANDBOX_NETWORK: teambots
-      TB_SANDBOX_RUNTIME: ${TB_SANDBOX_RUNTIME:-}
-      TB_SANDBOX_RESOLV_CONF: ${TB_SANDBOX_RESOLV_CONF:-}
+      TB_SANDBOX_IMAGE: ${ACR}/teambots-sandbox:${SANDBOX_TAG}
+      TB_SANDBOX_NETWORK: tb-sandbox
+      # Project computers from a repo's devcontainer.json (app/devcontainer.py): only images under this prefix
+      TB_DEVCONTAINER_PREFIX: ${ACR}/tb-devcontainer/
+      # sshd in the project computers for VS Code (docs/decisions/028-vscode-via-ssh.md); empty = off
+      TB_SSH_LISTEN: ${TB_SSH_LISTEN:-}
       TB_DATA_DIR: /tmp/sandboxd
     volumes:
       - sandboxd-run:/run/teambots
@@ -57,53 +29,69 @@ services:
     restart: unless-stopped
 
   app:
-    build: .
-    image: teambots-app:latest
+    image: ${ACR}/teambots-app:${TAG}
     depends_on:
-      sandbox-image:
-        condition: service_completed_successfully
       sandboxd:
         condition: service_healthy
-    command:
-      - sh
-      - -c
-      - mkdir -p /data/claude-home /data/claude-cli-cwd && exec uvicorn app.main:app --host 0.0.0.0 --port 18080 --proxy-headers --forwarded-allow-ips '*'
-    ports:
-      - "127.0.0.1:18080:18080"
-      - "${TB_TAILSCALE_IP:?set TB_TAILSCALE_IP to the host Tailscale IPv4 (tailscale ip -4)}:18080:18080"
+    env_file: /etc/teambots/app.env
+    # On a release the app stops on SIGTERM: running turns are left for the new app process, which resumes them.
+    stop_grace_period: 30s
     environment:
-      TB_SECRET_KEY: ${TB_SECRET_KEY:?set TB_SECRET_KEY in .env (long random string)}
-      TB_TIMEZONE: ${TB_TIMEZONE:-Europe/Amsterdam}
-      TB_SANDBOX: docker
-      TB_SANDBOX_IMAGE: teambots-sandbox:latest
-      TB_SANDBOX_NETWORK: teambots
-      TB_SANDBOXD_SOCKET: /run/teambots/sandboxd.sock
-      TB_HTTP_ALLOW_PRIVATE: ${TB_HTTP_ALLOW_PRIVATE:-1}
-      TB_PUBLIC_URL: ${TB_PUBLIC_URL:-}
-      TB_OPEN_REGISTRATION: ${TB_OPEN_REGISTRATION:-0}
-      TB_ENABLE_DOCS: ${TB_ENABLE_DOCS:-0}
-      TB_AUTH_RATE_LIMIT: ${TB_AUTH_RATE_LIMIT:-10}
       TB_DATA_DIR: /data
-      TB_CLAUDE_CLI: claude
-      TB_CLAUDE_CLI_CWD: /data/claude-cli-cwd
-      HOME: /data/claude-home
+      TB_SANDBOX: docker
+      TB_SANDBOXD_SOCKET: /run/teambots/sandboxd.sock
+      TB_BRIDGE: "1"
+    # The bridge for coding agents, on the tb-sandbox gateway only: project containers reach it, nothing else.
+    # With compute targets elsewhere (app/sandbox/targets.py) also on this VM's private IP (VNet or WireGuard),
+    # TB_BRIDGE_PRIVATE_IP, never 0.0.0.0. Unset it is published on loopback only, which reaches nothing extra.
+    ports: ["172.30.0.1:8091:8091", "${TB_BRIDGE_PRIVATE_IP:-127.0.0.1}:8091:8091"]
     volumes:
-      - ${TB_HOST_DATA:-./data}:/data
+      - /datadisk/teambots/data:/data
       - sandboxd-run:/run/teambots
-    extra_hosts:
-      - "host.docker.internal:host-gateway"
-    networks: [teambots]
+      - /etc/teambots/tls:/etc/teambots/tls:ro  # CAs of the compute targets (TB_SANDBOXD_CA, teambots-compute-targets)
+    networks: [tb-app]
     healthcheck:
-      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:18080/', timeout=5)"]
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/healthz', timeout=5)"]
       interval: 15s
       timeout: 5s
       retries: 10
-      start_period: 25s
+      start_period: 20s
+    restart: unless-stopped
+
+  # The draw.io editor, self-hosted so diagrams never leave the VM. Served by caddy at /drawio/ (the context
+  # path follows DRAWIO_SERVER_URL); the app opens it in an iframe in embed mode and does all reading and
+  # saving itself (app/api/files.py, app/static/app.js openDiagram). The CSP keeps it from calling out.
+  drawio:
+    image: jgraph/drawio:32.7.7
+    environment:
+      DRAWIO_SERVER_URL: https://${TB_DOMAIN}/drawio/
+      DRAWIO_LANG: nl
+      DRAWIO_CSP_HEADER: "default-src 'self'; script-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' data: blob:; font-src 'self' data:; style-src 'self' 'unsafe-inline'; frame-src 'self'; worker-src 'self' blob:"
+    mem_limit: 768m
+    networks: [tb-app]
+    restart: unless-stopped
+
+  caddy:
+    image: caddy:2.8
+    depends_on: [app, drawio]
+    ports: ["80:80", "443:443"]
+    environment:
+      TB_DOMAIN: ${TB_DOMAIN}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+    networks: [tb-app]
     restart: unless-stopped
 
 networks:
-  teambots:
-    name: teambots
+  tb-app:
+    name: tb-app
+    ipam:
+      config:
+        - subnet: 172.31.0.0/16
 
 volumes:
   sandboxd-run:
+  caddy-data:
+  caddy-config:

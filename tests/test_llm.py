@@ -1,184 +1,210 @@
-"""Parsing of chat-completions messages, especially thinking models."""
-import os
-import sys
-import tempfile
+import asyncio
+import json
 
-os.environ.setdefault("TB_DATA_DIR", tempfile.mkdtemp(prefix="teambots-llm-"))
-os.environ.setdefault("TB_SECRET_KEY", "test-secret")
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+import httpx
+import pytest
 
-from app.llm import parse_message, _text_from_content  # noqa: E402
+from app import llm
+from tests import mock_llm
 
 
-def test_parse_message_ignores_reasoning_content():
-    out = parse_message({
-        "role": "assistant",
-        "content": "Hallo, fijne dag!",
-        "reasoning_content": "Need to say hello in Dutch. Do not show this.",
-    }, "stop")
-    assert out["content"] == "Hallo, fijne dag!"
-    assert out["tool_calls"] == []
-    assert out["had_reasoning"] is True
-    assert out["truncated"] is False
+@pytest.fixture
+def mock_transport(monkeypatch):
+    monkeypatch.setenv("TB_LLM_BASE_URL", "http://mock/")
+    monkeypatch.setenv("TB_LLM_API_KEY", "test-key")
+    monkeypatch.setattr(llm, "_transport", httpx.ASGITransport(app=mock_llm.app))
 
 
-def test_parse_message_empty_content_after_thinking_is_truncated():
-    out = parse_message({
-        "role": "assistant",
-        "content": "",
-        "reasoning_content": "I used up the token budget thinking.",
-    }, "length")
-    assert out["content"] == ""
-    assert out["truncated"] is True
-    assert out["tool_calls"] == []
+def test_chat_against_mock(mock_transport):
+    msg = asyncio.run(llm.chat("gpt-4o", [{"role": "user", "content": "hoi"}], []))
+    assert msg["content"].startswith("ECHO[gpt-4o]: hoi")
+    body = mock_llm.SEEN["requests"][-1]
+    assert "tools" not in body and body["max_completion_tokens"] == 8192 and "max_tokens" not in body
 
 
-def test_parse_message_none_content_with_tool_calls():
-    calls = [{"id": "c1", "type": "function", "function": {"name": "ping", "arguments": '{"ok":true}'}}]
-    out = parse_message({"role": "assistant", "content": None, "tool_calls": calls}, "tool_calls")
-    assert out["content"] == ""
-    assert out["tool_calls"] == calls
-    assert out["truncated"] is False
+def test_tool_call_from_mock(mock_transport):
+    tools = [{"type": "function", "function": {"name": "run_command", "parameters": {"type": "object"}}}]
+    msg = asyncio.run(llm.chat("gpt-4o", [{"role": "user", "content": 'TOOL:{"name":"run_command","arguments":{"command":"ls"}}'}], tools))
+    assert msg["tool_calls"][0]["function"]["name"] == "run_command"
 
 
-def test_text_from_content_parts_and_think_tags():
-    assert _text_from_content([{"type": "text", "text": "Hi "}, {"type": "text", "text": "there"}]) == "Hi there"
-    assert _text_from_content("<think>secret</think>\nVisible") == "Visible"
+def test_model_params_reasoning_has_no_temperature():
+    assert llm.model_params("gpt-4o").context_tokens == 128000
+    assert llm.model_params("gpt-4o").supports_temperature is True
+    assert llm.model_params("o3-mini").supports_temperature is False
+    assert llm.model_params("gpt-5").supports_temperature is False
+    unknown = llm.model_params("iets-nieuws")
+    assert (unknown.context_tokens, unknown.use_max_completion_tokens, unknown.supports_temperature) == (128000, True, False)
 
 
-def test_redact_and_format_http_error():
-    import httpx
-    from app.llm import format_http_error, redact_error, messages_have_images, model_accepts_images
-    from app.llm import strip_image_parts, trim_messages, prepare_messages
+def test_list_deployments_filters_non_chat(monkeypatch):
+    monkeypatch.delenv("TB_MODELS", raising=False)
+    monkeypatch.setattr(llm.config, "FOUNDRY_RESOURCE_ID", "/subscriptions/s/resourceGroups/r/providers/Microsoft.CognitiveServices/accounts/a")
+    monkeypatch.setattr(llm, "_bearer", lambda scope: "arm-token")
+    llm._models_cache.clear()
 
-    assert "ghu_SECRET" not in redact_error("Authorization: Bearer ghu_SECRET")
-    req = httpx.Request("POST", "http://example/v1/chat/completions")
-    r = httpx.Response(400, text="Bad Request\n", request=req)
-    msg = format_http_error(r, "ICT Copilot")
-    assert msg == "endpoint 'ICT Copilot' returned HTTP 400: Bad Request"
-    empty = httpx.Response(500, text="", request=req, headers={})
-    # reason phrase is filled by httpx from the status
-    detail = format_http_error(empty, "dgx-spark")
-    assert "HTTP 500" in detail
-    assert "CublasLtFailed" not in detail or True
-
-    img = [{"role": "user", "content": [
-        {"type": "text", "text": "see"},
-        {"type": "image_url", "image_url": {"url": "data:image/png;base64,SECRETIMAGE"}},
-    ]}]
-    assert messages_have_images(img)
-    assert not messages_have_images([{"role": "user", "content": "hi"}])
-    assert model_accepts_images("github_copilot", "claude-sonnet-5")
-    assert not model_accepts_images("openai", "DeepSeek-V4.1-Flash-1017")
-    stripped = strip_image_parts(img)
-    assert not messages_have_images(stripped)
-    assert "SECRETIMAGE" not in str(stripped)
-    assert "no vision" in str(stripped)
-    prepared = prepare_messages(img, "openai", "DeepSeek-V4.1-Flash-1017")
-    assert not messages_have_images(prepared)
-    kept = prepare_messages(img, "github_copilot", "claude-sonnet-5")
-    assert messages_have_images(kept)
-
-    long_tool = [{"role": "user", "content": "start"},
-                 {"role": "assistant", "content": "ok", "tool_calls": [{"id": "1"}]},
-                 {"role": "tool", "tool_call_id": "1", "content": "x" * 9000},
-                 {"role": "user", "content": "thanks"}]
-    out = trim_messages(long_tool, budget=50000, tool_max=100)
-    assert out[-2]["role"] == "tool" and out[-2]["content"].endswith("[truncated]")
-    assert len(out[-2]["content"]) < 200
-    # budget drops the oldest but keeps the last user message
-    huge = ([{"role": "user", "content": "old " + "y" * 200}] +
-            [{"role": "assistant", "content": "z" * 200} for _ in range(20)] +
-            [{"role": "user", "content": "latest"}])
-    out = trim_messages(huge, budget=400)
-    assert out[-1]["content"] == "latest"
-    assert any(m.get("role") == "user" for m in out)
+    def handler(request: httpx.Request):
+        assert request.headers["authorization"] == "Bearer arm-token"
+        assert request.url.path.endswith("/accounts/a/deployments")
+        return httpx.Response(200, json={"value": [
+            {"name": "gpt-4o", "properties": {"model": {"name": "gpt-4o"}, "capabilities": {"chatCompletion": "true"}}},
+            {"name": "emb", "properties": {"model": {"name": "text-embedding-3-large"}, "capabilities": {"embeddings": "true"}}},
+        ]})
+    monkeypatch.setattr(llm, "_transport", httpx.MockTransport(handler))
+    assert asyncio.run(llm.list_deployments()) == [llm.ModelInfo("gpt-4o", "gpt-4o")]
 
 
-def test_local_5xx_is_retried_once(monkeypatch):
-    import asyncio
-    import httpx
-    from fastapi import FastAPI
-    from fastapi.responses import JSONResponse
-    import uvicorn
-    import threading
-    import time
-    from app import config, llm
-    from app.db import Endpoint
-
-    app = FastAPI()
-    hits = {"n": 0}
-
-    @app.post("/v1/chat/completions")
-    def completions():
-        hits["n"] += 1
-        if hits["n"] == 1:
-            return JSONResponse({"error": {"message": "CublasLtFailed"}}, status_code=500)
-        return {"choices": [{"finish_reason": "stop", "message": {"role": "assistant", "content": "ok after retry"}}],
-                "usage": {"prompt_tokens": 3, "completion_tokens": 2, "total_tokens": 5}}
-
-    server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=18794, log_level="warning"))
-    threading.Thread(target=server.run, daemon=True).start()
-    deadline = time.time() + 4
-    while time.time() < deadline:
-        try:
-            httpx.post("http://127.0.0.1:18794/v1/chat/completions", json={}, timeout=0.2)
-            break
-        except httpx.HTTPError:
-            time.sleep(0.05)
-    monkeypatch.setattr(llm, "LOCAL_5XX_RETRY_S", 0.05)
-    ep = Endpoint(id=1, team_id=1, owner_id=1, name="dgx-spark",
-                  base_url="http://127.0.0.1:18794/v1", api_key_enc="",
-                  default_model="DeepSeek-V4.1-Flash-1017", provider="openai")
-
-    out = asyncio.run(llm.chat(ep, "DeepSeek-V4.1-Flash-1017", [{"role": "user", "content": "hi"}]))
-    assert out["content"] == "ok after retry"
-    assert hits["n"] == 2
-    server.should_exit = True
+def test_login_only_skips_foundry_deployment_discovery(monkeypatch):
+    monkeypatch.setattr(llm.config, "LOGIN_ONLY", True)
+    monkeypatch.setenv("TB_MODELS", "example-model")
+    monkeypatch.setattr(llm, "_bearer", lambda scope: pytest.fail("Foundry auth should not be requested"))
+    assert asyncio.run(llm.list_deployments()) == []
 
 
-def test_trim_messages_drops_leading_tool_call_group():
-    """Copilot returns HTTP 400 if the history starts with assistant tool_calls."""
-    from app.llm import trim_messages
-
-    tc = [{"id": "1", "type": "function", "function": {"name": "read_file", "arguments": "{}"}}]
-    msgs = [
-        {"role": "assistant", "content": "", "tool_calls": tc},
-        {"role": "tool", "tool_call_id": "1", "content": "hello"},
-        {"role": "user", "content": "kun je de screenshot zien?"},
-    ]
-    # Under budget: still drop the leading tool-call group.
-    out = trim_messages(msgs, budget=50_000)
-    assert out[0]["role"] == "user"
-    assert out[0]["content"] == "kun je de screenshot zien?"
-    assert len(out) == 1
-
-    # Over budget: keep the latest user and do not start on a tool-call group.
-    prefix = []
-    for i in range(20):
-        prefix += [
-            {"role": "assistant", "content": "", "tool_calls": [
-                {"id": str(i), "type": "function", "function": {"name": "x", "arguments": "{}"}}]},
-            {"role": "tool", "tool_call_id": str(i), "content": "T" * 500},
-        ]
-    msgs = prefix + [{"role": "user", "content": "latest"}]
-    out = trim_messages(msgs, budget=2_000)
-    assert out[-1]["content"] == "latest"
-    assert out[0]["role"] == "user"
-    assert not (out[0].get("role") == "assistant" and out[0].get("tool_calls"))
+def test_models_route(login):
+    assert login("a@ict.nl").get("/api/models").json() == [{"name": "gpt-4o", "model": "gpt-4o", "format": "OpenAI"}]
 
 
-def test_format_http_error_reads_json_in_text_plain():
-    import httpx
-    from app.llm import format_http_error
+TOOLS = [{"type": "function", "function": {"name": "run_command", "description": "Run it",
+                                            "parameters": {"type": "object", "properties": {}}}}]
 
-    req = httpx.Request("POST", "http://example/chat/completions")
-    r = httpx.Response(
-        400,
-        text='{"error":{"message":"type has to be either \'image_url\' or \'text\'","code":"invalid_request_body"}}',
-        request=req,
-        headers={"content-type": "text/plain; charset=utf-8"},
-    )
-    msg = format_http_error(r, "ICT Copilot")
-    assert "type has to be either 'image_url' or 'text'" in msg
-    assert "HTTP 400" in msg
+
+def test_anthropic_chat_uses_messages_api(mock_transport, monkeypatch):
+    monkeypatch.setenv("TB_MODELS", "gpt-4o,claude-opus-5-5")
+    msg = asyncio.run(llm.chat("claude-opus-5-5", [{"role": "system", "content": "Je bent Dev."},
+                                                   {"role": "user", "content": "a: hoi"},
+                                                   {"role": "user", "content": "b: ook hoi"}], TOOLS))
+    assert msg["content"] == "ECHO[claude-opus-5-5]: a: hoi b: ook hoi"
+    assert not msg.get("tool_calls")
+    body = mock_llm.SEEN["requests"][-1]
+    assert body["system"] == [{"type": "text", "text": "Je bent Dev.", "cache_control": {"type": "ephemeral"}}]
+    assert body["max_tokens"] == 8192
+    assert body["tools"] == [{"name": "run_command", "description": "Run it",
+                              "input_schema": {"type": "object", "properties": {}}}]
+    assert [m["role"] for m in body["messages"]] == ["user"]  # consecutive turns of one role are merged
+
+
+def test_anthropic_tool_call_round_trip(mock_transport, monkeypatch):
+    monkeypatch.setenv("TB_MODELS", "claude-opus-5-5")
+    history = [{"role": "user", "content": 'TOOL:{"name":"run_command","arguments":{"command":"ls"}}'}]
+    reply = asyncio.run(llm.chat("claude-opus-5-5", history, TOOLS))
+    call = reply["tool_calls"][0]
+    assert call["type"] == "function" and call["function"]["name"] == "run_command"
+    assert json.loads(call["function"]["arguments"]) == {"command": "ls"}
+    history += [{**reply, "role": "assistant"}, {"role": "tool", "tool_call_id": call["id"], "content": "a.txt"}]
+    final = asyncio.run(llm.chat("claude-opus-5-5", history, TOOLS))
+    assert final["content"] == "RESULT: a.txt"
+    sent = mock_llm.SEEN["requests"][-1]["messages"]
+    assert sent[1]["role"] == "assistant" and sent[1]["content"][0] == {"type": "thinking", "thinking": "",
+                                                                        "signature": "sig-mock"}
+    assert sent[2] == {"role": "user", "content": [{"type": "tool_result", "tool_use_id": call["id"],
+                                                    "content": "a.txt", "cache_control": {"type": "ephemeral"}}]}
+
+
+def test_list_deployments_includes_anthropic(monkeypatch):
+    monkeypatch.delenv("TB_MODELS", raising=False)
+    monkeypatch.setattr(llm.config, "FOUNDRY_RESOURCE_ID", "/subscriptions/s/resourceGroups/r/providers/Microsoft.CognitiveServices/accounts/a")
+    monkeypatch.setattr(llm, "_bearer", lambda scope: "arm-token")
+    llm._models_cache.clear()
+    monkeypatch.setattr(llm, "_transport", httpx.MockTransport(lambda r: httpx.Response(200, json={"value": [
+        {"name": "opus", "properties": {"model": {"name": "claude-opus-5-5", "format": "Anthropic"},
+                                        "capabilities": {"chatCompletion": "true"}}}]})))
+    assert asyncio.run(llm.list_deployments()) == [llm.ModelInfo("opus", "claude-opus-5-5", "Anthropic")]
+    assert llm.model_params("claude-opus-5-5").supports_temperature is False
+
+
+def test_anthropic_translates_image_parts():
+    system, msgs = llm._to_anthropic([
+        {"role": "assistant", "content": None, "tool_calls": [
+            {"id": "t1", "type": "function", "function": {"name": "view_image", "arguments": "{}"}}]},
+        {"role": "tool", "tool_call_id": "t1", "content": "afbeelding a.png"},
+        {"role": "user", "content": [{"type": "text", "text": "a.png:"},
+                                     {"type": "image_url", "image_url": {"url": "data:image/png;base64,QUJD"}}]}])
+    assert msgs[1] == {"role": "user", "content": [
+        {"type": "tool_result", "tool_use_id": "t1", "content": "afbeelding a.png"},
+        {"type": "text", "text": "a.png:"},
+        {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": "QUJD"}}]}
+
+
+def test_anthropic_caches_up_to_the_newest_message(mock_transport, monkeypatch):
+    """Each tool step resends the whole conversation; cache breakpoints keep it off the uncached-token quota."""
+    monkeypatch.setenv("TB_MODELS", "claude-opus-5-5")
+    asyncio.run(llm.chat("claude-opus-5-5", [{"role": "system", "content": "S"}, {"role": "user", "content": "a"},
+                                             {"role": "assistant", "content": "b"}, {"role": "user", "content": "c"}],
+                         TOOLS))
+    msgs = mock_llm.SEEN["requests"][-1]["messages"]
+    assert msgs[-1]["content"] == [{"type": "text", "text": "c", "cache_control": {"type": "ephemeral"}}]
+    assert msgs[0]["content"] == "a" and msgs[1]["content"] == "b"  # one breakpoint for the conversation
+
+
+@pytest.mark.parametrize("model", ["gpt-4o", "claude-opus-5-5"])
+def test_rate_limit_waits_and_retries(monkeypatch, model):
+    monkeypatch.setenv("TB_LLM_BASE_URL", "http://mock/")
+    monkeypatch.setenv("TB_MODELS", "gpt-4o,claude-opus-5-5")
+    waits, calls = [], []
+
+    async def fake_sleep(seconds):
+        waits.append(seconds)
+    monkeypatch.setattr(llm, "_sleep", fake_sleep)
+
+    def handler(request: httpx.Request):
+        calls.append(1)
+        if len(calls) == 1:
+            return httpx.Response(429, headers={"retry-after": "7"}, json={"error": {"message": "Rate limit"}})
+        if "anthropic" in request.url.path:
+            return httpx.Response(200, json={"content": [{"type": "text", "text": "ok"}]})
+        return httpx.Response(200, json={"choices": [{"message": {"role": "assistant", "content": "ok"}}]})
+    monkeypatch.setattr(llm, "_transport", httpx.MockTransport(handler))
+    assert asyncio.run(llm.chat(model, [{"role": "user", "content": "hoi"}], []))["content"] == "ok"
+    assert waits == [7] and len(calls) == 2
+
+
+def test_rate_limit_gives_up_with_a_clear_message(monkeypatch):
+    monkeypatch.setenv("TB_LLM_BASE_URL", "http://mock/")
+    monkeypatch.setenv("TB_MODELS", "claude-opus-5-5")
+    waits = []
+
+    async def fake_sleep(seconds):
+        waits.append(seconds)
+    monkeypatch.setattr(llm, "_sleep", fake_sleep)
+    monkeypatch.setattr(llm, "_transport", httpx.MockTransport(
+        lambda r: httpx.Response(429, headers={"retry-after": "500"}, json={})))
+    with pytest.raises(RuntimeError, match="te veel aanvragen"):
+        asyncio.run(llm.chat("claude-opus-5-5", [{"role": "user", "content": "hoi"}], []))
+    assert len(waits) == llm.RATE_LIMIT_RETRIES and max(waits) == llm.RATE_LIMIT_MAX_WAIT
+
+
+def test_sol_uses_the_responses_api(mock_transport, monkeypatch):
+    """Sol takes function tools only through the Responses API."""
+    monkeypatch.setenv("TB_MODELS", "gpt-4o,gpt-6.2-sol")
+    history = [{"role": "system", "content": "Je bent Dev."},
+               {"role": "user", "content": 'TOOL:{"name":"run_command","arguments":{"command":"ls"}}'}]
+    reply = asyncio.run(llm.chat("gpt-6.2-sol", history, TOOLS))
+    body = mock_llm.SEEN["requests"][-1]
+    assert body["model"] == "gpt-6.2-sol" and body["instructions"] == "Je bent Dev." and body["store"] is False
+    assert body["include"] == ["reasoning.encrypted_content"]
+    assert body["tools"] == [{"type": "function", "name": "run_command", "description": "Run it",
+                              "parameters": {"type": "object", "properties": {}}}]
+    call = reply["tool_calls"][0]
+    assert call["function"]["name"] == "run_command" and json.loads(call["function"]["arguments"]) == {"command": "ls"}
+    history += [{"role": "assistant", "content": reply["content"], "tool_calls": reply["tool_calls"],
+                 "_blocks": reply["_blocks"]},
+                {"role": "tool", "tool_call_id": call["id"], "content": "a.txt"}]
+    final = asyncio.run(llm.chat("gpt-6.2-sol", history, TOOLS))
+    assert final["content"] == "RESULT: a.txt" and not final.get("tool_calls")
+    sent = mock_llm.SEEN["requests"][-1]["input"]
+    assert sent[1]["type"] == "reasoning" and sent[1]["encrypted_content"] == "enc-mock"  # passed back unchanged
+    assert sent[2]["type"] == "function_call" and sent[3] == {"type": "function_call_output", "call_id": call["id"],
+                                                               "output": "a.txt"}
+
+
+def test_responses_translates_images_and_plain_turns():
+    instructions, items = llm._to_responses([
+        {"role": "system", "content": "S"}, {"role": "user", "content": "a"},
+        {"role": "assistant", "content": "b"},
+        {"role": "user", "content": [{"type": "text", "text": "x.png:"},
+                                     {"type": "image_url", "image_url": {"url": "data:image/png;base64,QUJD"}}]}])
+    assert instructions == "S"
+    assert items == [{"role": "user", "content": "a"}, {"role": "assistant", "content": "b"},
+                     {"role": "user", "content": [{"type": "input_text", "text": "x.png:"},
+                                                  {"type": "input_image", "image_url": "data:image/png;base64,QUJD"}]}]

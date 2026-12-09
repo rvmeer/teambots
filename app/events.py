@@ -1,43 +1,27 @@
-"""In-process pub/sub so the web UI gets live updates over SSE."""
+"""Live events per project, delivered to the browser over Server-Sent Events."""
 import asyncio
 from collections import defaultdict
+from typing import AsyncIterator
 
-_subs: dict[int, set[asyncio.Queue]] = defaultdict(set)
-_bot_subs: dict[int, set[asyncio.Queue]] = defaultdict(set)
-
-
-def subscribe(conv_id: int) -> asyncio.Queue:
-    q: asyncio.Queue = asyncio.Queue(maxsize=200)
-    _subs[conv_id].add(q)
-    return q
+HEARTBEAT_SECONDS = 20  # well under Azure's four-minute idle timeout for TCP connections
+_subscribers: dict[int, set[tuple[asyncio.AbstractEventLoop, asyncio.Queue]]] = defaultdict(set)
 
 
-def unsubscribe(conv_id: int, q: asyncio.Queue) -> None:
-    _subs[conv_id].discard(q)
+def publish(project_id: int, event: dict) -> None:
+    """Safe to call from any thread: request handlers run in a thread pool, the agent on the loop."""
+    for loop, queue in list(_subscribers.get(project_id, ())):
+        loop.call_soon_threadsafe(queue.put_nowait, event)
 
 
-def publish(conv_id: int, kind: str, **data) -> None:
-    _put(_subs[conv_id], {"kind": kind, **data})
-
-
-def subscribe_bot(bot_id: int) -> asyncio.Queue:
-    q: asyncio.Queue = asyncio.Queue(maxsize=200)
-    _bot_subs[bot_id].add(q)
-    return q
-
-
-def unsubscribe_bot(bot_id: int, q: asyncio.Queue) -> None:
-    _bot_subs[bot_id].discard(q)
-
-
-def publish_bot(bot_id: int, kind: str, **data) -> None:
-    """Notify anyone looking at this bot's settings (MCP list, etc.)."""
-    _put(_bot_subs[bot_id], {"kind": kind, **data})
-
-
-def _put(qs: set[asyncio.Queue], payload: dict) -> None:
-    for q in list(qs):
-        try:
-            q.put_nowait(payload)
-        except asyncio.QueueFull:
-            pass
+async def subscribe(project_id: int) -> AsyncIterator[dict | None]:
+    """Yields the project's events, and None after HEARTBEAT_SECONDS without one."""
+    entry = (asyncio.get_running_loop(), asyncio.Queue())
+    _subscribers[project_id].add(entry)
+    try:
+        while True:
+            try:
+                yield await asyncio.wait_for(entry[1].get(), HEARTBEAT_SECONDS)
+            except asyncio.TimeoutError:
+                yield None
+    finally:
+        _subscribers[project_id].discard(entry)

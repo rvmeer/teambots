@@ -1,335 +1,314 @@
-"""GitHub Copilot provider tests against a mock (no real tokens).
-
-Does not import app at collection time, so test_flow can set TB_DATA_DIR first.
-"""
-import asyncio
+"""Personal bots on the owner's own GitHub Copilot CLI (besluit 033): login with a device code, runs in the owner's own
+computer, JSONL events become steps, resume, approval hook. `copilot` is a fake that prints the CLI's events."""
+import json
 import os
-import sys
-import tempfile
-import threading
-import time
+import subprocess
 
-os.environ.setdefault("TB_DATA_DIR", tempfile.mkdtemp(prefix="teambots-copilot-"))
-os.environ.setdefault("TB_SECRET_KEY", "test-secret")
-os.environ.setdefault("TB_SANDBOX", "local")
-os.environ.setdefault("TB_HTTP_ALLOW_PRIVATE", "1")
+import pytest
+from fastapi.testclient import TestClient
 
-import httpx  # noqa: E402
-import pytest  # noqa: E402
-import uvicorn  # noqa: E402
+from app import copilot
+from tests.helpers import bot_texts, messages, setup_project, wait_for
 
-MOCK = "http://127.0.0.1:18793"
-os.environ["TB_MOCK_COPILOT"] = MOCK
-
-ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-sys.path.insert(0, ROOT)
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-
-import mock_copilot  # noqa: E402
-
-
-@pytest.fixture(scope="module")
-def mock_server():
-    server = uvicorn.Server(uvicorn.Config(mock_copilot.app, host="127.0.0.1", port=18793, log_level="warning"))
-    threading.Thread(target=server.run, daemon=True).start()
-    deadline = time.time() + 5
-    while time.time() < deadline:
-        try:
-            httpx.get(MOCK + "/__stats", timeout=0.2)
-            break
-        except httpx.HTTPError:
-            time.sleep(0.05)
-    else:
-        raise RuntimeError("mock copilot did not start")
-    yield
-    server.should_exit = True
+FAKE_COPILOT = r'''#!/usr/bin/env python3
+"""Stands in for the Copilot CLI: `login --device-code`, `logout`, and `-p ... --output-format json` (JSONL)."""
+import json, os, sys, time, uuid
+a = sys.argv[1:]
+home = os.environ["COPILOT_HOME"]
+if a[:1] == ["login"]:
+    host = os.environ.get("GH_HOST", "github.com")
+    print(f"To authenticate, visit https://{host}/login/device and enter code ABCD-1234", flush=True)
+    print("Waiting for authorization...", flush=True)
+    time.sleep(1)
+    # Like the real CLI without a system keychain: asks to store the token in plain text, only on a terminal.
+    if not (sys.stdin.isatty() and input("Store token in plaintext config file? (y/N) ").strip() == "y"):
+        print("Login succeeded, but the token was not saved. Install a system keychain or rerun login and accept "
+              "plaintext storage.", flush=True)
+        sys.exit(1)
+    open(f"{home}/config.json", "w").write("{}")
+    sys.exit(0)
+if a[:1] == ["logout"]:
+    sys.exit(0)
+def opt(name):
+    return a[a.index(name) + 1] if name in a else None
+prompt = a[a.index("-p") + 1]
+def out(o):
+    print(json.dumps(o), flush=True)
+sid = opt("--resume") or f"c-{uuid.uuid4().hex[:6]}"
+os.makedirs(f"{home}/session-state/{sid}", exist_ok=True)
+out({"type": "session.start", "data": {"sessionId": sid, "copilotVersion": "1.0.117"}})
+if "AUTHFAIL" in prompt:
+    print("Error: Authentication failed. If using a Fine-Grained PAT, ensure it has the 'Copilot Requests' permission",
+          file=sys.stderr)
+    out({"type": "result", "sessionId": sid, "exitCode": 1, "usage": {"premiumRequests": 0}})
+    sys.exit(1)
+out({"type": "assistant.turn_start", "data": {"turnId": "1"}})
+out({"type": "assistant.message", "data": {"messageId": "m1", "content": "ik kijk even"}})
+out({"type": "tool.execution_start", "data": {"toolCallId": "t1", "toolName": "bash", "arguments": {"command": "ls"}}})
+out({"type": "tool.execution_complete", "data": {"toolCallId": "t1", "success": True, "result": {"content": "a.txt"}}})
+mcp = json.load(open(opt("--additional-mcp-config")[1:]))["mcpServers"]["teambots"]
+info = {"prompt": prompt, "resume": opt("--resume"), "model": opt("--model"), "home": home,
+        "gh_host": os.environ.get("GH_HOST"), "allow_all": "--allow-all-tools" in a,
+        "mcp_url": mcp["url"], "mcp_auth": mcp["headers"]["Authorization"].startswith("Bearer tbt_"),
+        "hook": json.load(open(f"{home}/hooks/teambots.json"))["hooks"]["preToolUse"][0],
+        "turn_dir": os.environ.get("TB_TURN_DIR"),
+        "tb_mcp": os.path.exists(os.environ["TB_TURN_DIR"] + "/tb_mcp.py"), "sid": sid, "chat": os.environ.get("TB_CHAT_ID"),
+        "token_env": [k for k in os.environ if k in ("GH_TOKEN", "GITHUB_TOKEN", "COPILOT_GITHUB_TOKEN")]}
+out({"type": "assistant.message", "data": {"messageId": "m2", "content": "KLAAR " + json.dumps(info)}})
+out({"type": "result", "sessionId": sid, "exitCode": 0, "usage": {"premiumRequests": 1}})
+'''
 
 
 @pytest.fixture
-def copilot(mock_server):
-    from app import copilot as mod
-    mod.clear_cache()
-    orig = mod.token_url, mod.fallback_base, mod.login_base, mod.DEVICE_CLIENT_ID
-    mod.token_url = lambda domain: f"{MOCK}/copilot_internal/v2/token"
-    mod.fallback_base = lambda domain: MOCK
-    mod.login_base = lambda domain: MOCK
-    mod.DEVICE_CLIENT_ID = mock_copilot.CLIENT_ID
-    httpx.post(MOCK + "/__reset", timeout=2)
-    yield mod
-    mod.token_url, mod.fallback_base, mod.login_base, mod.DEVICE_CLIENT_ID = orig
-    mod.clear_cache()
+def fake_copilot(tmp_path, monkeypatch):
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    (bin_dir / "copilot").write_text(FAKE_COPILOT)
+    (bin_dir / "copilot").chmod(0o755)
+    monkeypatch.setenv("PATH", f"{bin_dir}:{os.environ['PATH']}")
+    monkeypatch.setenv("TB_COPILOT_CLI", "1")
+    monkeypatch.setenv("TB_COPILOT_HOME", str(tmp_path / "copilot-home"))
+    monkeypatch.delenv("GH_TOKEN", raising=False)
+    monkeypatch.delenv("GITHUB_TOKEN", raising=False)
+    from app import coding
+    monkeypatch.setattr(coding, "POLL_SECONDS", 0.1)
+    copilot._account_cache.clear()
+    return tmp_path / "copilot-home"
 
 
-def test_normalize_domain():
-    from app import copilot as mod
-    assert mod.normalize_domain("") == "github.com"
-    assert mod.normalize_domain("https://ICTGROUP.GHE.COM/foo") == "ictgroup.ghe.com"
-    assert mod.normalize_domain("github.com") == "github.com"
-    with pytest.raises(ValueError):
-        mod.normalize_domain("evil.example.com")
-    with pytest.raises(ValueError):
-        mod.normalize_domain("ictgroup.ghe.com.evil.com")
-
-
-def test_redact_strips_secrets():
-    from app import copilot as mod
-    out = mod.redact('Authorization: Bearer ghu_ABCDEFG123456 and {"token":"tid=secretvalue"}')
-    assert "ghu_ABCDEFG123456" not in out
-    assert "tid=secretvalue" not in out
-    assert "ghu_…" in out or "[redacted]" in out
-
-
-def test_fallback_and_base_resolution():
-    from app import copilot as mod
-    assert mod.fallback_base("github.com") == "https://api.individual.githubcopilot.com"
-    assert mod.fallback_base("ictgroup.ghe.com") == "https://copilot-api.ictgroup.ghe.com"
-    assert mod.token_url("ictgroup.ghe.com") == "https://api.ictgroup.ghe.com/copilot_internal/v2/token"
-    data = {"endpoints": {"api": "https://copilot-api.ictgroup.ghe.com"}}
-    assert mod._base_from_response(data, "tid=x", "ictgroup.ghe.com") == "https://copilot-api.ictgroup.ghe.com"
-    token = "tid=abc;proxy-ep=proxy.individual.githubcopilot.com;sess=1"
-    assert mod._base_from_response({}, token, "github.com") == "https://api.individual.githubcopilot.com"
-    assert mod._base_from_response({}, "tid=abc", "ictgroup.ghe.com") == "https://copilot-api.ictgroup.ghe.com"
-
-
-def test_exchange_and_cache(copilot):
-    async def go():
-        sess = await copilot.exchange(mock_copilot.GITHUB_TOKEN, "ictgroup.ghe.com")
-        assert sess["base_url"] == MOCK
-        assert sess["token"] == mock_copilot.COPILOT_TOKEN
-        assert sess["expires_at_ms"] > int(time.time() * 1000)
-        assert httpx.get(MOCK + "/__stats").json()["exchange"] == 1
-        sess2 = await copilot.exchange(mock_copilot.GITHUB_TOKEN, "ictgroup.ghe.com")
-        assert sess2["token"] == sess["token"]
-        assert httpx.get(MOCK + "/__stats").json()["exchange"] == 1
-    asyncio.run(go())
-
-
-def test_cache_refreshes_near_expiry(copilot):
-    async def go():
-        await copilot.exchange(mock_copilot.GITHUB_TOKEN, "ictgroup.ghe.com")
-        fp = copilot._fingerprint(mock_copilot.GITHUB_TOKEN)
-        with copilot._lock:
-            copilot._cache[("ictgroup.ghe.com", fp)]["expires_at_ms"] = int(time.time() * 1000) + 10_000
-        await copilot.exchange(mock_copilot.GITHUB_TOKEN, "ictgroup.ghe.com")
-        assert httpx.get(MOCK + "/__stats").json()["exchange"] == 2
-    asyncio.run(go())
-
-
-def test_exchange_401_is_safe(copilot):
-    async def go():
-        with pytest.raises(copilot.LLMError) as ei:
-            await copilot.exchange("ghu_WRONGTOKEN_should_not_leak_xxxxx", "ictgroup.ghe.com")
-        msg = str(ei.value)
-        assert "HTTP 401" in msg
-        assert "ghu_WRONGTOKEN_should_not_leak_xxxxx" not in msg
-        assert "ghu_testtoken" not in msg
-    asyncio.run(go())
-
-
-def test_chat_tool_calling_and_models(copilot):
-    from app import config
-    from app.db import Endpoint
-
-    ep = Endpoint(
-        id=99, team_id=1, owner_id=1, name="ICT Copilot",
-        base_url=MOCK, api_key_enc=config.encrypt(mock_copilot.GITHUB_TOKEN),
-        default_model="claude-sonnet-5", provider="github_copilot",
-        github_domain="ictgroup.ghe.com",
-    )
-
-    async def go():
-        models = await copilot.list_models(ep)
-        assert "claude-sonnet-5" in [m["id"] for m in models]
-        tool = {"type": "function", "function": {"name": "ping", "description": "Call this tool.",
-                                                "parameters": {"type": "object",
-                                                               "properties": {"ok": {"type": "boolean"}},
-                                                               "required": ["ok"]}}}
-        reply = await copilot.chat(
-            ep, "claude-sonnet-5",
-            [{"role": "user", "content": "Call the ping tool with ok=true."}], [tool])
-        assert reply["tool_calls"]
-        assert reply["tool_calls"][0]["function"]["name"] == "ping"
-        assert httpx.get(MOCK + "/__stats").json()["exchange"] == 1
-    asyncio.run(go())
-
-
-def test_api_create_and_test_copilot_endpoint(copilot):
-    """Uses a throwaway user so this can run before or after test_flow."""
-    from fastapi.testclient import TestClient
-    from app.main import app
-    from app import config
-    from app.db import session, Endpoint
-
-    with TestClient(app) as c:
-        r = c.post("/api/register", json={
-            "username": "copilot_tester", "password": "password123", "display_name": "Copilot Tester"})
-        assert r.status_code == 200, r.text
-        token = r.json()["token"]
-        h = {"Authorization": f"Bearer {token}"}
-        team_id = c.post("/api/teams", headers=h, json={"name": "Copilot Project"}).json()["id"]
-
-        bad = c.post(f"/api/teams/{team_id}/endpoints", headers=h, json={
-            "name": "Bad domain", "provider": "github_copilot", "github_domain": "evil.example.com",
-            "api_key": mock_copilot.GITHUB_TOKEN, "default_model": "claude-sonnet-5"})
-        assert bad.status_code == 400
-
-        missing = c.post(f"/api/teams/{team_id}/endpoints", headers=h, json={
-            "name": "No token", "provider": "github_copilot", "github_domain": "ictgroup.ghe.com",
-            "default_model": "claude-sonnet-5"})
-        assert missing.status_code == 400
-
-        r = c.post(f"/api/teams/{team_id}/endpoints", headers=h, json={
-            "name": "Mock Copilot", "provider": "github_copilot", "github_domain": "ictgroup.ghe.com",
-            "api_key": mock_copilot.GITHUB_TOKEN, "default_model": "claude-sonnet-5"})
-        assert r.status_code == 200, r.text
-        body = r.json()
-        assert body["provider"] == "github_copilot"
-        assert body["github_domain"] == "ictgroup.ghe.com"
-        assert body["has_key"] is True
-        assert "api_key" not in body
-        dumped = r.text
-        assert mock_copilot.GITHUB_TOKEN not in dumped
-        assert mock_copilot.COPILOT_TOKEN not in dumped
-        ep_id = body["id"]
-
-        models = c.get(f"/api/endpoints/{ep_id}/models", headers=h)
-        assert models.status_code == 200, models.text
-        assert "claude-sonnet-5" in [m["id"] for m in models.json()["models"]]
-
-        test = c.post(f"/api/endpoints/{ep_id}/test", headers=h)
-        assert test.status_code == 200, test.text
-        assert test.json()["reachable"] is True
-        assert test.json()["tool_calling"] is True
-
-        with session() as s:
-            e = s.get(Endpoint, ep_id)
-            assert config.decrypt(e.api_key_enc) == mock_copilot.GITHUB_TOKEN
-            assert mock_copilot.COPILOT_TOKEN not in (e.api_key_enc or "")
-
-
-def test_vision_header_required_for_images(copilot):
-    from app import config
-    from app.copilot import completions_headers
-    from app.db import Endpoint
-
-    text_msgs = [{"role": "user", "content": "hello"}]
-    assert "Copilot-Vision-Request" not in completions_headers(text_msgs)
-    img_msgs = [{"role": "user", "content": [
-        {"type": "text", "text": "what is this"},
-        {"type": "image_url", "image_url": {"url": "data:image/png;base64,xxxx"}},
-    ]}]
-    h = completions_headers(img_msgs)
-    assert h["Copilot-Vision-Request"] == "true"
-
-    ep = Endpoint(
-        id=99, team_id=1, owner_id=1, name="ICT Copilot",
-        base_url=MOCK, api_key_enc=config.encrypt(mock_copilot.GITHUB_TOKEN),
-        default_model="claude-sonnet-5", provider="github_copilot",
-        github_domain="ictgroup.ghe.com",
-    )
-
-    async def go():
-        # The provider sets the vision header, so the mock accepts the image.
-        reply = await copilot.chat(ep, "claude-sonnet-5", img_msgs)
-        assert "image" in reply["content"].lower()
-        # Direct request without the header is what used to happen, and is a 400.
-        import httpx as hx
-        sess = await copilot._session(ep, hx.AsyncClient(timeout=10))
-        async with hx.AsyncClient(timeout=10) as client:
-            r = await client.post(MOCK + "/chat/completions", json={"model": "claude-sonnet-5", "messages": img_msgs},
-                                  headers={"Authorization": f"Bearer {sess['token']}",
-                                           "Content-Type": "application/json"})
-        assert r.status_code == 400
-        assert r.text.strip() == "Bad Request"
-        from app.llm import format_http_error
-        err = format_http_error(r, "ICT Copilot")
-        assert "HTTP 400" in err and "Bad Request" in err
-        assert sess["token"] not in err
-    asyncio.run(go())
-
-
-def _register(c, username):
-    r = c.post("/api/register", json={"username": username, "password": "password123", "display_name": username})
+def _personal_coder(c, pid, model="copilot:gpt-6.2-sol", kind="coding"):
+    r = c.post(f"/api/projects/{pid}/bots", json={"name": "Coder", "model": model, "kind": kind, "personal": True})
     assert r.status_code == 200, r.text
-    return {"Authorization": f"Bearer {r.json()['token']}"}
+    return r.json()
 
 
-def _device_login(c, h):
-    start = c.post("/api/copilot/device/start", headers=h, json={"github_domain": "ictgroup.ghe.com"})
-    assert start.status_code == 200, start.text
-    body = start.json()
-    assert body["user_code"] == mock_copilot.USER_CODE
-    assert body["verification_uri"] == "https://ictgroup.ghe.com/login/device"
-    assert mock_copilot.DEVICE_CODE not in start.text
-    login = body["login_id"]
-    first = c.post("/api/copilot/device/poll", headers=h, json={"login_id": login})
-    assert first.status_code == 200, first.text
-    assert first.json()["status"] == "pending"
-    done = c.post("/api/copilot/device/poll", headers=h, json={"login_id": login})
-    assert done.json()["status"] == "done"
-    assert mock_copilot.GITHUB_TOKEN not in done.text
-    return login
+def _result(text):
+    assert text.startswith("KLAAR "), text
+    return json.loads(text[6:])
 
 
-def test_device_login_creates_copilot_endpoint(copilot):
-    """Sign in with a device code instead of pasting a token; the token never reaches the browser."""
-    from fastapi.testclient import TestClient
-    from app.main import app
-    from app import config
-    from app.db import session, Endpoint
-
-    with TestClient(app) as c:
-        h = _register(c, "copilot_device_tester")
-        team_id = c.post("/api/teams", headers=h, json={"name": "Device Project"}).json()["id"]
-        login = _device_login(c, h)
-
-        r = c.post(f"/api/teams/{team_id}/endpoints", headers=h, json={
-            "name": "My Copilot", "provider": "github_copilot", "github_domain": "ictgroup.ghe.com",
-            "device_login": login, "default_model": "claude-sonnet-5"})
-        assert r.status_code == 200, r.text
-        assert r.json()["has_key"] is True
-        assert mock_copilot.GITHUB_TOKEN not in r.text
-        ep_id = r.json()["id"]
-        with session() as s:
-            assert config.decrypt(s.get(Endpoint, ep_id).api_key_enc) == mock_copilot.GITHUB_TOKEN
-        assert c.post(f"/api/endpoints/{ep_id}/test", headers=h).json()["reachable"] is True
-
-        again = c.post(f"/api/teams/{team_id}/endpoints", headers=h, json={
-            "name": "Twice", "provider": "github_copilot", "github_domain": "ictgroup.ghe.com",
-            "device_login": login, "default_model": "claude-sonnet-5"})
-        assert again.status_code == 400
+def test_copilot_models_only_for_personal_bots(login, fake_copilot):
+    (a,), pid, _ = setup_project(login, "a@ict.nl")
+    names = [m["name"] for m in a.get("/api/models").json()]
+    assert "copilot:gpt-6.2-sol" in names and {"name": "copilot:gpt-6.2-sol", "model": "gpt-6.2-sol", "format": "Copilot"} in \
+        a.get("/api/models").json()
+    r = a.post(f"/api/projects/{pid}/bots", json={"name": "Shared", "model": "copilot:gpt-6.2-sol", "kind": "coding"})
+    assert r.status_code == 400 and "persoonlijke bot" in r.json()["detail"]
+    coder = _personal_coder(a, pid)
+    assert (coder["kind"], coder["engine"], coder["personal"]) == ("coding", "copilot", True)
+    chat_bot = a.post(f"/api/projects/{pid}/bots",
+                      json={"name": "Chatty", "model": "copilot:gpt-6.2-sol", "personal": True}).json()
+    assert (chat_bot["kind"], chat_bot["engine"]) == ("chat", "copilot")  # a chat bot on the CLI too (ghe.com)
 
 
-def test_device_login_is_bound_to_its_user(copilot):
-    from fastapi.testclient import TestClient
-    from app.main import app
+def test_login_with_a_device_code_then_the_bot_runs_on_copilot(login, fake_copilot):
+    from app import bridge
+    (a, b), pid, chat = setup_project(login, "a@ict.nl", "b@ict.nl")
+    _personal_coder(a, pid)
+    a.post(f"/api/chats/{chat}/messages", json={"content": "@coder maak een README"})
+    first = wait_for(lambda: bot_texts(a, chat))[0]
+    assert "nog niet ingelogd" in first and "Instellingen" in first  # no login yet: it asks for one, runs nothing
 
-    with TestClient(app) as c:
-        h = _register(c, "copilot_device_owner")
-        login = _device_login(c, h)
-        other = _register(c, "copilot_device_other")
-        team_id = c.post("/api/teams", headers=other, json={"name": "Other Project"}).json()["id"]
-        assert c.post("/api/copilot/device/poll", headers=other, json={"login_id": login}).status_code == 404
-        r = c.post(f"/api/teams/{team_id}/endpoints", headers=other, json={
-            "name": "Stolen", "provider": "github_copilot", "github_domain": "ictgroup.ghe.com",
-            "device_login": login, "default_model": "claude-sonnet-5"})
-        assert r.status_code == 400
+    assert a.get(f"/api/projects/{pid}/copilot").json() == [{"host": "github.com", "state": "none"}]
+    r = a.post(f"/api/projects/{pid}/copilot/github.com/login").json()
+    assert r == {"host": "github.com", "state": "waiting", "url": "https://github.com/login/device", "code": "ABCD-1234"}
+    wait_for(lambda: a.get(f"/api/projects/{pid}/copilot").json()[0]["state"] == "linked")
+    assert a.post(f"/api/projects/{pid}/copilot/elsewhere.ghe.com/login").status_code == 404
+
+    a.post(f"/api/chats/{chat}/messages", json={"content": "@coder maak een README"})
+    info = _result(wait_for(lambda: len(bot_texts(a, chat)) == 2 and bot_texts(a, chat))[1])
+    assert "maak een README" in info["prompt"] and "Team" in info["prompt"]  # system text leads the prompt
+    assert info["tb_mcp"] and "tb_mcp.py\" call" in info["prompt"]  # the bridge's tools by a direct call
+    assert info["model"] == "gpt-6.2-sol" and info["resume"] is None and info["allow_all"]
+    assert info["home"] == f"{fake_copilot}/github.com" and info["gh_host"] is None and info["token_env"] == []
+    assert info["mcp_url"].endswith(":8091/mcp") and info["mcp_auth"] and info["chat"] == str(chat)
+    assert "permission.py" in info["hook"]["bash"] and info["hook"]["timeoutSec"] > 90 * 60  # outlasts any approval
+    steps = [m for m in messages(a, chat) if m["kind"] == "step" and not m["meta"].get("note")]
+    assert steps[-1]["meta"]["tool"] == "bash" and steps[-1]["meta"]["output"] == "a.txt"
+    assert bridge._turns == {}
+
+    a.post(f"/api/chats/{chat}/messages", json={"content": "@coder en nu tests"})
+    second = _result(wait_for(lambda: len(bot_texts(a, chat)) == 3 and bot_texts(a, chat))[2])
+    assert second["resume"] == info["sid"]
+
+    b.post(f"/api/chats/{chat}/messages", json={"content": "@coder doe jij ook iets"})  # not b's bot
+    assert len(bot_texts(a, chat)) == 3
+
+    assert a.delete(f"/api/projects/{pid}/copilot/github.com/login").json()["state"] == "none"
+    assert a.get(f"/api/projects/{pid}/copilot").json()[0]["state"] == "none"
 
 
-def test_device_login_replaces_token_on_edit(copilot):
-    from fastapi.testclient import TestClient
-    from app.main import app
-    from app import config
-    from app.db import session, Endpoint
+def test_a_ghe_host_logs_in_there(login, fake_copilot, monkeypatch):
+    monkeypatch.setenv("TB_GITHUB_HOSTS", '{"acme.ghe.com": {}}')
+    (a,), pid, chat = setup_project(login, "a@ict.nl")
+    assert [h["host"] for h in a.get(f"/api/projects/{pid}/copilot").json()] == ["github.com", "acme.ghe.com"]
+    r = a.post(f"/api/projects/{pid}/copilot/acme.ghe.com/login").json()
+    assert r["url"] == "https://acme.ghe.com/login/device"
+    wait_for(lambda: a.get(f"/api/projects/{pid}/copilot").json()[1]["state"] == "linked")
+    _personal_coder(a, pid, model="copilot:acme.ghe.com/gpt-6.2-sol", kind="chat")
+    a.post(f"/api/chats/{chat}/messages", json={"content": "@coder hoi"})
+    info = _result(wait_for(lambda: bot_texts(a, chat))[0])
+    assert info["gh_host"] == "acme.ghe.com" and info["home"] == f"{fake_copilot}/acme.ghe.com"
 
-    with TestClient(app) as c:
-        h = _register(c, "copilot_device_editor")
-        team_id = c.post("/api/teams", headers=h, json={"name": "Edit Project"}).json()["id"]
-        ep_id = c.post(f"/api/teams/{team_id}/endpoints", headers=h, json={
-            "name": "Old token", "provider": "github_copilot", "github_domain": "ictgroup.ghe.com",
-            "api_key": "ghu_oldtoken_notreal_000000000000", "default_model": "claude-sonnet-5"}).json()["id"]
-        login = _device_login(c, h)
-        r = c.patch(f"/api/endpoints/{ep_id}", headers=h, json={"device_login": login})
-        assert r.status_code == 200, r.text
-        with session() as s:
-            assert config.decrypt(s.get(Endpoint, ep_id).api_key_enc) == mock_copilot.GITHUB_TOKEN
+
+def test_a_refused_login_asks_to_log_in_again(login, fake_copilot):
+    (a,), pid, chat = setup_project(login, "a@ict.nl")
+    _personal_coder(a, pid)
+    (fake_copilot / "github.com").mkdir(parents=True)
+    (fake_copilot / "github.com" / copilot.MARKER).touch()
+    a.post(f"/api/chats/{chat}/messages", json={"content": "@coder AUTHFAIL"})
+    text = wait_for(lambda: bot_texts(a, chat))[0]
+    assert "Log opnieuw in" in text
+    assert not (fake_copilot / "github.com" / copilot.MARKER).exists()
+
+
+def test_permission_hook_refuses_long_waits_and_fails_closed(tmp_path):
+    d = tmp_path / "turn"
+    d.mkdir()
+    (d / "max_wait").write_text("30")
+    (d / "bridge_url").write_text("http://127.0.0.1:9")  # nobody listens: no approval means no
+    (d / "mcp.json").write_text(json.dumps({"mcpServers": {"teambots": {"headers": {"Authorization": "Bearer x"}}}}))
+    (d / "permission.py").write_text(copilot.PERMISSION_HOOK)
+
+    def decide(event):
+        out = subprocess.run(["python3", str(d / "permission.py")], input=json.dumps(event), capture_output=True,
+                             text=True, env={**os.environ, "TB_TURN_DIR": str(d)}, check=True).stdout
+        return json.loads(out)
+
+    r = decide({"toolName": "bash", "toolArgs": json.dumps({"command": "sleep 600 && az pipelines"})})
+    assert r["permissionDecision"] == "deny" and "30 seconds" in r["permissionDecisionReason"]
+    r = decide({"toolName": "bash", "toolArgs": {"command": "ls"}})
+    assert r["permissionDecision"] == "deny" and "geen goedkeuring" in r["permissionDecisionReason"]
+
+
+def test_bridge_permission_endpoint(login, fake_copilot):
+    import asyncio
+    from app import bridge
+    with TestClient(bridge.app) as c:
+        assert c.post("/copilot/permission", json={"tool_name": "bash"}).status_code == 401
+        token = bridge.issue(1, asyncio.Event())
+        try:
+            r = c.post("/copilot/permission", headers={"Authorization": f"Bearer {token}"},
+                       json={"tool_name": "scm_push", "mcp_server": "teambots"})
+            assert r.json() == {"decision": "allow"}  # our own tools approve themselves in the MCP call
+        finally:
+            bridge.revoke(token)
+
+
+def test_events_become_steps_and_an_answer():
+    seen = []
+    ev = copilot.Events(lambda *a: seen.append(("tool",) + a), lambda *a: seen.append(("result",) + a),
+                        lambda t: seen.append(("text", t)), lambda: seen.append(("thinking",)))
+    for e in [{"type": "session.start", "data": {"sessionId": "s1"}},
+              {"type": "assistant.reasoning", "data": {"reasoningId": "r", "content": "hmm"}},
+              {"type": "assistant.message", "data": {"messageId": "x", "content": "sub", "parentToolCallId": "t0"}},
+              {"type": "tool.execution_start", "data": {"toolCallId": "t1", "toolName": "edit", "arguments": {"path": "a"}}},
+              {"type": "tool.execution_complete", "data": {"toolCallId": "t1", "success": False,
+                                                           "error": {"message": "nope"}}},
+              {"type": "assistant.message", "data": {"messageId": "y", "content": "Klaar."}},
+              {"type": "result", "sessionId": "s1", "exitCode": 0, "usage": {"premiumRequests": 2}}]:
+        ev.handle(e)
+    assert ("text", "sub") not in seen  # a sub-agent's text is not the answer
+    assert ("tool", "t1", "edit", {"path": "a"}) in seen and ("result", "t1", "nope", True) in seen
+    assert (ev.final, ev.session_id, ev.usage["premiumRequests"]) == ("Klaar.", "s1", 2)
+    assert copilot.parse("copilot:acme.ghe.com/gpt-5") == ("acme.ghe.com", "gpt-5")
+    with pytest.raises(ValueError):
+        copilot.home("evil host; rm -rf /")
+
+
+def test_pick_keeps_the_chat_models_of_the_plan():
+    data = [{"id": "claude-opus-5.5", "model_picker_enabled": True, "policy": {"state": "enabled"},
+             "capabilities": {"type": "chat"}},
+            {"id": "gpt-5.3-codex", "model_picker_enabled": True, "capabilities": {"type": "chat"}},
+            {"id": "gemini-x", "model_picker_enabled": True, "policy": {"state": "disabled"},
+             "capabilities": {"type": "chat"}},
+            {"id": "gpt-4", "model_picker_enabled": False, "capabilities": {"type": "chat"}},
+            {"id": "gpt-4", "model_picker_enabled": False, "capabilities": {"type": "chat"}},
+            {"id": "blocked", "model_picker_enabled": False, "policy": {"state": "disabled"},
+             "capabilities": {"type": "chat"}},
+            {"id": "embedding", "model_picker_enabled": False, "capabilities": {"type": "embeddings"}},
+            {"id": "bad id", "model_picker_enabled": False, "capabilities": {"type": "chat"}},
+            {"id": "newline\n", "model_picker_enabled": False, "capabilities": {"type": "chat"}},
+            {"id": "text-embedding-3-small", "model_picker_enabled": True, "capabilities": {"type": "embeddings"}},
+            {"id": "bad id; rm -rf", "model_picker_enabled": True, "capabilities": {"type": "chat"}}]
+    assert copilot.pick(data) == copilot.ModelGroups(["auto", "claude-opus-5.5", "gpt-5.3-codex"], ["gpt-4"])
+    assert copilot.pick("nonsense") == copilot.ModelGroups(["auto"], [])
+
+
+def test_the_models_script_without_a_login(tmp_path):
+    r = subprocess.run(["python3", "-c", copilot.MODELS_SCRIPT, str(tmp_path), "github.com"], capture_output=True)
+    assert r.returncode == 3
+    (tmp_path / "config.json").write_text('// managed\n{"authTokens": {"https://acme.ghe.com:me": {"token": "x"}}}')
+    r = subprocess.run(["python3", "-c", copilot.MODELS_SCRIPT, str(tmp_path), "github.com"], capture_output=True)
+    assert r.returncode == 3  # a login at another host only
+
+
+def test_model_list_without_login_is_marked_as_defaults(login, fake_copilot, monkeypatch):
+    monkeypatch.setenv("TB_GITHUB_HOSTS", '{"acme.ghe.com": {}}')
+    (a,), pid, _ = setup_project(login, "a@ict.nl")
+    models = a.get(f"/api/projects/{pid}/copilot/models").json()
+    assert [m["name"] for m in models] == copilot.models()
+    assert all(m["group"] == "default" for m in models)
+    assert a.get(f"/api/projects/{pid}/copilot").json() == [
+        {"host": "github.com", "state": "none"}, {"host": "acme.ghe.com", "state": "none"}]
+
+
+@pytest.mark.parametrize("picker_enabled", [True, False])
+def test_after_the_login_the_models_of_the_own_plan(login, fake_copilot, monkeypatch, picker_enabled):
+    (a,), pid, _ = setup_project(login, "a@ict.nl")
+    names = [m["name"] for m in a.get(f"/api/projects/{pid}/copilot/models").json()]
+    assert names == copilot.models()  # not logged in: the fixed list
+    plan = [{"id": "claude-opus-5.5", "model_picker_enabled": picker_enabled, "capabilities": {"type": "chat"}}]
+    monkeypatch.setattr(copilot, "MODELS_SCRIPT", f"print({json.dumps(json.dumps(plan))})")
+    expected = [
+        {"name": "copilot:auto", "model": "auto", "format": "Copilot", "group": "standard"},
+        {"name": "copilot:claude-opus-5.5", "model": "claude-opus-5.5", "format": "Copilot",
+         "group": "standard" if picker_enabled else "extra"}]
+    assert a.get(f"/api/projects/{pid}/copilot/models").json() == expected
+    monkeypatch.setattr(copilot, "MODELS_SCRIPT", "raise RuntimeError('use cached groups')")
+    assert a.get(f"/api/projects/{pid}/copilot/models").json() == expected
+    coder = _personal_coder(a, pid, model="copilot:claude-opus-5.5")
+    assert a.patch(f"/api/bots/{coder['id']}", json={"model": "copilot:auto"}).status_code == 200
+    assert a.patch(f"/api/bots/{coder['id']}", json={"model": "copilot:claude-opus-5.5"}).status_code == 200
+    r = a.post(f"/api/projects/{pid}/bots", json={"name": "Other", "model": "copilot:gpt-6.2-sol", "kind": "coding",
+                                                   "personal": True})
+    assert r.status_code == 400 and "Copilot-abonnement" in r.json()["detail"]
+    assert a.patch(f"/api/bots/{coder['id']}", json={"model": "copilot:claude-opus-5.5\n"}).status_code == 400
+
+
+def test_the_mcp_client_calls_the_bridge_directly(tmp_path):
+    import http.server
+    import threading
+    seen = []
+
+    class Bridge(http.server.BaseHTTPRequestHandler):
+        def do_POST(self):
+            msg = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            seen.append((self.headers["Authorization"], msg["method"], msg.get("params")))
+            result = ({"tools": [{"name": "post_chat", "description": "post", "inputSchema": {"type": "object"}}]}
+                      if msg["method"] == "tools/list" else
+                      {"content": [{"type": "text", "text": "geplaatst"}], "isError": msg["params"]["name"] != "post_chat"})
+            body = json.dumps({"jsonrpc": "2.0", "id": msg["id"], "result": result}).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *a):
+            pass
+
+    srv = http.server.HTTPServer(("127.0.0.1", 0), Bridge)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    (tmp_path / "mcp.json").write_text(json.dumps({"mcpServers": {"teambots": {
+        "url": f"http://127.0.0.1:{srv.server_port}/mcp", "headers": {"Authorization": "Bearer tbt_x"}}}}))
+    (tmp_path / "tb_mcp.py").write_text(copilot.MCP_CLIENT)
+    run = lambda *a, **kw: subprocess.run(["python3", str(tmp_path / "tb_mcp.py"), *a], capture_output=True,  # noqa
+                                          text=True, env={**os.environ, "TB_TURN_DIR": str(tmp_path)}, **kw)
+    assert run("list").stdout.strip() == "post_chat: post"
+    r = run("call", "post_chat", '{"chat_id": 5, "content": "hoi"}')
+    assert (r.returncode, r.stdout.strip()) == (0, "geplaatst")
+    assert run("call", "post_chat", "-", input='{"content": "x"}').returncode == 0
+    assert run("call", "other").returncode == 1
+    assert run("nonsense").returncode != 0
+    srv.shutdown()
+    assert seen[1] == ("Bearer tbt_x", "tools/call", {"name": "post_chat", "arguments": {"chat_id": 5, "content": "hoi"}})

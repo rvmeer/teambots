@@ -1,10 +1,9 @@
-"""Data model. One SQLite/Postgres database; every table is a SQLModel class."""
+"""Data model (SQLModel) and the database engine."""
 from datetime import datetime, timezone
-from pathlib import Path
 from typing import Optional
 
-from sqlalchemy import UniqueConstraint
-from sqlmodel import Field, Session, SQLModel, create_engine, select
+from sqlalchemy import Column, JSON, LargeBinary, UniqueConstraint
+from sqlmodel import Field, Session, SQLModel, create_engine
 
 from . import config
 
@@ -13,737 +12,747 @@ def now() -> datetime:
     return datetime.now(timezone.utc)
 
 
+def naive_utc(t: datetime) -> datetime:
+    """SQLite gives back naive datetimes (which are UTC); compare everything that way."""
+    return t.replace(tzinfo=None) if t.tzinfo is None else t.astimezone(timezone.utc).replace(tzinfo=None)
+
+
+def iso_z(t: Optional[datetime]) -> Optional[str]:
+    """ISO 8601 in UTC with a Z and whole seconds, for the read-only API (api/v1.py)."""
+    return None if t is None else naive_utc(t).replace(microsecond=0).isoformat() + "Z"
+
+
+LIVE_TURN = ("queued", "running")  # a turn in one of these states is not finished
+
+
 class User(SQLModel, table=True):
     id: Optional[int] = Field(default=None, primary_key=True)
-    username: str = Field(index=True, unique=True)
-    display_name: str
-    password_hash: str
-    email: str = Field(default="", index=True)  # verified address from an OAuth identity, if any
-    home_endpoint_id: Optional[int] = None  # model endpoint for the overview bot
-    home_model: str = ""  # empty = endpoint default
-
-
-class Identity(SQLModel, table=True):
-    """One sign-in identity (GitHub / Google). A user may have several; membership stays per project."""
-    __table_args__ = (UniqueConstraint("provider", "subject", name="uq_identity_provider_subject"),)
-    id: Optional[int] = Field(default=None, primary_key=True)
-    provider: str = Field(index=True)  # "google" | "github"
-    subject: str = Field(index=True)  # the provider's stable user id
-    user_id: int = Field(index=True)
-    email: str = ""
-    created_at: datetime = Field(default_factory=now)
-    last_login_at: Optional[datetime] = None
-
-
-class OAuthState(SQLModel, table=True):
-    """Short-lived state for an OAuth round trip (CSRF protection, optional account linking)."""
-    state: str = Field(primary_key=True)
-    provider: str
-    link_user_id: Optional[int] = None  # set when an already signed-in user links another identity
-    invite_code: str = ""  # a project invite that grants account creation and membership on sign-up
-    created_at: datetime = Field(default_factory=now)
-
-
-class AuthToken(SQLModel, table=True):
-    token: str = Field(primary_key=True)
-    user_id: int = Field(index=True)
-    created_at: Optional[datetime] = None  # None for tokens issued before this column existed
-
-
-class ApiToken(SQLModel, table=True):
-    """Personal API token for the overview bot (voice / external agents). The raw token is shown
-    once at creation and only a hash is stored."""
-    id: Optional[int] = Field(default=None, primary_key=True)
-    user_id: int = Field(index=True)
+    oid: str = Field(index=True)
+    tid: str
+    email: str = Field(index=True)
     name: str = ""
-    scope: str = "home-bot"
+    created_at: datetime = Field(default_factory=now)
+
+
+class LoginSession(SQLModel, table=True):
+    id: Optional[int] = Field(default=None, primary_key=True)
     token_hash: str = Field(index=True, unique=True)
-    prefix: str = ""
+    user_id: int = Field(foreign_key="user.id")
+    created_at: datetime = Field(default_factory=now)
+    expires_at: datetime
+
+
+class FederatedIdentity(SQLModel, table=True):
+    __table_args__ = (UniqueConstraint("issuer", "subject"),)
+    id: Optional[int] = Field(default=None, primary_key=True)
+    user_id: int = Field(foreign_key="user.id", index=True)
+    issuer: str
+    subject: str
+
+
+class LinkedAccount(SQLModel, table=True):
+    __table_args__ = (UniqueConstraint("user_id", "org"), UniqueConstraint("org", "issuer", "subject"))
+    id: Optional[int] = Field(default=None, primary_key=True)
+    user_id: int = Field(foreign_key="user.id", index=True)
+    org: str
+    issuer: str
+    subject: str
+    email: str
+    name: str = ""
+    error: str = ""
+    # Only project-list metadata is retained, never chats, files, tokens or secrets.
+    projects: list = Field(default_factory=list, sa_column=Column(JSON))
+
+
+class GatewayGrant(SQLModel, table=True):
+    __table_args__ = (UniqueConstraint("user_id", "issuer"),)
+    id: Optional[int] = Field(default=None, primary_key=True)
+    user_id: int = Field(foreign_key="user.id", index=True)
+    issuer: str
+    enabled: bool = False
+
+
+class FederationAudit(SQLModel, table=True):
+    __table_args__ = (UniqueConstraint("direction", "peer", "operation_id"),)
+    id: Optional[int] = Field(default=None, primary_key=True)
+    created_at: datetime = Field(default_factory=now, index=True)
+    user_id: int = Field(foreign_key="user.id", index=True)
+    direction: str
+    peer: str
+    operation_id: str
+    action: str
+    project_id: int
+    chat_id: Optional[int] = None
+    approval_id: Optional[int] = Field(default=None, unique=True)
+    outcome: str = "started"
+
+
+class UserToken(SQLModel, table=True):
+    """A user's delegated refresh token for a source-control provider, encrypted at rest."""
+    id: Optional[int] = Field(default=None, primary_key=True)
+    user_id: int = Field(foreign_key="user.id", index=True)
+    provider: str  # "azure-devops"
+    refresh_token_enc: str
+    account: str = ""  # the person's login at the provider, where it differs from TeamBots (GitHub)
+    host: str = ""  # GitHub: "" is github.com, else a GHE host such as ictgroup.ghe.com (github_auth)
+    updated_at: datetime = Field(default_factory=now)
+
+
+class Project(SQLModel, table=True):
+    id: Optional[int] = Field(default=None, primary_key=True)
+    name: str
+    description: str = ""
+    # Who created the project; informative only. Owners are the memberships with role "owner" (access.is_owner).
+    owner_id: int = Field(foreign_key="user.id")
+    agents_md: str = ""
+    archived_at: Optional[datetime] = None
+    scm_provider: Optional[str] = None
+    scm_org: Optional[str] = None
+    scm_project: Optional[str] = None
+    last_used_at: Optional[datetime] = None
+    created_at: datetime = Field(default_factory=now)
+    memory_gb: int = 2  # memory of the project computer; set by TeamBots admins
+    max_parallel_coding: Optional[int] = None  # coding runs at the same time; None follows the advice (coding.py)
+    auto_mention: bool = False  # a message without @ gets one when the router model is sure enough (router.py)
+    voice_beta: bool = False  # talk to bots through GPT-Live (voice.py); set by TeamBots admins
+    github_models_org: Optional[str] = None  # GitHub Models calls billed to this organisation (llm.py); owner sets it
+    compute_target: str = "local"  # where the project computer runs (sandbox/targets.py); set by TeamBots admins
+    knowledge_branch: str = ""  # branch of the project in TB_KNOWLEDGE_REPO (knowledge.py), fixed at the first sync
+    ssh_host_key: str = ""  # public host key of the project computer's sshd (ssh_keys.py), for known_hosts
+    # Project computer from this repo's devcontainer.json (devcontainer.py); empty: the standard image. Admins set it.
+    devcontainer_repo: str = ""
+    devcontainer_image: str = ""  # last image built successfully; sandboxd runs it
+    devcontainer_key: str = ""  # hash of the .devcontainer of the last build (attempt); a change builds again
+    devcontainer_status: str = ""  # "" | building | ok | failed
+    devcontainer_error: str = ""  # why the last build failed, with the end of its log
+
+
+class ProjectSecret(SQLModel, table=True):
+    """A named set of KEY=value lines; the app writes them to /workspace/.secrets/<name>.env (project_secrets.py).
+    The values are only stored encrypted and never leave the app again, except into that file."""
+    id: Optional[int] = Field(default=None, primary_key=True)
+    project_id: int = Field(foreign_key="project.id", index=True)
+    name: str
+    keys: list = Field(default_factory=list, sa_column=Column(JSON))
+    values_enc: str = ""  # Fernet(JSON {key: value}), secrets.encrypt
+    updated_by: Optional[int] = Field(default=None, foreign_key="user.id")
+    updated_at: datetime = Field(default_factory=now)
+
+
+class SshKey(SQLModel, table=True):
+    """A member's public SSH key for the project computer (VS Code Remote-SSH, ssh_keys.py). Only keys of current
+    members go into its authorized_keys."""
+    id: Optional[int] = Field(default=None, primary_key=True)
+    project_id: int = Field(foreign_key="project.id", index=True)
+    user_id: int = Field(foreign_key="user.id", index=True)
+    key: str  # "<type> <base64>", without comment or options
+    label: str = ""
+    fingerprint: str = ""  # SHA256:..., as ssh-keygen -l shows it
+    created_at: datetime = Field(default_factory=now)
+
+
+class Membership(SQLModel, table=True):
+    id: Optional[int] = Field(default=None, primary_key=True)
+    project_id: int = Field(foreign_key="project.id", index=True)
+    user_id: int = Field(foreign_key="user.id", index=True)
+    role: str = "member"  # "owner" | "member"
+    removed_at: Optional[datetime] = None
+    handle: str = ""       # @name in this project; shares one namespace with the bots
+    description: str = ""  # their role in this project, for the bots
+
+
+class Invite(SQLModel, table=True):
+    id: Optional[int] = Field(default=None, primary_key=True)
+    code: str = Field(index=True, unique=True)
+    project_id: int = Field(foreign_key="project.id")
+    created_by: int = Field(foreign_key="user.id")
+    revoked_at: Optional[datetime] = None
+    created_at: datetime = Field(default_factory=now)
+
+
+# Engines of personal bots that run in their owner's own computer on the owner's own login: the GitHub Copilot CLI
+# (besluit 033) and Claude Code on the owner's Claude subscription (besluit 038).
+PERSONAL_ENGINES = ("copilot", "claude-personal")
+
+
+class Bot(SQLModel, table=True):
+    id: Optional[int] = Field(default=None, primary_key=True)
+    project_id: int = Field(foreign_key="project.id", index=True)
+    name: str
+    handle: str
+    instructions: str = ""
+    model: str = ""
+    auto_approve: bool = False
+    scm_enabled: bool = False
+    kind: str = "chat"  # "chat": TeamBots' own tool loop; "coding": a coding agent (engine) in the project computer
+    engine: str = ""    # "claude-code", "opencode", or one of PERSONAL_ENGINES; "" TeamBots' own loop
+    # Bots from before skills existed get every skill of the project once (skills.migrate); a new bot starts without.
+    skills_pending_all: bool = False
+    # A personal bot: only this person sees, sets and addresses it, and it runs on their own GitHub account
+    # (GitHub models, besluit 031). None: a project bot, for everyone and paid by the project.
+    owner_user_id: Optional[int] = Field(default=None, foreign_key="user.id")
+    disabled_at: Optional[datetime] = None  # switched off: starts nowhere, but keeps its settings and history
+    deleted_at: Optional[datetime] = None
+    created_at: datetime = Field(default_factory=now)
+
+
+class BotSkill(SQLModel, table=True):
+    """A bot has a skill of its project: knowledge/skills/<skill_name>/SKILL.md on the project computer (skills.py).
+    Several bots can have the same skill."""
+    id: Optional[int] = Field(default=None, primary_key=True)
+    bot_id: int = Field(foreign_key="bot.id", index=True)
+    skill_name: str
+    created_at: datetime = Field(default_factory=now)
+
+
+class Chat(SQLModel, table=True):
+    id: Optional[int] = Field(default=None, primary_key=True)
+    project_id: int = Field(foreign_key="project.id", index=True)
+    name: str
+    created_by: Optional[int] = Field(default=None, foreign_key="user.id")  # None for chats from before this column
+    archived_at: Optional[datetime] = None  # read-only and listed apart; can be brought back
+    sort: int = 0  # place in the sidebar, the same for every member; dragged into order (api/chats.py)
+    deleted_at: Optional[datetime] = None
+    created_at: datetime = Field(default_factory=now)
+    # What the chat is for and what it must deliver (chat_notes.py); only people change it, every bot gets it.
+    intent: str = ""
+    # Running notes of people and bots, e.g. merged PRs or a summary; bots append without approval.
+    notes: str = ""
+    notes_updated_at: Optional[datetime] = None
+    notes_updated_by: Optional[int] = Field(default=None, foreign_key="user.id")
+    notes_updated_by_bot: Optional[int] = Field(default=None, foreign_key="bot.id")
+
+
+def next_chat_sort(session: Session, project_id: int) -> int:
+    """A new chat comes last in the sidebar, also after chats were dragged into another order."""
+    from sqlalchemy import func
+    from sqlmodel import select
+    top = session.exec(select(func.max(Chat.sort)).where(Chat.project_id == project_id)).one()
+    return (top or 0) + 1
+
+
+class Message(SQLModel, table=True):
+    id: Optional[int] = Field(default=None, primary_key=True)
+    chat_id: int = Field(foreign_key="chat.id", index=True)
+    author_user_id: Optional[int] = Field(default=None, foreign_key="user.id")
+    author_bot_id: Optional[int] = Field(default=None, foreign_key="bot.id")
+    turn_id: Optional[int] = Field(default=None, foreign_key="turn.id")
+    kind: str = "text"  # text | step | approval | error | relogin
+    content: str = ""
+    # Extra data per kind; a person's text message that got an automatic @mention has
+    # meta["auto_mention"] = {"handle", "confidence"} (router.py).
+    meta: dict = Field(default_factory=dict, sa_column=Column(JSON))
+    created_at: datetime = Field(default_factory=now)
+
+
+class Turn(SQLModel, table=True):
+    id: Optional[int] = Field(default=None, primary_key=True)
+    bot_id: int = Field(foreign_key="bot.id", index=True)
+    chat_id: int = Field(foreign_key="chat.id")
+    # Who acts in this turn: approves its actions, and DevOps and git run with their token. That is whoever wrote
+    # the trigger message, also when it answers a bot's question.
+    requested_by: int = Field(foreign_key="user.id")
+    # When the turn continues after an answer: who gave the task the bot still works on (None: requested_by).
+    task_by: Optional[int] = Field(default=None, foreign_key="user.id")
+    # How many bots in a row started each other to get here: 0 when a person started it.
+    bot_depth: int = 0
+    # Restarts of the app this turn survived (it is resumed, not dropped; see agent.resume_unfinished_turns).
+    resumes: int = 0
+    # Started by speech (voice.py): runs without approval cards, the person is talking and cannot click.
+    voice: bool = False
+    # Coding turns: sha256 of the bridge token claude runs with, and how far its output has been read, so a new
+    # app process can take over a claude that kept running in the project computer.
+    bridge_key: str = ""
+    cc_offset: int = 0
+    trigger_message_id: Optional[int] = None
+    status: str = "queued"  # queued | running | done | stopped | error
+    waiting_for: str = ""   # while queued: "slot" when the project's coding runs are all taken
+    # What the bot is doing now, for the run bar: activity, tool, since, started, steps, note, todos.
+    progress: Optional[dict] = Field(default_factory=dict, sa_column=Column(JSON))
+    created_at: datetime = Field(default_factory=now)
+    finished_at: Optional[datetime] = None
+    # Traceability (trace.py): the bot turn whose message started this one, what the bot ran with, and how it failed.
+    parent_turn_id: Optional[int] = Field(default=None, index=True)
+    model: str = ""
+    instructions_hash: str = ""  # sha256 of Bot.instructions at the start
+    agents_md_hash: str = ""     # sha256 of Project.agents_md at the start
+    otel_trace_id: str = ""      # the turn's trace in Application Insights
+    error: str = ""
+
+
+class Question(SQLModel, table=True):
+    """A bot asked a person something with @handle; that person's next message in the chat goes back to the bot."""
+    id: Optional[int] = Field(default=None, primary_key=True)
+    chat_id: int = Field(foreign_key="chat.id", index=True)
+    bot_id: int = Field(foreign_key="bot.id")
+    user_id: int = Field(foreign_key="user.id")       # who was asked
+    requester_id: int = Field(foreign_key="user.id")  # who gave the task the bot works on
+    message_id: int
+    created_at: datetime = Field(default_factory=now)
+    answered_at: Optional[datetime] = None
+
+
+class Mention(SQLModel, table=True):
+    """A person named with @handle in a chat message, or asked to approve a bot's action; unread until they open
+    that chat."""
+    id: Optional[int] = Field(default=None, primary_key=True)
+    user_id: int = Field(foreign_key="user.id", index=True)
+    chat_id: int = Field(foreign_key="chat.id", index=True)
+    message_id: int = Field(foreign_key="message.id")
+    created_at: datetime = Field(default_factory=now)
+    read_at: Optional[datetime] = None
+
+
+class CodingSession(SQLModel, table=True):
+    """The coding agent's own session per bot and chat, so a conversation continues (--resume)."""
+    id: Optional[int] = Field(default=None, primary_key=True)
+    bot_id: int = Field(foreign_key="bot.id", index=True)
+    chat_id: int = Field(foreign_key="chat.id")
+    session_id: str
+    updated_at: datetime = Field(default_factory=now)
+
+
+class Approval(SQLModel, table=True):
+    id: Optional[int] = Field(default=None, primary_key=True)
+    turn_id: int = Field(foreign_key="turn.id")
+    message_id: Optional[int] = None
+    tool: str
+    args: dict = Field(default_factory=dict, sa_column=Column(JSON))
+    status: str = "pending"  # pending | allow_once | allow_always | deny
+    decided_by: Optional[int] = None
+
+
+class AlwaysAllow(SQLModel, table=True):
+    id: Optional[int] = Field(default=None, primary_key=True)
+    bot_id: int = Field(foreign_key="bot.id")
+    chat_id: int = Field(foreign_key="chat.id")
+    tool: str
+    # Set for DevOps writes: they act under a person's name, so "always" holds only for that person.
+    user_id: Optional[int] = Field(default=None, foreign_key="user.id")
+
+
+class ApiKey(SQLModel, table=True):
+    """A personal key for the MCP server (app/mcp). Only an HMAC of the key is stored; the key is shown once."""
+    id: Optional[int] = Field(default=None, primary_key=True)
+    user_id: int = Field(foreign_key="user.id", index=True)
+    name: str = ""
+    prefix: str = ""  # the first characters, so a person recognises the key in the list
+    key_hash: str = Field(index=True, unique=True)
+    scope: str = "read"  # "read" | "write"; write includes read
+    expires_at: datetime
+    revoked_at: Optional[datetime] = None
+    last_used_at: Optional[datetime] = None
+    created_at: datetime = Field(default_factory=now)
+
+
+class OAuthClient(SQLModel, table=True):
+    """An app that registered itself for OAuth on /mcp (RFC 7591), e.g. Grok. Public client: no secret, PKCE."""
+    id: Optional[int] = Field(default=None, primary_key=True)
+    client_id: str = Field(index=True, unique=True)
+    name: str = ""
+    redirect_uris: list = Field(default_factory=list, sa_column=Column(JSON))
+    ip: str = ""
+    created_at: datetime = Field(default_factory=now)
+    approved_at: Optional[datetime] = None  # first consent; a client never approved is gone after a day
+
+
+class OAuthCode(SQLModel, table=True):
+    """An authorization code: one use, ten minutes, bound to client, redirect URI, PKCE challenge and resource."""
+    id: Optional[int] = Field(default=None, primary_key=True)
+    code_hash: str = Field(index=True, unique=True)
+    client_id: str
+    user_id: int = Field(foreign_key="user.id")
+    redirect_uri: str
+    code_challenge: str
+    scope: str = "read"
+    resource: str = ""
+    expires_at: datetime
+    used_at: Optional[datetime] = None
+    grant_id: Optional[int] = None  # the grant it became, revoked when someone tries the code again
+
+
+class OAuthGrant(SQLModel, table=True):
+    """A person's consent for one client: the current access and refresh token (HMAC only), rotated on refresh."""
+    id: Optional[int] = Field(default=None, primary_key=True)
+    user_id: int = Field(foreign_key="user.id", index=True)
+    client_id: str = Field(index=True)
+    scope: str = "read"
+    resource: str = ""
+    access_hash: str = Field(index=True)
+    access_expires_at: datetime
+    refresh_hash: str = Field(index=True)
+    previous_refresh_hash: str = Field(default="", index=True)  # a used refresh token; seen again = stolen
+    refresh_expires_at: datetime
     created_at: datetime = Field(default_factory=now)
     last_used_at: Optional[datetime] = None
     revoked_at: Optional[datetime] = None
 
 
-class Team(SQLModel, table=True):
-    id: Optional[int] = Field(default=None, primary_key=True)
-    name: str  # the project
-    client: str = ""  # optional customer name; one client can have several projects
-    invite_code: str = Field(index=True, unique=True)
-    bot_sharing: str = "everyone"  # everyone | admins
-    monthly_budget: Optional[float] = None  # amount in budget_currency; None = no budget
-    budget_currency: str = "USD"  # USD | EUR
-    budget_block: bool = False  # if True, new LLM calls are refused once the month is over budget
-
-
-class TeamMember(SQLModel, table=True):
-    id: Optional[int] = Field(default=None, primary_key=True)
-    team_id: int = Field(index=True)
-    user_id: int = Field(index=True)
-    role: str = "member"  # admin | member
-
-
-class Endpoint(SQLModel, table=True):
-    """An OpenAI-compatible model endpoint. The API key is stored encrypted and never returned."""
-    id: Optional[int] = Field(default=None, primary_key=True)
-    team_id: int = Field(index=True)
-    owner_id: int
-    shared: bool = False  # usable by every team member when creating bots
-    name: str
-    base_url: str  # display / OpenAI base; for Copilot, the fallback API host; empty for claude_cli
-    api_key_enc: str = ""  # OpenAI key, or GitHub OAuth token for github_copilot; empty for claude_cli
-    default_model: str
-    provider: str = "openai"  # openai | github_copilot | claude_cli | router
-    github_domain: str = ""  # github.com or org.ghe.com; unused for openai
-    models_json: str = ""  # last successful /models list, cached for the UI
-    models_fetched_at: Optional[datetime] = None
-    rules_json: str = ""  # router rules (JSON); unused for other providers
-
-
-class Bot(SQLModel, table=True):
-    id: Optional[int] = Field(default=None, primary_key=True)
-    team_id: int = Field(index=True)
-    owner_id: int = Field(index=True)
-    name: str
-    handle: str = Field(index=True)  # @handle, unique per team
-    instructions: str = ""
-    endpoint_id: int
-    model: str = ""  # empty = endpoint default
-    is_team: bool = False
-    published: bool = False  # team bots start as a draft only the owner sees
-    access: str = "team"  # team | selected
-    approval_mode: str = "ask"  # ask | auto
-    computer_use: bool = False  # own screen + mouse/keyboard tools; needs a model with image input
-    is_home: bool = False  # per-user overview bot; not tied to a project (team_id is 0)
-    local_only: bool = False  # router must keep this bot on a local (Spark) route
-    runner: str = ""  # "" = normal LLM bot; claude_code = personal coding bot (Claude Code in the user's sandbox)
-    workdir: str = ""  # coding bot: working directory relative to the sandbox workspace
-
-
-class CodingRun(SQLModel, table=True):
-    """One Claude Code run for a coding bot, started by one chat message."""
-    id: Optional[int] = Field(default=None, primary_key=True)
-    bot_id: int = Field(index=True)
-    conversation_id: int = Field(index=True)
-    requester_id: int
-    after_message_id: int  # the user message that started this run
-    session_id: str = ""  # Claude Code session id, for --resume
-    base: str = ""  # sandbox path prefix of this run's output files
-    pid: int = 0
-    offset: int = 0  # bytes of the output file already processed
-    status: str = Field(default="running", index=True)
-    text_posted: bool = False
-    started_at: datetime = Field(default_factory=now)
-    ended_at: Optional[datetime] = None
-
-
-class BotAccess(SQLModel, table=True):
-    id: Optional[int] = Field(default=None, primary_key=True)
-    bot_id: int = Field(index=True)
-    user_id: int = Field(index=True)
-    role: str = "collaborator"  # manager | collaborator
-
-
-class Conversation(SQLModel, table=True):
-    id: Optional[int] = Field(default=None, primary_key=True)
-    team_id: int = Field(index=True)
-    kind: str  # dm | channel | feed | home | handoff (bot-to-bot thread)
-    name: str = ""
-    share_activity: bool = True  # dm only: summaries of finished tasks go to the project's activity feed
-    user_id: Optional[int] = Field(default=None, index=True)  # dm only
-    bot_id: Optional[int] = Field(default=None, index=True)  # dm/home/handoff; None for channels and project activity
-    peer_bot_id: Optional[int] = Field(default=None, index=True)  # handoff: the bot that asked
-    summary: str = ""  # rolling summary of the messages that no longer fit in the history
-    summary_upto: int = 0  # id of the last message the summary covers
-
-
-class ChannelMember(SQLModel, table=True):
-    id: Optional[int] = Field(default=None, primary_key=True)
-    conversation_id: int = Field(index=True)
-    user_id: Optional[int] = None
-    bot_id: Optional[int] = None
-    # For bot members: False = reply to every message (the default); True = only on @handle.
-    mention_only: bool = False
-
-
-class AppSetting(SQLModel, table=True):
-    key: str = Field(primary_key=True)
-    value: str = ""
-
-
-class LlmUsage(SQLModel, table=True):
-    """One attempt at an LLM call. Tokens and a cost snapshot at write time; never contains secrets."""
+class McpAudit(SQLModel, table=True):
+    """One row per MCP request that reached the server: who (key, person), what (method, tool, arguments without
+    secrets) and how it ended. Rejected requests (no or a bad key, rate limit, Origin) are kept too."""
     id: Optional[int] = Field(default=None, primary_key=True)
     created_at: datetime = Field(default_factory=now, index=True)
-    user_id: Optional[int] = Field(default=None, index=True)
-    team_id: Optional[int] = Field(default=None, index=True)
-    bot_id: Optional[int] = Field(default=None, index=True)
-    conversation_id: Optional[int] = Field(default=None, index=True)
-    endpoint_id: Optional[int] = Field(default=None, index=True)
-    provider: str = "openai"
-    model: str = ""
-    prompt_tokens: int = 0
-    completion_tokens: int = 0
-    cached_tokens: int = 0
-    cache_write_tokens: int = 0
-    reasoning_tokens: int = 0
-    latency_ms: int = 0
-    success: bool = True
-    error: str = ""
-    retry: bool = False
-    origin: str = "chat"  # chat, routine, ask_bot, voice, overview, test, feed, route
-    billing_mode: str = "token"  # token | premium_request | zero | electricity | subscription
-    premium_requests: float = 0
-    cost_usd: Optional[float] = None
-    cost_unknown: bool = False
-    notes: str = ""
-    route: str = ""  # router destination name, when a Router chose this call
-    route_reason: str = ""
-
-
-class ModelPrice(SQLModel, table=True):
-    """Editable price for one model in one billing mode. Seeded from official pages; user edits win."""
-    id: Optional[int] = Field(default=None, primary_key=True)
-    provider: str = Field(index=True)  # openai, anthropic, github_copilot, ...
-    model: str = Field(index=True)
-    billing_mode: str = "token"  # token | premium_request
-    currency: str = "USD"
-    input_per_million: Optional[float] = None
-    output_per_million: Optional[float] = None
-    cached_per_million: Optional[float] = None
-    cache_write_per_million: Optional[float] = None
-    premium_multiplier: Optional[float] = None
-    source_url: str = ""
-    source_date: str = ""  # YYYY-MM-DD
-    notes: str = ""
-    aliases_json: str = "[]"
-    user_edited: bool = False
-    updated_at: datetime = Field(default_factory=now)
-
-
-class Message(SQLModel, table=True):
-    """Stored in OpenAI chat format so an agent run can always be resumed from the database."""
-    id: Optional[int] = Field(default=None, primary_key=True)
-    conversation_id: int = Field(index=True)
-    role: str  # user | assistant | tool
-    content: str = ""
-    author_user_id: Optional[int] = None
-    author_bot_id: Optional[int] = None
-    requester_id: Optional[int] = None  # the person the bot is acting for
-    tool_calls: str = ""  # JSON list, assistant messages only
-    tool_call_id: str = ""
-    image_path: str = ""  # screenshot that belongs to a tool result
-    created_at: datetime = Field(default_factory=now)
-    route: str = ""  # short router label shown on the step line, when present
-    route_reason: str = ""
-
-
-class Memory(SQLModel, table=True):
-    """LEGACY, read-only: memory now lives in the knowledge base (app/knowledge.py, memory/ and users/).
-    The rows are imported into it once and no longer written.
-
-    Team memory is per project (team_id); a personal memory is the person's profile in that project.
-
-    bot_id is the bot that wrote it. The overview bot has no project (team_id 0), so its memory stays
-    tied to that bot.
-    """
-    id: Optional[int] = Field(default=None, primary_key=True)
-    bot_id: int = Field(index=True)
-    team_id: int = Field(default=0, index=True)
-    scope: str  # team | personal
-    user_id: Optional[int] = None  # owner of a personal memory
-    content: str
-    status: str = "active"  # active | pending (a learning awaiting review)
-    proposed_by: Optional[int] = None
-    created_at: datetime = Field(default_factory=now)
-
-
-class Skill(SQLModel, table=True):
-    """LEGACY, read-only: skills are files in skills/ of the project's knowledge base now."""
-    id: Optional[int] = Field(default=None, primary_key=True)
-    bot_id: int = Field(index=True)
-    name: str
-    description: str = ""
-    instructions: str
-    created_by: int
-
-
-class Routine(SQLModel, table=True):
-    id: Optional[int] = Field(default=None, primary_key=True)
-    bot_id: int = Field(index=True)
-    owner_id: int
-    conversation_id: int
-    name: str
-    cron: str  # 5-field crontab
-    prompt: str
-    enabled: bool = True
-    last_run: Optional[datetime] = None
-
-
-class Approval(SQLModel, table=True):
-    id: Optional[int] = Field(default=None, primary_key=True)
-    conversation_id: int = Field(index=True)
-    bot_id: int
-    message_id: int  # the assistant message holding the tool call
-    tool_call_id: str
-    tool_name: str
-    arguments: str
-    requester_id: int
-    status: str = "pending"  # pending | allowed | denied
-    created_at: datetime = Field(default_factory=now)
-
-
-class ApprovalRule(SQLModel, table=True):
-    """'Always allow' for one person, one bot, one tool."""
-    id: Optional[int] = Field(default=None, primary_key=True)
-    bot_id: int = Field(index=True)
-    user_id: int
-    tool_name: str
-
-
-class Secret(SQLModel, table=True):
-    """Owner-provided secrets. The value never enters the sandbox or the model's context: the
-    app fills it into outgoing http_request calls or the isolated git_push worker, and only for
-    the hosts it is bound to.
-
-    Scope: a project secret has team_id set and bot_id 0, and every bot of that project may use
-    it; a bot secret has bot_id set and team_id 0. A bot secret overrides a project secret of the
-    same name."""
-    id: Optional[int] = Field(default=None, primary_key=True)
-    bot_id: int = Field(default=0, index=True)
-    team_id: int = Field(default=0, index=True)
-    name: str
-    value_enc: str
-    hosts: str = ""  # comma-separated host names this secret may be sent to
+    api_key_id: Optional[int] = Field(default=None, index=True)
+    oauth_grant_id: Optional[int] = None
+    user_id: Optional[int] = None
+    ip: str = ""
+    method: str = ""
+    tool: str = ""
+    arguments: str = ""
+    outcome: str = ""  # ok | error | denied | invalid | unauthorized | rate_limited | forbidden_origin
+    detail: str = ""
+    duration_ms: int = 0
 
 
 class McpServer(SQLModel, table=True):
-    """Scope as for Secret: project-wide (team_id set, bot_id 0) or one bot (bot_id set, team_id 0)."""
+    """An external MCP server the project's bots may use (app/mcp_client.py, besluit 027). It runs in the project
+    computer: stdio as a process started per call, http by a request from there. `tools` is the cached tools/list
+    with per tool the team's choice: enabled and access ("read" needs no approval, "write" does)."""
     id: Optional[int] = Field(default=None, primary_key=True)
-    bot_id: int = Field(default=0, index=True)
-    team_id: int = Field(default=0, index=True)
+    project_id: int = Field(foreign_key="project.id", index=True)
     name: str
-    url: str  # streamable HTTP endpoint
-    headers_enc: str = ""  # JSON object of extra static headers, encrypted
-    trusted: bool = False  # trusted servers skip the approval gate
-    # Auth. mode: "none" | "token" (static bearer/API key) | "oauth" (Phase 2, per user).
-    auth_mode: str = "none"
-    auth_scope: str = "shared"  # "shared" = one credential for the bot; "user" = each member connects their own
-    auth_header: str = "Authorization"  # header the token goes in
-    auth_prefix: str = "Bearer"  # scheme word joined to the token with a space ("" for a bare API key)
-    token_enc: str = ""  # the shared token (auth_scope == "shared"), encrypted
-    # OAuth (auth_mode == "oauth", always per user). The admin configures the client once;
-    # each member authorizes and gets their own access/refresh tokens in McpCredential.
-    oauth_authorize_url: str = ""
-    oauth_token_url: str = ""
-    oauth_client_id: str = ""
-    oauth_client_secret_enc: str = ""  # encrypted; may be empty for a public client (PKCE only)
-    oauth_scopes: str = ""  # space-separated
-
-
-class McpCredential(SQLModel, table=True):
-    """A per-user credential for an MCP server (auth_scope == "user" or OAuth): each person
-    connects their own account, so a shared team bot uses the requester's own access."""
-    __table_args__ = (UniqueConstraint("mcp_server_id", "user_id", name="uq_mcpcred_server_user"),)
-    id: Optional[int] = Field(default=None, primary_key=True)
-    mcp_server_id: int = Field(index=True)
-    user_id: int = Field(index=True)
-    value_enc: str = ""  # the user's token (static) or OAuth access token, encrypted
-    refresh_enc: str = ""  # OAuth refresh token, encrypted
-    expires_at: Optional[datetime] = None  # OAuth access-token expiry; None = no expiry known
+    transport: str = "stdio"  # "stdio" | "http"
+    argv: list = Field(default_factory=list, sa_column=Column(JSON))  # stdio: the command and its arguments
+    url: str = ""  # http: the streamable HTTP endpoint
+    headers: dict = Field(default_factory=dict, sa_column=Column(JSON))  # http: values may hold ${KEY} of the secret
+    secret: str = ""  # name of a ProjectSecret; its keys become the env of a stdio server and ${KEY} in headers
+    owner_id: int = Field(foreign_key="user.id")  # who added it
+    owner_only: bool = True  # the tools exist only in turns where the owner is the one who acts
+    enabled: bool = True
+    tools: list = Field(default_factory=list, sa_column=Column(JSON))
+    tools_at: Optional[datetime] = None
+    error: str = ""  # of the last tools/list
+    created_at: datetime = Field(default_factory=now)
     updated_at: datetime = Field(default_factory=now)
 
 
-class McpOAuthState(SQLModel, table=True):
-    """Short-lived state for an MCP OAuth authorization (CSRF state + PKCE verifier)."""
+class McpCall(SQLModel, table=True):
+    """One row per call of a bot to an external MCP server: who, which tool, how it ended. No arguments or output."""
     id: Optional[int] = Field(default=None, primary_key=True)
-    state: str = Field(index=True)
-    mcp_server_id: int
-    user_id: int
-    code_verifier: str
+    created_at: datetime = Field(default_factory=now, index=True)
+    project_id: int = Field(index=True)
+    server_id: Optional[int] = None
+    server: str = ""
+    tool: str = ""
+    bot_id: Optional[int] = None
+    turn_id: Optional[int] = None
+    user_id: Optional[int] = None
+    outcome: str = ""  # ok | error | unavailable
+    detail: str = ""
+    duration_ms: int = 0
+
+
+class PushAllow(SQLModel, table=True):
+    """A person lets this bot push to feature branches under their name without asking each time. Pushes to
+    protected branches (scm.tools.PROTECTED_BRANCHES) still ask."""
+    id: Optional[int] = Field(default=None, primary_key=True)
+    bot_id: int = Field(foreign_key="bot.id", index=True)
+    user_id: int = Field(foreign_key="user.id")
     created_at: datetime = Field(default_factory=now)
 
 
-_connect_args = {"check_same_thread": False} if config.DB_URL.startswith("sqlite") else {}
-engine = create_engine(config.DB_URL, connect_args=_connect_args)
+
+class DocComment(SQLModel, table=True):
+    """A remark on lines of a .md file in the editor. The first row of a thread has thread_id None and holds the
+    anchor (lines and the quoted text, so it can follow the text when the file changes) and the status; replies
+    point to it. A row that asked a bot carries the bot, its turn and the snapshot taken just before; a row with a
+    bot but no snapshot yet waits for an earlier bot in the same thread (several bots work one after another). Such
+    a row has no body when it belongs to the remark above it that named more than one bot."""
+    id: Optional[int] = Field(default=None, primary_key=True)
+    project_id: int = Field(foreign_key="project.id", index=True)
+    path: str = Field(index=True)
+    thread_id: Optional[int] = Field(default=None, index=True)
+    line_start: int = 0
+    line_end: int = 0
+    quote: str = ""
+    excerpt: str = ""  # the text selected in the preview, within the quoted lines (first row of a thread only)
+    body: str = ""
+    author_user_id: int = Field(foreign_key="user.id")
+    bot_id: Optional[int] = Field(default=None, foreign_key="bot.id")
+    turn_id: Optional[int] = Field(default=None, foreign_key="turn.id")
+    snapshot_id: Optional[int] = None
+    status: str = "open"  # open | resolved (first row of a thread only)
+    created_at: datetime = Field(default_factory=now)
+
+
+class DocSnapshot(SQLModel, table=True):
+    """A .md file as it was just before a bot worked on a remark, for "Ongedaan maken"."""
+    id: Optional[int] = Field(default=None, primary_key=True)
+    project_id: int = Field(foreign_key="project.id", index=True)
+    path: str
+    text: str
+    version: str
+    created_at: datetime = Field(default_factory=now)
+
+
+class DocChat(SQLModel, table=True):
+    """The chat where bots work on the remarks of one document (created on the first question to a bot)."""
+    id: Optional[int] = Field(default=None, primary_key=True)
+    project_id: int = Field(foreign_key="project.id", index=True)
+    path: str
+    chat_id: int = Field(foreign_key="chat.id")
+
+
+class PromptBlob(SQLModel, table=True):
+    """A long text that repeats across model calls (system prompt, tool definitions), stored once by its sha256
+    (trace.py). Removed when no LlmCall with content still refers to it."""
+    sha256: str = Field(primary_key=True)
+    content: str = ""
+    created_at: datetime = Field(default_factory=now)
+
+
+class LlmCall(SQLModel, table=True):
+    """One model call in a turn: chat bots (llm.chat) and coding bots (through the bridge). The content (request,
+    response) is masked for project secrets, gzipped JSON, and wiped after TB_TRACE_DAYS (trace.purge_expired);
+    the rest stays. request holds only the messages after the first base_count of call base_call_id."""
+    id: Optional[int] = Field(default=None, primary_key=True)
+    turn_id: int = Field(foreign_key="turn.id", index=True)
+    model: str = ""
+    api: str = ""           # openai | anthropic | responses
+    system_sha: str = ""    # PromptBlob
+    tools_sha: str = ""     # PromptBlob
+    base_call_id: Optional[int] = None
+    base_count: int = 0
+    message_count: int = 0  # messages in the whole request
+    request: Optional[bytes] = Field(default=None, sa_column=Column(LargeBinary))
+    response: Optional[bytes] = Field(default=None, sa_column=Column(LargeBinary))
+    input_tokens: int = 0
+    output_tokens: int = 0
+    duration_ms: int = 0
+    error: str = ""
+    created_at: datetime = Field(default_factory=now)
+    content_expires_at: Optional[datetime] = Field(default=None, index=True)  # None: content already wiped
+
+
+class ToolCall(SQLModel, table=True):
+    """One tool call in a turn and how it ended. The step message stays what the chat shows; this row is for
+    finding back what happened. args and output are masked and wiped after TB_TRACE_DAYS; the rest stays."""
+    id: Optional[int] = Field(default=None, primary_key=True)
+    turn_id: int = Field(foreign_key="turn.id", index=True)
+    tool: str = ""
+    tool_use_id: str = ""  # coding bots: Claude Code's id, to match its result
+    args: dict = Field(default_factory=dict, sa_column=Column(JSON))
+    output: str = ""        # at most trace.OUTPUT_LIMIT characters
+    output_sha256: str = ""  # of the whole output
+    output_chars: int = 0
+    status: str = "running"  # running | ok | error | denied | stopped
+    approval_id: Optional[int] = None
+    message_id: Optional[int] = None
+    started_at: datetime = Field(default_factory=now)
+    duration_ms: int = 0
+    content_expires_at: Optional[datetime] = Field(default=None, index=True)
+
+
+class ChatWorkItem(SQLModel, table=True):
+    """A chat linked to an Azure DevOps work item or GitHub issue; its status follows the PRs (workitems.py)."""
+    id: Optional[int] = Field(default=None, primary_key=True)
+    project_id: int = Field(foreign_key="project.id", index=True)
+    chat_id: int = Field(foreign_key="chat.id", index=True)
+    provider: str  # Project.scm_provider when linked
+    ref: str = Field(index=True)  # "123" (Azure DevOps) or "<repo>#12" (GitHub)
+    title: str = ""
+    state: str = ""
+    url: str = ""
+    linked_by: int = Field(foreign_key="user.id")  # whose token reads and updates the item
+    prs: list = Field(default_factory=list, sa_column=Column(JSON))  # [{id, repo, title, status, url}]
+    sync_error: str = ""
+    synced_at: Optional[datetime] = None
+    done_at: Optional[datetime] = None  # done, closed or removed: no longer followed
+    created_at: datetime = Field(default_factory=now)
+
+
+class ChatDeliverable(SQLModel, table=True):
+    """What a chat delivers and keeps up to date (deliverables.py): a cost overview, documentation, a diagram, a link
+    to an app. A chat has any number ("Resultaten"); bots get their briefs in their prompt and update them when their
+    work touches them."""
+    id: Optional[int] = Field(default=None, primary_key=True)
+    project_id: int = Field(foreign_key="project.id", index=True)
+    chat_id: int = Field(foreign_key="chat.id", index=True)
+    title: str
+    kind: str = "file"  # file | url
+    path: str = ""  # kind file: relative to /workspace; under repos/<repo>/ a repo file, changed through a pull request
+    url: str = ""   # kind url: the app or page (http/https)
+    sort: int = 0
+    updated_turn_id: Optional[int] = None  # the bot turn that last set it
+    brief: str = ""  # what it must contain and where the data comes from: the instruction for every update
+    set_by: int = Field(foreign_key="user.id")
+    set_by_bot: Optional[int] = Field(default=None, foreign_key="bot.id")
+    created_at: datetime = Field(default_factory=now)
+    updated_at: datetime = Field(default_factory=now)  # title, path or brief changed
+    # The file itself (deliverables.observe): sha256 of what was last seen ("" = not looked yet, "-" = missing), and
+    # who changed it and when: a person, or a bot working for that person.
+    sha256: str = ""
+    changed_at: Optional[datetime] = None
+    changed_by: Optional[int] = Field(default=None, foreign_key="user.id")
+    changed_by_bot: Optional[int] = Field(default=None, foreign_key="bot.id")
+
+
+class PrWatch(SQLModel, table=True):
+    """A pull request a bot created or set autocomplete on (prwatch.py): TeamBots wakes the bot in its chat when the
+    PR is merged or its build fails, so the bot never has to wait for it in its turn."""
+    id: Optional[int] = Field(default=None, primary_key=True)
+    project_id: int = Field(foreign_key="project.id", index=True)
+    chat_id: int = Field(foreign_key="chat.id", index=True)
+    bot_id: int = Field(foreign_key="bot.id")
+    user_id: int = Field(foreign_key="user.id")  # whose token reads the PR; the wake-up message is theirs
+    provider: str  # Project.scm_provider
+    repo: str = ""
+    pr_id: int
+    url: str = ""
+    seen: list = Field(default_factory=list, sa_column=Column(JSON))  # events already reported, e.g. "build:123"
+    wakes: int = 0
+    sync_error: str = ""
+    synced_at: Optional[datetime] = None
+    done_at: Optional[datetime] = None  # merged, abandoned, given up: no longer followed
+    created_at: datetime = Field(default_factory=now)
+
+
+class AppSetting(SQLModel, table=True):
+    """A setting for the whole TeamBots instance, set by an admin (settings.py), e.g. foundry_blocked."""
+    key: str = Field(primary_key=True)
+    value: str = ""
+    updated_by: Optional[int] = Field(default=None, foreign_key="user.id")
+    updated_at: datetime = Field(default_factory=now)
+
+
+class Schedule(SQLModel, table=True):
+    """A planned task (schedules.py): at the planned moment the app posts `content` in the chat as the person who
+    created it, with @handle of the bot in front, and the bot starts as if that person had typed it."""
+    id: Optional[int] = Field(default=None, primary_key=True)
+    project_id: int = Field(foreign_key="project.id", index=True)
+    chat_id: int = Field(foreign_key="chat.id", index=True)
+    bot_id: int = Field(foreign_key="bot.id")
+    created_by: int = Field(foreign_key="user.id")  # acts in every run: approvals, DevOps and git
+    cron: str = ""                    # 5 fields (minute hour day month weekday); empty for a one-off task
+    run_at: Optional[datetime] = None  # one-off task: when (UTC)
+    timezone: str = ""                # the cron is read in this zone; empty: config.TIMEZONE
+    content: str = ""
+    enabled: bool = True
+    next_run_at: Optional[datetime] = Field(default=None, index=True)  # UTC; None when there is no next run
+    last_run_at: Optional[datetime] = None
+    last_turn_id: Optional[int] = None
+    failures: int = 0                 # runs in a row that ended in an error
+    note: str = ""                    # why the last planned moment did not run, or why the task was paused
+    created_at: datetime = Field(default_factory=now)
+    deleted_at: Optional[datetime] = None
+
+
+class Usage(SQLModel, table=True):
+    """Model tokens and their estimated cost (USD), one row per model call or coding run (usage.py).
+    Since the project overview; older use is only in Application Insights."""
+    id: Optional[int] = Field(default=None, primary_key=True)
+    project_id: int = Field(foreign_key="project.id", index=True)
+    bot_id: Optional[int] = Field(default=None, foreign_key="bot.id")
+    turn_id: Optional[int] = Field(default=None, foreign_key="turn.id")
+    model: str = ""
+    input_tokens: int = 0  # cached ones included
+    output_tokens: int = 0
+    cache_read_tokens: int = 0
+    cache_write_tokens: int = 0
+    cost_usd: Optional[float] = None  # None: no price known for this model
+    created_at: datetime = Field(default_factory=now, index=True)
+
+
+_engine = None
+
+
+def configure(url: str) -> None:
+    global _engine
+    if url.startswith("sqlite"):
+        # A SQLite connection costs nothing to open; no pool, so nothing long-lived can use it up.
+        from sqlalchemy.pool import NullPool
+        _engine = create_engine(url, connect_args={"check_same_thread": False}, poolclass=NullPool)
+    else:
+        _engine = create_engine(url)
+
+
+def get_engine():
+    if _engine is None:
+        configure(config.DB_URL)
+    return _engine
+
+
+# Columns added after the first release; create_all does not add columns to existing tables.
+_ADDED_COLUMNS = {"membership": {"handle": "VARCHAR NOT NULL DEFAULT ''",
+                                 "description": "VARCHAR NOT NULL DEFAULT ''"},
+                  "bot": {"kind": "VARCHAR NOT NULL DEFAULT 'chat'", "engine": "VARCHAR NOT NULL DEFAULT ''",
+                          # existing bots get 1: they receive all skills once (skills.migrate)
+                          "skills_pending_all": "BOOLEAN NOT NULL DEFAULT 1",
+                          "owner_user_id": "INTEGER", "disabled_at": "DATETIME"},
+                  "project": {"memory_gb": "INTEGER NOT NULL DEFAULT 2", "max_parallel_coding": "INTEGER",
+                              "auto_mention": "BOOLEAN NOT NULL DEFAULT 0",
+                              "voice_beta": "BOOLEAN NOT NULL DEFAULT 0", "github_models_org": "VARCHAR",
+                              "ssh_host_key": "VARCHAR NOT NULL DEFAULT ''",
+                              "devcontainer_repo": "VARCHAR NOT NULL DEFAULT ''",
+                              "devcontainer_image": "VARCHAR NOT NULL DEFAULT ''",
+                              "devcontainer_key": "VARCHAR NOT NULL DEFAULT ''",
+                              "devcontainer_status": "VARCHAR NOT NULL DEFAULT ''",
+                              "devcontainer_error": "VARCHAR NOT NULL DEFAULT ''",
+                              "compute_target": "VARCHAR NOT NULL DEFAULT 'local'",
+                              "knowledge_branch": "VARCHAR NOT NULL DEFAULT ''"},
+                  "chat": {"deleted_at": "DATETIME", "created_by": "INTEGER", "archived_at": "DATETIME",
+                           "intent": "VARCHAR NOT NULL DEFAULT ''", "notes": "VARCHAR NOT NULL DEFAULT ''",
+                           "notes_updated_at": "DATETIME", "notes_updated_by": "INTEGER",
+                           "notes_updated_by_bot": "INTEGER", "sort": "INTEGER NOT NULL DEFAULT 0"},
+                  "turn": {"progress": "JSON", "waiting_for": "VARCHAR NOT NULL DEFAULT ''", "task_by": "INTEGER",
+                           "bot_depth": "INTEGER NOT NULL DEFAULT 0", "resumes": "INTEGER NOT NULL DEFAULT 0",
+                           "bridge_key": "VARCHAR NOT NULL DEFAULT ''", "cc_offset": "INTEGER NOT NULL DEFAULT 0",
+                           "voice": "BOOLEAN NOT NULL DEFAULT 0", "parent_turn_id": "INTEGER",
+                           "model": "VARCHAR NOT NULL DEFAULT ''", "instructions_hash": "VARCHAR NOT NULL DEFAULT ''",
+                           "agents_md_hash": "VARCHAR NOT NULL DEFAULT ''",
+                           "otel_trace_id": "VARCHAR NOT NULL DEFAULT ''", "error": "VARCHAR NOT NULL DEFAULT ''"},
+                  "usertoken": {"account": "VARCHAR NOT NULL DEFAULT ''", "host": "VARCHAR NOT NULL DEFAULT ''"},
+                  "mcpaudit": {"oauth_grant_id": "INTEGER"},
+                  "doccomment": {"excerpt": "VARCHAR NOT NULL DEFAULT ''"},
+                  "chatdeliverable": {"sha256": "VARCHAR NOT NULL DEFAULT ''", "changed_at": "DATETIME",
+                                      "changed_by": "INTEGER", "changed_by_bot": "INTEGER",
+                                      "kind": "VARCHAR NOT NULL DEFAULT 'file'", "url": "VARCHAR NOT NULL DEFAULT ''",
+                                      "sort": "INTEGER NOT NULL DEFAULT 0", "updated_turn_id": "INTEGER"}}
+
+
+def _drop_unique_chat_id(con) -> None:
+    """ChatDeliverable.chat_id was unique (one result per chat); now a chat has several. SQLite cannot drop a
+    constraint, so the table is built again with the same rows."""
+    from sqlalchemy import inspect, text
+    insp = inspect(con)
+    uniques = [u for u in insp.get_unique_constraints("chatdeliverable") if u["column_names"] == ["chat_id"]]
+    if not uniques:
+        return
+    if con.dialect.name != "sqlite":
+        for u in uniques:
+            con.execute(text(f'ALTER TABLE chatdeliverable DROP CONSTRAINT "{u["name"]}"'))
+        return
+    cols = [c["name"] for c in insp.get_columns("chatdeliverable")]
+    con.execute(text("ALTER TABLE chatdeliverable RENAME TO chatdeliverable_old"))
+    for ix in insp.get_indexes("chatdeliverable_old"):
+        con.execute(text(f'DROP INDEX IF EXISTS "{ix["name"]}"'))
+    SQLModel.metadata.tables["chatdeliverable"].create(con)
+    keep = ", ".join(c for c in cols if c in SQLModel.metadata.tables["chatdeliverable"].c)
+    con.execute(text(f"INSERT INTO chatdeliverable ({keep}) SELECT {keep} FROM chatdeliverable_old"))
+    con.execute(text("DROP TABLE chatdeliverable_old"))
 
 
 def init_db() -> None:
+    from sqlalchemy import inspect, text
+    engine = get_engine()
     SQLModel.metadata.create_all(engine)
-    # New columns must exist before any SELECT through the ORM model.
-    _ensure_handoff_columns()
-    _ensure_project_activity_feed_index()
-    _ensure_channelmember_mention_only()
-    _ensure_home_columns()
-    _ensure_endpoint_provider_columns()
-    _ensure_oauth_columns()
-    _ensure_costs_columns()
-    _ensure_router_columns()
-    _ensure_mcp_auth_columns()
-    _ensure_memory_team_column()
-    _ensure_project_scope_columns()
-    from .usage import seed_prices
-    seed_prices()
-    migrate_channel_bots()
-    from .home import migrate_home_bots
-    migrate_home_bots()
-    migrate_project_connections()
+    with engine.begin() as con:
+        for table, columns in _ADDED_COLUMNS.items():
+            have = {c["name"] for c in inspect(con).get_columns(table)}
+            for name, ddl in columns.items():
+                if name not in have:
+                    con.execute(text(f"ALTER TABLE {table} ADD COLUMN {name} {ddl}"))
+        _drop_unique_chat_id(con)
+        # Ownership moved from Project.owner_id to Membership.role: a project without an owner membership gets its
+        # creator back as owner. Afterwards the rules (access.set_owner) keep at least one owner.
+        con.execute(text(
+            "UPDATE membership SET role = 'owner' WHERE removed_at IS NULL AND EXISTS ("
+            " SELECT 1 FROM project p WHERE p.id = membership.project_id AND p.owner_id = membership.user_id)"
+            " AND NOT EXISTS (SELECT 1 FROM membership o WHERE o.project_id = membership.project_id"
+            " AND o.role = 'owner' AND o.removed_at IS NULL)"))
 
 
-def _ensure_project_activity_feed_index() -> None:
-    """Keep exactly one new-style activity feed per project.
-
-    Old activity feeds have a bot_id and deliberately stay untouched: moving those
-    historic summaries into a project-wide feed would broaden their audience.
-    """
-    with Session(engine) as s:
-        feeds = s.exec(select(Conversation).where(
-            Conversation.kind == "feed", Conversation.bot_id.is_(None)
-        ).order_by(Conversation.team_id, Conversation.id)).all()
-        primary_by_team: dict[int, Conversation] = {}
-        for feed in feeds:
-            primary = primary_by_team.setdefault(feed.team_id, feed)
-            if primary is feed:
-                continue
-            for message in s.exec(select(Message).where(Message.conversation_id == feed.id)).all():
-                message.conversation_id = primary.id
-                s.add(message)
-            s.delete(feed)
-        s.commit()
-    # NULL values are normally distinct in a composite unique constraint, so use
-    # a partial index for just the bot-less, project-wide feeds.
-    with engine.begin() as conn:
-        conn.exec_driver_sql(
-            "CREATE UNIQUE INDEX IF NOT EXISTS uq_conversation_project_activity_feed "
-            "ON conversation (team_id) WHERE kind = 'feed' AND bot_id IS NULL"
-        )
-
-
-def _ensure_channelmember_mention_only() -> None:
-    """Add ChannelMember.mention_only on databases created before that column existed."""
-    if not config.DB_URL.startswith("sqlite"):
-        return
-    with engine.connect() as conn:
-        cols = [r[1] for r in conn.exec_driver_sql("PRAGMA table_info(channelmember)").fetchall()]
-        if "mention_only" not in cols:
-            conn.exec_driver_sql(
-                "ALTER TABLE channelmember ADD COLUMN mention_only BOOLEAN NOT NULL DEFAULT 0")
-            conn.commit()
-
-
-def _ensure_oauth_columns() -> None:
-    """Add User.email and AuthToken.created_at on databases created before OAuth sign-in."""
-    if not config.DB_URL.startswith("sqlite"):
-        return
-    with engine.connect() as conn:
-        user_cols = [r[1] for r in conn.exec_driver_sql("PRAGMA table_info(user)").fetchall()]
-        if "email" not in user_cols:
-            conn.exec_driver_sql("ALTER TABLE user ADD COLUMN email VARCHAR NOT NULL DEFAULT ''")
-        token_cols = [r[1] for r in conn.exec_driver_sql("PRAGMA table_info(authtoken)").fetchall()]
-        if "created_at" not in token_cols:
-            conn.exec_driver_sql("ALTER TABLE authtoken ADD COLUMN created_at DATETIME")
-        state_tbl = conn.exec_driver_sql(
-            "SELECT name FROM sqlite_master WHERE type='table' AND name='oauthstate'").fetchall()
-        if state_tbl:
-            state_cols = [r[1] for r in conn.exec_driver_sql("PRAGMA table_info(oauthstate)").fetchall()]
-            if "invite_code" not in state_cols:
-                conn.exec_driver_sql("ALTER TABLE oauthstate ADD COLUMN invite_code VARCHAR NOT NULL DEFAULT ''")
-        conn.commit()
-
-
-def _ensure_home_columns() -> None:
-    """Add User.home_* and Bot.is_home on databases created before those columns existed."""
-    if not config.DB_URL.startswith("sqlite"):
-        return
-    with engine.connect() as conn:
-        user_cols = [r[1] for r in conn.exec_driver_sql("PRAGMA table_info(user)").fetchall()]
-        if "home_endpoint_id" not in user_cols:
-            conn.exec_driver_sql("ALTER TABLE user ADD COLUMN home_endpoint_id INTEGER")
-        if "home_model" not in user_cols:
-            conn.exec_driver_sql("ALTER TABLE user ADD COLUMN home_model VARCHAR DEFAULT ''")
-        bot_cols = [r[1] for r in conn.exec_driver_sql("PRAGMA table_info(bot)").fetchall()]
-        if "is_home" not in bot_cols:
-            conn.exec_driver_sql("ALTER TABLE bot ADD COLUMN is_home BOOLEAN NOT NULL DEFAULT 0")
-        conn.commit()
-
-
-def _ensure_endpoint_provider_columns() -> None:
-    """Add Endpoint.provider and github_domain on databases created before those columns existed."""
-    if not config.DB_URL.startswith("sqlite"):
-        return
-    with engine.connect() as conn:
-        cols = [r[1] for r in conn.exec_driver_sql("PRAGMA table_info(endpoint)").fetchall()]
-        if "provider" not in cols:
-            conn.exec_driver_sql("ALTER TABLE endpoint ADD COLUMN provider VARCHAR DEFAULT 'openai'")
-        if "github_domain" not in cols:
-            conn.exec_driver_sql("ALTER TABLE endpoint ADD COLUMN github_domain VARCHAR DEFAULT ''")
-        if "models_json" not in cols:
-            conn.exec_driver_sql("ALTER TABLE endpoint ADD COLUMN models_json VARCHAR DEFAULT ''")
-        if "models_fetched_at" not in cols:
-            conn.exec_driver_sql("ALTER TABLE endpoint ADD COLUMN models_fetched_at DATETIME")
-        conn.commit()
-
-
-
-def _ensure_router_columns() -> None:
-    """Router rules, local-only bots, and route labels on older databases."""
-    if not config.DB_URL.startswith("sqlite"):
-        return
-    with engine.connect() as conn:
-        ep_cols = [r[1] for r in conn.exec_driver_sql("PRAGMA table_info(endpoint)").fetchall()]
-        if "rules_json" not in ep_cols:
-            conn.exec_driver_sql("ALTER TABLE endpoint ADD COLUMN rules_json VARCHAR DEFAULT ''")
-        bot_cols = [r[1] for r in conn.exec_driver_sql("PRAGMA table_info(bot)").fetchall()]
-        if "local_only" not in bot_cols:
-            conn.exec_driver_sql("ALTER TABLE bot ADD COLUMN local_only BOOLEAN NOT NULL DEFAULT 0")
-        if "runner" not in bot_cols:
-            conn.exec_driver_sql("ALTER TABLE bot ADD COLUMN runner VARCHAR DEFAULT ''")
-        if "workdir" not in bot_cols:
-            conn.exec_driver_sql("ALTER TABLE bot ADD COLUMN workdir VARCHAR DEFAULT ''")
-        usage_cols = [r[1] for r in conn.exec_driver_sql("PRAGMA table_info(llmusage)").fetchall()]
-        if "route" not in usage_cols:
-            conn.exec_driver_sql("ALTER TABLE llmusage ADD COLUMN route VARCHAR DEFAULT ''")
-        if "route_reason" not in usage_cols:
-            conn.exec_driver_sql("ALTER TABLE llmusage ADD COLUMN route_reason VARCHAR DEFAULT ''")
-        msg_cols = [r[1] for r in conn.exec_driver_sql("PRAGMA table_info(message)").fetchall()]
-        if "route" not in msg_cols:
-            conn.exec_driver_sql("ALTER TABLE message ADD COLUMN route VARCHAR DEFAULT ''")
-        if "route_reason" not in msg_cols:
-            conn.exec_driver_sql("ALTER TABLE message ADD COLUMN route_reason VARCHAR DEFAULT ''")
-        conn.commit()
-
-
-def _ensure_mcp_auth_columns() -> None:
-    """Add McpServer auth columns on databases created before per-user MCP auth existed."""
-    if not config.DB_URL.startswith("sqlite"):
-        return
-    with engine.connect() as conn:
-        cols = [r[1] for r in conn.exec_driver_sql("PRAGMA table_info(mcpserver)").fetchall()]
-        adds = {
-            "auth_mode": "VARCHAR NOT NULL DEFAULT 'none'",
-            "auth_scope": "VARCHAR NOT NULL DEFAULT 'shared'",
-            "auth_header": "VARCHAR NOT NULL DEFAULT 'Authorization'",
-            "auth_prefix": "VARCHAR NOT NULL DEFAULT 'Bearer'",
-            "token_enc": "VARCHAR NOT NULL DEFAULT ''",
-        }
-        oauth_adds = {
-            "oauth_authorize_url": "VARCHAR NOT NULL DEFAULT ''",
-            "oauth_token_url": "VARCHAR NOT NULL DEFAULT ''",
-            "oauth_client_id": "VARCHAR NOT NULL DEFAULT ''",
-            "oauth_client_secret_enc": "VARCHAR NOT NULL DEFAULT ''",
-            "oauth_scopes": "VARCHAR NOT NULL DEFAULT ''",
-        }
-        for name, decl in {**adds, **oauth_adds}.items():
-            if name not in cols:
-                conn.exec_driver_sql(f"ALTER TABLE mcpserver ADD COLUMN {name} {decl}")
-        cred_tbl = conn.exec_driver_sql(
-            "SELECT name FROM sqlite_master WHERE type='table' AND name='mcpcredential'").fetchall()
-        if cred_tbl:
-            cred_cols = [r[1] for r in conn.exec_driver_sql("PRAGMA table_info(mcpcredential)").fetchall()]
-            if "refresh_enc" not in cred_cols:
-                conn.exec_driver_sql("ALTER TABLE mcpcredential ADD COLUMN refresh_enc VARCHAR NOT NULL DEFAULT ''")
-            if "expires_at" not in cred_cols:
-                conn.exec_driver_sql("ALTER TABLE mcpcredential ADD COLUMN expires_at DATETIME")
-        conn.commit()
-
-
-def _ensure_handoff_columns() -> None:
-    """Add Conversation.peer_bot_id (bot-to-bot threads) and the rolling summary columns on older databases."""
-    if not config.DB_URL.startswith("sqlite"):
-        return
-    with engine.connect() as conn:
-        cols = [r[1] for r in conn.exec_driver_sql("PRAGMA table_info(conversation)").fetchall()]
-        if "peer_bot_id" not in cols:
-            conn.exec_driver_sql("ALTER TABLE conversation ADD COLUMN peer_bot_id INTEGER")
-        if "summary" not in cols:
-            conn.exec_driver_sql("ALTER TABLE conversation ADD COLUMN summary VARCHAR NOT NULL DEFAULT ''")
-        if "summary_upto" not in cols:
-            conn.exec_driver_sql("ALTER TABLE conversation ADD COLUMN summary_upto INTEGER NOT NULL DEFAULT 0")
-        conn.commit()
-
-
-def _ensure_memory_team_column() -> None:
-    """Memory moved from per bot to per project: add Memory.team_id and fill it from the bot."""
-    if not config.DB_URL.startswith("sqlite"):
-        return
-    with engine.connect() as conn:
-        cols = [r[1] for r in conn.exec_driver_sql("PRAGMA table_info(memory)").fetchall()]
-        if "team_id" not in cols:
-            conn.exec_driver_sql("ALTER TABLE memory ADD COLUMN team_id INTEGER NOT NULL DEFAULT 0")
-            conn.exec_driver_sql("CREATE INDEX IF NOT EXISTS ix_memory_team_id ON memory (team_id)")
-            conn.exec_driver_sql(
-                "UPDATE memory SET team_id = COALESCE((SELECT bot.team_id FROM bot WHERE bot.id = memory.bot_id), 0)")
-            conn.commit()
-
-
-def _ensure_costs_columns() -> None:
-    """Add project budget columns on databases created before cost tracking existed."""
-    if not config.DB_URL.startswith("sqlite"):
-        return
-    with engine.connect() as conn:
-        cols = [r[1] for r in conn.exec_driver_sql("PRAGMA table_info(team)").fetchall()]
-        if "monthly_budget" not in cols:
-            conn.exec_driver_sql("ALTER TABLE team ADD COLUMN monthly_budget FLOAT")
-        if "budget_currency" not in cols:
-            conn.exec_driver_sql("ALTER TABLE team ADD COLUMN budget_currency VARCHAR DEFAULT 'USD'")
-        if "budget_block" not in cols:
-            conn.exec_driver_sql("ALTER TABLE team ADD COLUMN budget_block BOOLEAN NOT NULL DEFAULT 0")
-        conn.commit()
-
-
-def _sqlite_path():
-    if not config.DB_URL.startswith("sqlite"):
-        return None
-    # sqlite:////abs or sqlite:///rel
-    return Path(config.DB_URL.split("sqlite:///", 1)[1])
-
-
-def migrate_channel_bots() -> dict:
-    """One-time: every project bot joins every project channel, and they reply by default.
-
-    Runs only once (flag in AppSetting). Does not re-add a bot that was later removed.
-    """
-    out = {"added": 0, "already": True}
-    with Session(engine) as s:
-        flag = s.get(AppSetting, "channel_bots_autojoin_v1")
-        if flag and flag.value == "done":
-            return out
-        path = _sqlite_path()
-        if path and path.exists():
-            bak = path.with_name(path.name + ".bak-channel-bots")
-            if not bak.exists():
-                import shutil
-                shutil.copy2(path, bak)
-        out["already"] = False
-        channels = s.exec(select(Conversation).where(Conversation.kind == "channel")).all()
-        added = 0
-        for ch in channels:
-            for bot in s.exec(select(Bot).where(Bot.team_id == ch.team_id)).all():
-                row = s.exec(select(ChannelMember).where(
-                    ChannelMember.conversation_id == ch.id, ChannelMember.bot_id == bot.id)).first()
-                if row:
-                    if row.mention_only:
-                        row.mention_only = False
-                        s.add(row)
-                else:
-                    s.add(ChannelMember(conversation_id=ch.id, bot_id=bot.id, mention_only=False))
-                    added += 1
-        s.add(AppSetting(key="channel_bots_autojoin_v1", value="done"))
-        s.commit()
-        out["added"] = added
-    return out
-
-
-def _ensure_project_scope_columns() -> None:
-    """Secrets and MCP servers can belong to a whole project: add team_id (0 = bot scope)."""
-    if not config.DB_URL.startswith("sqlite"):
-        return
-    with engine.connect() as conn:
-        for table in ("secret", "mcpserver"):
-            cols = [r[1] for r in conn.exec_driver_sql(f"PRAGMA table_info({table})").fetchall()]
-            if "team_id" not in cols:
-                conn.exec_driver_sql(f"ALTER TABLE {table} ADD COLUMN team_id INTEGER NOT NULL DEFAULT 0")
-                conn.exec_driver_sql(f"CREATE INDEX IF NOT EXISTS ix_{table}_team_id ON {table} (team_id)")
-        conn.commit()
-
-
-def _hosts_key(hosts: str) -> str:
-    return ",".join(sorted({h.strip().lower() for h in hosts.split(",") if h.strip()}))
-
-
-def _mcp_key(r: "McpServer") -> tuple:
-    dec = lambda v: config.decrypt(v) if v else ""  # noqa: E731 - encryption is not deterministic
-    return (r.name, r.url.strip(), bool(r.trusted), dec(r.headers_enc), r.auth_mode or "none",
-            r.auth_scope or "shared", r.auth_header or "", r.auth_prefix or "", dec(r.token_enc),
-            r.oauth_authorize_url or "", r.oauth_token_url or "", r.oauth_client_id or "",
-            dec(r.oauth_client_secret_enc), r.oauth_scopes or "")
-
-
-def migrate_project_connections() -> dict:
-    """One-time: a secret or MCP server that two or more bots of a project have identically
-    becomes one project-wide item, and the bot copies are removed.
-
-    Identical means the same name and the same decrypted value and settings (hosts, URL, auth,
-    trust). When one name has several different versions, only the most common one moves; the
-    bots with another version keep theirs, and a bot item overrides the project item. Per-user
-    MCP credentials move along (the most recently updated one per person wins).
-    """
-    key = "project_connections_v1"
-    out = {"secrets": 0, "mcp": 0, "already": True}
-    with Session(engine) as s:
-        flag = s.get(AppSetting, key)
-        if flag and flag.value == "done":
-            return out
-        out["already"] = False
-        path = _sqlite_path()
-        if path and path.exists():
-            bak = path.with_name(path.name + ".bak-project-connections")
-            if not bak.exists():
-                import shutil
-                shutil.copy2(path, bak)
-        bots = {b.id: b for b in s.exec(select(Bot).where(Bot.team_id > 0, Bot.is_home == False)).all()}  # noqa: E712
-
-        def groups(rows, keyfn):
-            """team -> name -> the largest group of identical rows held by 2+ bots"""
-            by: dict[tuple, list] = {}
-            for r in rows:
-                if r.bot_id in bots and not r.team_id:
-                    by.setdefault((bots[r.bot_id].team_id, keyfn(r)), []).append(r)
-            best: dict[tuple, list] = {}
-            for (team_id, k), rs in by.items():
-                if len({r.bot_id for r in rs}) < 2:
-                    continue
-                slot = (team_id, k[0])
-                if slot not in best or len(rs) > len(best[slot]):
-                    best[slot] = rs
-            return best
-
-        def taken(model, team_id, name):
-            return s.exec(select(model).where(model.team_id == team_id, model.bot_id == 0, model.name == name)).first()
-
-        sec_groups = groups(s.exec(select(Secret)).all(),
-                            lambda r: (r.name, config.decrypt(r.value_enc), _hosts_key(r.hosts)))
-        for (team_id, name), rs in sec_groups.items():
-            if taken(Secret, team_id, name):
-                continue
-            s.add(Secret(team_id=team_id, bot_id=0, name=name, value_enc=rs[0].value_enc, hosts=_hosts_key(rs[0].hosts)))
-            for r in rs:
-                s.delete(r)
-            out["secrets"] += 1
-
-        mcp_groups = groups(s.exec(select(McpServer)).all(), _mcp_key)
-        for (team_id, name), rs in mcp_groups.items():
-            if taken(McpServer, team_id, name):
-                continue
-            src = rs[0]
-            new = McpServer(**{**src.model_dump(exclude={"id"}), "team_id": team_id, "bot_id": 0})
-            s.add(new)
-            s.flush()
-            old_ids = [r.id for r in rs]
-            newest: dict[int, McpCredential] = {}
-            for c in s.exec(select(McpCredential).where(McpCredential.mcp_server_id.in_(old_ids))).all():
-                keep = newest.get(c.user_id)
-                if keep is None or (c.updated_at.timestamp() if c.updated_at else 0) > (
-                        keep.updated_at.timestamp() if keep.updated_at else 0):
-                    newest[c.user_id] = c
-            for c in s.exec(select(McpCredential).where(McpCredential.mcp_server_id.in_(old_ids))).all():
-                if newest.get(c.user_id) is c:
-                    c.mcp_server_id = new.id
-                    s.add(c)
-                else:
-                    s.delete(c)
-            for st in s.exec(select(McpOAuthState).where(McpOAuthState.mcp_server_id.in_(old_ids))).all():
-                s.delete(st)
-            s.flush()
-            for r in rs:
-                s.delete(r)
-            out["mcp"] += 1
-        s.add(AppSetting(key=key, value="done"))
-        s.commit()
-    return out
-
-
-def session() -> Session:
-    return Session(engine, expire_on_commit=False)
-
-
-__all__ = [n for n in dir() if not n.startswith("_")] + ["select"]
+def get_session():
+    with Session(get_engine()) as session:
+        yield session

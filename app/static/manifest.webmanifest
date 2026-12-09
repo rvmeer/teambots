@@ -1,13 +1,14 @@
 {
   "name": "TeamBots",
   "short_name": "TeamBots",
-  "description": "Bots for your team, on your own model endpoint.",
+  "description": "Mensen en bots samen in projectchats.",
   "id": "/",
   "start_url": "/",
   "scope": "/",
   "display": "standalone",
   "background_color": "#0c0c0d",
   "theme_color": "#0c0c0d",
+  "lang": "nl",
   "icons": [
     { "src": "/static/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
     { "src": "/static/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },

@@ -1,0 +1,36 @@
+# sandboxd on its own host (a compute target, app/sandbox/targets.py): a separate Azure sandbox VM in the same VNet,
+# or e.g. a Hetzner server behind a WireGuard tunnel to the web VM. scripts/sandbox-host-setup.sh places this file
+# in /opt/teambots. The app, caddy and the bridge stay on the web VM (docker-compose.yml), which knows this host
+# from the secret teambots-compute-targets and publishes the bridge on TB_BRIDGE_PRIVATE_IP.
+#
+# .env next to this file:
+#   ACR, SANDBOXD_TAG, SANDBOX_TAG       images, as on the web VM
+#   SANDBOXD_LISTEN=10.60.1.5:8443       this host's private IP (VNet or WireGuard), never 0.0.0.0
+# and /etc/teambots/sandboxd.env (mode 600): TB_SANDBOXD_TOKEN=<at least 32 random characters>
+# TLS: /etc/teambots/tls/sandboxd.{crt,key}, signed by a CA the web VM trusts (TB_SANDBOXD_CA).
+# Network isolation: run deploy/sandbox-net.sh with TB_BRIDGE_HOST=<web private IP> (and TB_SANDBOX_DENY_NETS for
+# the tunnel or provider networks) at boot, before this.
+services:
+  sandboxd:
+    image: ${ACR}/teambots-app:${SANDBOXD_TAG}
+    command: ["python", "-m", "app.sandboxd"]
+    env_file: /etc/teambots/sandboxd.env
+    environment:
+      TB_SANDBOXD_LISTEN: ${SANDBOXD_LISTEN}
+      TB_SANDBOXD_TLS_CERT: /tls/sandboxd.crt
+      TB_SANDBOXD_TLS_KEY: /tls/sandboxd.key
+      TB_SANDBOX_IMAGE: ${ACR}/teambots-sandbox:${SANDBOX_TAG}
+      TB_SANDBOX_NETWORK: tb-sandbox
+      TB_DATA_DIR: /tmp/sandboxd
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - /etc/teambots/tls:/tls:ro
+    # Host network so it can bind the private IP; it only listens there (app/sandboxd.py refuses 0.0.0.0).
+    network_mode: host
+    healthcheck:
+      test: ["CMD", "python", "-c", "import os, ssl, urllib.request; urllib.request.urlopen('https://' + os.environ['TB_SANDBOXD_LISTEN'] + '/health', timeout=5, context=ssl._create_unverified_context())"]
+      interval: 15s
+      timeout: 5s
+      retries: 10
+      start_period: 10s
+    restart: unless-stopped

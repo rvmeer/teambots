@@ -1,491 +1,242 @@
-"""The knowledge base of a project: a directory tree of text files in a git repository.
+"""Knowledge base sync: /workspace/knowledge of every project computer is backed up in one git repo per TeamBots
+installation (TB_KNOWLEDGE_REPO, "org/project/repo" in Azure DevOps), with a branch per project
+(Project.knowledge_branch, "project/<id>-<slug>"). Besluit 037.
 
-Layout (all optional; people and bots may add any directories and files):
+- Restore: before the first turn of a project in this process, and whenever knowledge/.git is missing (a new or
+  emptied project computer), TeamBots fetches the project's branch and checks it out in /workspace/knowledge. A
+  branch that does not exist yet is created from what the computer has.
+- Back up: after every turn and every skill change through the app, a sync is scheduled (debounced). It commits
+  what is not committed yet, merges a newer remote branch and pushes to the project's branch. A failed sync never
+  blocks a bot: it is logged and retried later.
 
-    AGENTS.md            project context, read by every bot of the project
-    memory/*.md          team memory notes (memory/notes.md is what the `memory` tool edits)
-    users/<username>.md  the profile of one person in this project
-    skills/<name>.md     a skill: optional front matter (name, description) and the steps
-
-Every change, from the UI, the API, a bot tool or the learning review, is one git commit authored by
-the person ("Koen <koen@…>") or the bot ("Helper (bot)"), so history shows who changed what.
-
-Writes use optimistic concurrency. Reading a file returns its hash (the first 16 hex characters of
-the sha256 of its content). A write, patch, delete or revert must pass the hash it is based on as
-``base_hash``; creating a file passes ``None`` and requires that it does not exist yet. When the file
-changed in between, the write is refused with a ``Conflict`` that says who changed it last and shows a
-diff, so a bot knows it would overwrite a person's (or another bot's) work.
-
-The overview bot has no project; its knowledge base belongs to that bot (key ``b<bot id>``).
+TeamBots runs git with the DevOps token of the person whose turn or change triggered the sync; the token goes to
+the network commands on stdin, which run in a fresh temporary repo (never in the knowledge repo itself, whose
+.git/config a bot can change), and nothing is stored on the project computer. So a bot can't reach the remote, and a
+project computer only ever gets its own branch: TeamBots picks the branch, not the computer.
 """
-from __future__ import annotations
-
-import contextvars
-import difflib
-import hashlib
-import os
+import asyncio
+import json
+import logging
 import re
-import subprocess
-import threading
-from collections import defaultdict
-from dataclasses import dataclass
+from typing import Optional
 
-from . import config
+from sqlmodel import Session
 
-MAX_FILE_CHARS = 200_000
-MAX_DEPTH = 8
-_SEGMENT = re.compile(r"[A-Za-z0-9][A-Za-z0-9 ._@+-]{0,99}")
-_KEY = re.compile(r"[pb][0-9]+")
-KEEP = ".gitkeep"  # git does not track empty directories
-_locks: dict[str, threading.RLock] = defaultdict(threading.RLock)
-_ready: set[str] = set()
+from . import config, db
 
+log = logging.getLogger("teambots.knowledge")
 
-class KnowledgeError(ValueError):
-    """Bad input (path, missing file, …). The message is meant for the person or the model."""
+DEBOUNCE_SECONDS = 20.0
+RETRY_SECONDS = 300.0
+MAX_RETRIES = 3  # then the next turn or change tries again
+RESTORE_TIMEOUT = 90.0
+SYNC_TIMEOUT = 300.0
 
+_restored: set[int] = set()
+_pending: dict[int, asyncio.Task] = {}
 
-class Conflict(Exception):
-    """The file changed since the version the caller based its change on."""
+# Runs inside the project computer. argv: workspace, url, branch, project name; stdin: the auth header line.
+# Prints one JSON line. Runs under the same lock as skill changes (skills.py), so it never commits halfway one.
+_SYNC = r'''
+import fcntl, json, os, shutil, subprocess, sys, tempfile
+ws, url, branch, project = sys.argv[1:5]
+ws = os.path.realpath(ws); kb = os.path.join(ws, "knowledge")
+header = sys.stdin.readline().rstrip("\n")
+tmp = tempfile.mkdtemp(prefix="tb-kb-")
+ENV = {"PATH": os.environ.get("PATH", "/usr/local/bin:/usr/bin:/bin"), "HOME": tmp, "GIT_CONFIG_GLOBAL": "/dev/null",
+       "GIT_CONFIG_NOSYSTEM": "1", "GIT_TERMINAL_PROMPT": "0", "LC_ALL": "C",
+       "GIT_AUTHOR_NAME": "TeamBots", "GIT_AUTHOR_EMAIL": "teambots@teambots.local",
+       "GIT_COMMITTER_NAME": "TeamBots", "GIT_COMMITTER_EMAIL": "teambots@teambots.local"}
+SAFE = ["-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "-c", "http.followRedirects=false",
+        "-c", "protocol.file.allow=always", "-c", "commit.gpgsign=false"]
+REMOTE = "refs/tb-sync/remote"
 
-    def __init__(self, info: dict):
-        super().__init__(info.get("message", "conflict"))
-        self.info = info
+def git(where, *a, net=False):
+    env = dict(ENV)
+    if net:  # the token only ever goes to a fresh temporary repo, never to the knowledge repo
+        env.update(GIT_CONFIG_COUNT="1", GIT_CONFIG_KEY_0="http.extraheader", GIT_CONFIG_VALUE_0=header)
+    return subprocess.run(["git", *SAFE, "-C", where, *a], capture_output=True, text=True, env=env, timeout=240)
+def done(**kw):
+    shutil.rmtree(tmp, ignore_errors=True)
+    print(json.dumps(kw)); sys.exit(0)
+def fail(what, r):
+    done(error=what + ": " + (r.stderr or r.stdout).strip()[-400:])
 
+os.makedirs(os.path.join(ws, ".teambots"), exist_ok=True)
+lock = open(os.path.join(ws, ".teambots", "knowledge.lock"), "w")
+fcntl.flock(lock, fcntl.LOCK_EX)
+created = not os.path.isdir(os.path.join(kb, ".git"))
+if created:
+    os.makedirs(kb, exist_ok=True)
+    r = git(kb, "init", "-q", "-b", "main")
+    if r.returncode:
+        fail("init", r)
 
-@dataclass(frozen=True)
-class Author:
-    name: str
-    email: str
+fetched = os.path.join(tmp, "f.git")
+git(tmp, "init", "-q", "--bare", fetched)
+r = git(fetched, "fetch", "-q", "--no-tags", url, f"+refs/heads/{branch}:refs/heads/remote", net=True)
+if r.returncode and "remote ref" not in (r.stderr + r.stdout).lower():
+    fail("ophalen", r)
+remote = r.returncode == 0
+if remote:
+    r = git(kb, "fetch", "-q", "--no-tags", fetched, f"+refs/heads/remote:{REMOTE}")
+    if r.returncode:
+        fail("ophalen", r)
 
-    def label(self) -> str:
-        return self.name
+has_head = git(kb, "rev-parse", "-q", "--verify", "HEAD").returncode == 0
+restored = False
+if remote and not has_head:
+    # A new or emptied computer: take the branch. Files git doesn't know stay, and are committed below.
+    r = git(kb, "reset", "-q", "--hard", REMOTE)
+    if r.returncode:
+        fail("herstellen", r)
+    restored = has_head = True
 
+git(kb, "add", "-A")
+if git(kb, "diff", "--cached", "--quiet").returncode:
+    r = git(kb, "commit", "-q", "-m", f"Kennisbank {project}: wijzigingen vastgelegd door TeamBots")
+    if r.returncode:
+        fail("vastleggen", r)
 
-SYSTEM = Author("TeamBots", "system@teambots.local")
-MIGRATION = Author("TeamBots migration", "migration@teambots.local")
-LEARNING = Author("learning-review (bot)", "learning-review@bots.teambots.local")
+if remote and git(kb, "merge-base", "--is-ancestor", REMOTE, "HEAD").returncode != 0:
+    if git(kb, "merge-base", "--is-ancestor", "HEAD", REMOTE).returncode == 0:
+        r = git(kb, "merge", "-q", "--ff-only", REMOTE)
+    else:
+        r = git(kb, "merge", "-q", "--no-edit", "--allow-unrelated-histories", "-m",
+                f"Kennisbank {project}: samengevoegd met {branch}", REMOTE)
+    if r.returncode:
+        git(kb, "merge", "--abort")
+        fail("samenvoegen", r)
+    restored = True
 
-
-def _clean_name(name: str) -> str:
-    return re.sub(r"[<>\n\r\x00]", "", name or "").strip() or "unknown"
-
-
-def user_author(user) -> Author:
-    email = (user.email or "").strip() or f"{user.username}@users.teambots.local"
-    return Author(_clean_name(user.display_name or user.username), _clean_name(email))
-
-
-def bot_author(bot) -> Author:
-    return Author(_clean_name(f"{bot.name} (bot)"), f"bot-{bot.id}@bots.teambots.local")
-
-
-# While set (learning review), bot tool writes are authored as this instead of the bot.
-acting_as: contextvars.ContextVar[Author | None] = contextvars.ContextVar("knowledge_acting_as", default=None)
-# While set (learning review), aliases base their writes on this snapshot {path: hash} instead of the
-# current file, so a change someone made after the snapshot is a conflict and the write is skipped.
-pinned: contextvars.ContextVar[dict | None] = contextvars.ContextVar("knowledge_pinned", default=None)
-
-
-# ---------------------------------------------------------------- keys, paths, hashes
-
-def key_for_team(team_id: int) -> str:
-    return f"p{int(team_id)}"
-
-
-def key_for(bot) -> str:
-    return key_for_team(bot.team_id) if bot.team_id else f"b{bot.id}"
-
-
-def root(key: str) -> str:
-    if not _KEY.fullmatch(key or ""):
-        raise KnowledgeError("bad knowledge base key")
-    return os.path.abspath(os.path.join(config.DATA_DIR, "knowledge", key))
-
-
-def clean(path: str, allow_root: bool = False) -> str:
-    """A safe relative path: no '..', no hidden or absolute parts, at most MAX_DEPTH levels."""
-    p = (path or "").replace("\\", "/").strip()
-    if p.startswith("knowledge/"):  # bots sometimes prefix the directory name
-        p = p[len("knowledge/"):]
-    parts = [x for x in p.split("/") if x not in ("", ".")]
-    if not parts:
-        if allow_root:
-            return ""
-        raise KnowledgeError("path is required")
-    if len(parts) > MAX_DEPTH:
-        raise KnowledgeError(f"path is nested too deep (at most {MAX_DEPTH} levels)")
-    for x in parts:
-        if x == ".." or not _SEGMENT.fullmatch(x) or x.lower() == ".git":
-            raise KnowledgeError(f"bad path {path!r}: use letters, digits, spaces and . _ - @ +, "
-                                 "no leading dot and no '..'")
-    return "/".join(parts)
-
-
-def digest(content: str | None) -> str | None:
-    if content is None:
-        return None
-    return hashlib.sha256(content.encode("utf-8")).hexdigest()[:16]
-
-
-def same_hash(a: str | None, b: str | None) -> bool:
-    if not a or not b:
-        return not a and not b
-    a, b = a.strip().lower(), b.strip().lower()
-    n = min(len(a), len(b), 16)
-    return n >= 8 and a[:n] == b[:n]
-
-
-# ---------------------------------------------------------------- git
-
-def _env(author: Author | None) -> dict:
-    env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": os.environ.get("HOME", "/tmp"),
-           "LC_ALL": "C", "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull,
-           "GIT_TERMINAL_PROMPT": "0"}
-    a = author or SYSTEM
-    env.update(GIT_AUTHOR_NAME=a.name, GIT_AUTHOR_EMAIL=a.email, GIT_COMMITTER_NAME=a.name,
-               GIT_COMMITTER_EMAIL=a.email)
-    return env
+if git(kb, "rev-parse", "-q", "--verify", "HEAD").returncode:
+    r = git(kb, "commit", "-q", "--allow-empty", "-m", f"Kennisbank van {project}")
+    if r.returncode:
+        fail("vastleggen", r)
+head = git(kb, "rev-parse", "HEAD").stdout.strip()
+if remote and head == git(kb, "rev-parse", REMOTE).stdout.strip():
+    done(pushed=False, restored=restored, created=created, head=head)
+pushing = os.path.join(tmp, "p.git")
+r = git(tmp, "clone", "-q", "--bare", "--no-local", kb, pushing)
+if r.returncode:
+    fail("pushen", r)
+r = git(pushing, "push", "-q", url, f"{head}:refs/heads/{branch}", net=True)
+if r.returncode:
+    fail("pushen", r)
+git(kb, "update-ref", REMOTE, head)
+done(pushed=True, restored=restored, created=created, head=head)
+'''
 
 
-def _git(key: str, *args: str, author: Author | None = None, check: bool = True) -> str:
-    r = subprocess.run(["git", "-C", root(key), "-c", "core.quotepath=off", "-c", "commit.gpgsign=false",
-                        "-c", "core.hooksPath=" + os.devnull, *args],
-                       capture_output=True, text=True, env=_env(author), timeout=30)
-    if check and r.returncode != 0:
-        raise RuntimeError(f"git {args[0]} failed: {r.stderr.strip()[:300]}")
-    return r.stdout
+class SyncError(RuntimeError):
+    pass
 
 
-def _commit(key: str, paths: list[str], author: Author, message: str) -> str | None:
-    _git(key, "add", "-A", "--", *paths)
-    if subprocess.run(["git", "-C", root(key), "diff", "--cached", "--quiet"], env=_env(author)).returncode == 0:
-        return None  # nothing changed
-    _git(key, "commit", "-q", "-m", message[:200], author=author)
-    return _git(key, "rev-parse", "HEAD").strip()
+def enabled() -> bool:
+    return len(config.KNOWLEDGE_REPO.split("/")) == 3
 
 
-def ensure(key: str) -> str:
-    """Create the repository on first use (importing the old database memory and skills once)."""
-    base = root(key)
-    if key in _ready and os.path.isdir(os.path.join(base, ".git")):
-        return base
-    with _locks[key]:
-        if not os.path.isdir(os.path.join(base, ".git")):
-            os.makedirs(base, exist_ok=True)
-            _git(key, "init", "-q")
-            _git(key, "symbolic-ref", "HEAD", "refs/heads/main")
-            from .memory import legacy_files
-            try:
-                files = legacy_files(key) or {}
-            except Exception:  # noqa: BLE001 - a failed import must not block the knowledge base
-                files = {}
-            for path, content in files.items():
-                _write_raw(key, clean(path), content)
-            if files:
-                _commit(key, ["."], MIGRATION, "Import memory and skills from the database")
-            else:
-                _git(key, "commit", "-q", "--allow-empty", "-m", "Start the knowledge base", author=SYSTEM)
-        _ready.add(key)
-    return base
+def slug(name: str) -> str:
+    return re.sub(r"[^a-z0-9]+", "-", (name or "").lower()).strip("-")[:40].strip("-")
 
 
-def _abs(key: str, path: str) -> str:
-    full = os.path.abspath(os.path.join(root(key), path))
-    if not (full == root(key) or full.startswith(root(key) + os.sep)):
-        raise KnowledgeError("path escapes the knowledge base")
-    return full
+def branch_of(session: Session, project: db.Project) -> str:
+    """The project's branch, fixed the first time (a renamed project keeps its branch)."""
+    if not project.knowledge_branch:
+        s = slug(project.name)
+        project.knowledge_branch = f"project/{project.id}" + (f"-{s}" if s else "")
+        session.add(project)
+        session.commit()
+    return project.knowledge_branch
 
 
-def _read_raw(key: str, path: str) -> str | None:
-    full = _abs(key, path)
-    if not os.path.isfile(full):
-        return None
-    with open(full, "rb") as f:
-        return f.read().decode("utf-8", errors="replace")
+def own_branch(project_id: int, branch: str) -> bool:
+    """A project computer only ever gets its own branch."""
+    return bool(re.fullmatch(rf"project/{int(project_id)}(-[a-z0-9-]+)?", branch or ""))
 
 
-def _write_raw(key: str, path: str, content: str) -> None:
-    full = _abs(key, path)
-    parent = os.path.dirname(full)
-    if os.path.isfile(parent):
-        raise KnowledgeError(f"{os.path.relpath(parent, root(key))} is a file, not a directory")
-    os.makedirs(parent, exist_ok=True)
-    tmp = full + ".tmp-tb"
-    with open(tmp, "w", encoding="utf-8") as f:
-        f.write(content)
-    os.replace(tmp, full)
-    keep = os.path.join(parent, KEEP)  # the directory is no longer empty
-    if os.path.exists(keep) and parent != root(key):
-        os.remove(keep)
+async def _remote(user_id: int) -> tuple[str, str]:
+    """(git URL, auth header) of the knowledge repo, as the person. Replaced in tests."""
+    from .scm import PROVIDERS
+    org, project, repo = config.KNOWLEDGE_REPO.split("/")
+    provider = PROVIDERS["azure-devops"]
+    return provider.clone_url(org, project, repo), await provider.git_auth_header(user_id)
 
 
-# ---------------------------------------------------------------- reading
-
-def read(key: str, path: str) -> dict:
-    ensure(key)
-    path = clean(path)
-    if os.path.isdir(_abs(key, path)):
-        raise KnowledgeError(f"{path} is a directory; use knowledge_list")
-    content = _read_raw(key, path)
-    return {"path": path, "exists": content is not None, "content": content or "", "hash": digest(content),
-            "size": len(content or "")}
-
-
-def peek(key: str, path: str) -> str | None:
-    """Content without creating the repository (prompt building); None when absent."""
+async def sync(project_id: int, user_id: int) -> dict:
+    """Restore and back up the project's knowledge base now; raises SyncError when it failed."""
+    from .sandbox import get_sandbox
+    with Session(db.get_engine()) as session:
+        project = session.get(db.Project, project_id)
+        if project is None:
+            raise SyncError("project bestaat niet")
+        branch, name = branch_of(session, project), project.name
+    if not own_branch(project_id, branch):
+        raise SyncError(f"branch {branch} hoort niet bij project {project_id}")
     try:
-        return _read_raw(key, clean(path))
-    except (KnowledgeError, OSError):
-        return None
-
-
-def files(key: str, under: str = "", create: bool = True) -> list[str]:
-    """All files (relative paths, sorted), optionally under a directory."""
-    if create:
-        ensure(key)
-    base = root(key)
-    start = _abs(key, clean(under, allow_root=True))
-    if not os.path.isdir(start):
-        return []
-    out = []
-    for dirpath, dirnames, filenames in os.walk(start):
-        dirnames[:] = sorted(d for d in dirnames if not d.startswith("."))
-        for f in filenames:
-            if not f.startswith(".") and not f.endswith(".tmp-tb"):
-                out.append(os.path.relpath(os.path.join(dirpath, f), base).replace(os.sep, "/"))
-    return sorted(out)
-
-
-def tree(key: str) -> dict:
-    """Every directory and file, for the UI and knowledge_list."""
-    ensure(key)
-    base = root(key)
-    dirs, out = [], []
-    for dirpath, dirnames, filenames in os.walk(base):
-        dirnames[:] = sorted(d for d in dirnames if not d.startswith("."))
-        rel = os.path.relpath(dirpath, base).replace(os.sep, "/")
-        if rel != ".":
-            dirs.append(rel)
-        for f in sorted(filenames):
-            if f.startswith(".") or f.endswith(".tmp-tb"):
-                continue
-            p = f if rel == "." else f"{rel}/{f}"
-            c = _read_raw(key, p) or ""
-            out.append({"path": p, "size": len(c), "hash": digest(c)})
-    return {"dirs": sorted(dirs), "files": out}
-
-
-def listing(key: str, path: str = "") -> str:
-    """knowledge_list for the model: the directory, one entry per line, with sizes and hashes."""
-    path = clean(path, allow_root=True)
-    t = tree(key)
-    pre = f"{path}/" if path else ""
-    if path and path not in t["dirs"]:
-        raise KnowledgeError(f"no directory {path!r}")
-    lines = [f"{d}/" for d in t["dirs"] if d.startswith(pre)]
-    lines += [f"{f['path']}  ({f['size']} chars, hash {f['hash']})" for f in t["files"] if f["path"].startswith(pre)]
-    return "\n".join(sorted(lines)) or "(empty)"
-
-
-# ---------------------------------------------------------------- history
-
-_SEP = "\x1f"
-
-
-def history(key: str, path: str = "", limit: int = 30) -> list[dict]:
-    ensure(key)
-    path = clean(path, allow_root=True)
-    args = ["log", f"-n{max(1, min(int(limit or 30), 200))}", f"--format=%H{_SEP}%an{_SEP}%ae{_SEP}%aI{_SEP}%s"]
-    if path:
-        args += ["--follow", "--", path]
-    out = []
-    for line in _git(key, *args, check=False).splitlines():
-        parts = line.split(_SEP)
-        if len(parts) == 5:
-            out.append({"commit": parts[0], "short": parts[0][:8], "author": parts[1], "email": parts[2],
-                        "date": parts[3], "message": parts[4]})
+        url, header = await _remote(user_id)
+    except Exception as e:
+        raise SyncError(f"geen toegang tot {config.KNOWLEDGE_REPO}: {type(e).__name__}") from e
+    sandbox = get_sandbox()
+    # Two syncs of one project wait for each other on the lock in the project computer.
+    r = await sandbox.run(project_id, ["python3", "-c", _SYNC, sandbox.workspace(project_id), url, branch, name],
+                          (header + "\n").encode(), {}, SYNC_TIMEOUT)
+    try:
+        out = json.loads(r.output.strip().splitlines()[-1])
+    except (ValueError, IndexError):
+        raise SyncError(f"kennisbank-sync gaf geen antwoord: {r.output.strip()[-300:]}")
+    if out.get("error"):
+        raise SyncError(out["error"])
+    _restored.add(project_id)
     return out
 
 
-def version(key: str, path: str, commit: str) -> str | None:
-    """The file as it was in that commit; None when it did not exist there."""
-    ensure(key)
-    path = clean(path)
-    if not re.fullmatch(r"[0-9a-f]{4,40}", commit or ""):
-        raise KnowledgeError("commit must be a commit hash from the history")
-    r = subprocess.run(["git", "-C", root(key), "show", f"{commit}:{path}"], capture_output=True, env=_env(None),
-                       timeout=30)
-    return r.stdout.decode("utf-8", errors="replace") if r.returncode == 0 else None
+async def _has_repo(project_id: int) -> bool:
+    from .sandbox import get_sandbox
+    sandbox = get_sandbox()
+    r = await sandbox.run(project_id, ["test", "-d", f"{sandbox.workspace(project_id)}/knowledge/.git"], None, {}, 30)
+    return r.exit_code == 0
 
 
-def last_change(key: str, path: str) -> dict | None:
-    h = history(key, path, 1)
-    return h[0] if h else None
+async def restore(project_id: int, user_id: Optional[int]) -> None:
+    """Before a turn: get the knowledge base back on a project computer that doesn't have it (yet). Never raises."""
+    if not enabled() or not user_id:
+        return
+    try:
+        if project_id in _restored and await _has_repo(project_id):
+            return
+        await asyncio.wait_for(sync(project_id, user_id), RESTORE_TIMEOUT)
+    except Exception as e:
+        log.warning("knowledge restore of project %s failed: %s", project_id, e)
 
 
-def _diff(old: str, new: str, path: str, limit: int = 4000) -> str:
-    d = "".join(difflib.unified_diff(old.splitlines(True), new.splitlines(True),
-                                     f"a/{path} (the version you started from)", f"b/{path} (current)", n=2))
-    return d if len(d) <= limit else d[:limit] + "\n[... diff cut off ...]"
+def schedule(project_id: int, user_id: Optional[int], delay: Optional[float] = None, attempt: int = 0) -> None:
+    """Back up the knowledge base shortly (debounced: changes close together become one sync). Never raises."""
+    if not enabled() or not user_id:
+        return
+    try:
+        loop = asyncio.get_running_loop()
+    except RuntimeError:
+        return
+    old = _pending.get(project_id)
+    if old and not old.done():
+        old.cancel()
+    _pending[project_id] = loop.create_task(_later(project_id, user_id, DEBOUNCE_SECONDS if delay is None else delay,
+                                                         attempt))
 
 
-def _conflict(key: str, path: str, base_hash: str | None, current: str | None) -> Conflict:
-    last = last_change(key, path) if current is not None or base_hash else None
-    base_text = None
-    if base_hash:  # find the version the caller saw, to show what changed since
-        for h in history(key, path, 50):
-            old = version(key, path, h["commit"])
-            if old is not None and same_hash(digest(old), base_hash):
-                base_text = old
-                break
-    cur_hash = digest(current)
-    if current is None:
-        what = f"{path} was deleted"
-    elif not base_hash:
-        what = f"{path} already exists"
-    else:
-        what = f"{path} changed since you read it"
-    who = f" by {last['author']} at {last['date']} ({last['message']})" if last else ""
-    if base_text is not None or not base_hash:
-        diff = _diff(base_text or "", current or "", path)
-    else:
-        diff = "(the version you based your change on is not in the history)\n" + (current or "")[:2000]
-    msg = (f"conflict: {what}{who}. Nothing was written. Read the current version (hash {cur_hash}), merge your "
-           "change into it and try again with that hash; do not overwrite someone else's change blindly.")
-    return Conflict({"error": "conflict", "message": msg, "path": path, "base_hash": base_hash,
-                     "current_hash": cur_hash, "exists": current is not None, "last_change": last, "diff": diff})
-
-
-def describe(c: Conflict) -> str:
-    return c.info["message"] + ("\n" + c.info["diff"] if c.info.get("diff") else "")
-
-
-# ---------------------------------------------------------------- writing
-
-def _check(key: str, path: str, base_hash: str | None) -> str | None:
-    current = _read_raw(key, path)
-    if base_hash in ("", None):
-        if current is not None:
-            raise _conflict(key, path, None, current)
-    elif current is None or not same_hash(digest(current), base_hash):
-        raise _conflict(key, path, base_hash, current)
-    return current
-
-
-def _limit(content: str) -> str:
-    if not isinstance(content, str):
-        raise KnowledgeError("content must be text")
-    if len(content) > MAX_FILE_CHARS:
-        raise KnowledgeError(f"file too large: {len(content):,} chars (at most {MAX_FILE_CHARS:,})")
-    return content
-
-
-def write(key: str, path: str, content: str, base_hash: str | None, author: Author,
-          message: str = "") -> dict:
-    """Create (base_hash None: must not exist) or replace (base_hash = hash you read) a file."""
-    ensure(key)
-    path = clean(path)
-    content = _limit(content)
-    with _locks[key]:
-        if os.path.isdir(_abs(key, path)):
-            raise KnowledgeError(f"{path} is a directory")
-        current = _check(key, path, base_hash)
-        _write_raw(key, path, content)
-        commit = _commit(key, ["."], author, message or f"{'Update' if current is not None else 'Create'} {path}")
-    return {"path": path, "hash": digest(content), "commit": commit, "created": current is None}
-
-
-def patch(key: str, path: str, old: str, new: str, base_hash: str | None, author: Author,
-          message: str = "") -> dict:
-    """Replace one exact occurrence of old with new."""
-    ensure(key)
-    path = clean(path)
-    if not old:
-        raise KnowledgeError("old_text is required (the exact text to replace)")
-    with _locks[key]:
-        current = _read_raw(key, path)
-        if current is None:
-            raise KnowledgeError(f"no file {path!r}; create it with knowledge_write")
-        if not base_hash:
-            raise KnowledgeError("base_hash is required: read the file first and pass its hash")
-        _check(key, path, base_hash)
-        n = current.count(old)
-        if n != 1:
-            raise KnowledgeError(f"old_text must occur exactly once in {path} (found {n} times)")
-        content = _limit(current.replace(old, new or "", 1))
-        _write_raw(key, path, content)
-        commit = _commit(key, ["."], author, message or f"Edit {path}")
-    return {"path": path, "hash": digest(content), "commit": commit, "created": False}
-
-
-def delete(key: str, path: str, base_hash: str | None, author: Author, message: str = "") -> dict:
-    """Delete a file (base_hash required) or an empty directory."""
-    ensure(key)
-    path = clean(path)
-    with _locks[key]:
-        full = _abs(key, path)
-        if os.path.isdir(full):
-            if [f for f in os.listdir(full) if f != KEEP]:
-                raise KnowledgeError(f"directory {path} is not empty")
-            if os.path.exists(os.path.join(full, KEEP)):
-                os.remove(os.path.join(full, KEEP))
-            os.rmdir(full)
-            commit = _commit(key, ["."], author, message or f"Delete directory {path}")
-            return {"path": path, "hash": None, "commit": commit}
-        if _read_raw(key, path) is None:
-            raise KnowledgeError(f"no file {path!r}")
-        if not base_hash:
-            raise KnowledgeError("base_hash is required: read the file first and pass its hash")
-        _check(key, path, base_hash)
-        os.remove(full)
-        parent = os.path.dirname(full)
-        if parent != root(key) and not os.listdir(parent):  # keep the directory the person made
-            open(os.path.join(parent, KEEP), "w").close()
-        commit = _commit(key, ["."], author, message or f"Delete {path}")
-    return {"path": path, "hash": None, "commit": commit}
-
-
-def mkdir(key: str, path: str, author: Author) -> dict:
-    ensure(key)
-    path = clean(path)
-    with _locks[key]:
-        full = _abs(key, path)
-        if os.path.exists(full):
-            if os.path.isdir(full):
-                return {"path": path, "commit": None}
-            raise KnowledgeError(f"{path} is a file")
-        os.makedirs(full)
-        open(os.path.join(full, KEEP), "w").close()
-        commit = _commit(key, ["."], author, f"Create directory {path}")
-    return {"path": path, "commit": commit}
-
-
-def revert(key: str, path: str, commit: str, base_hash: str | None, author: Author) -> dict:
-    """Put a file back as it was in an earlier commit (deleting it if it did not exist then)."""
-    old = version(key, path, commit)
-    path = clean(path)
-    msg = f"Revert {path} to {commit[:8]}"
-    if old is None:
-        return delete(key, path, base_hash, author, msg)
-    return write(key, path, old, base_hash, author, msg)
-
-
-def snapshot(key: str) -> dict[str, str]:
-    """{path: hash} of every file, to pin a later batch of writes (learning review)."""
-    return {p: digest(_read_raw(key, p)) for p in files(key)}
-
-
-def base_for(key: str, path: str, current: str | None) -> str | None:
-    """The base hash an alias writes against: the pinned snapshot when set, else the current file."""
-    snap = pinned.get()
-    if snap is not None:
-        return snap.get(path)
-    return digest(current)
-
-
-def remove_all(key: str) -> None:
-    import shutil
-    with _locks[key]:
-        shutil.rmtree(root(key), ignore_errors=True)
-        _ready.discard(key)
+async def _later(project_id: int, user_id: int, delay: float, attempt: int) -> None:
+    await asyncio.sleep(delay)
+    try:
+        out = await sync(project_id, user_id)
+        if out.get("pushed"):
+            log.info("knowledge of project %s pushed (%s)", project_id, out.get("head", "")[:8])
+    except asyncio.CancelledError:
+        raise
+    except Exception as e:
+        retry = attempt < MAX_RETRIES
+        log.warning("knowledge sync of project %s failed%s: %s", project_id,
+                    f", retry in {RETRY_SECONDS:.0f}s" if retry else "", e)
+        if retry and _pending.get(project_id) is asyncio.current_task():
+            _pending.pop(project_id, None)
+            schedule(project_id, user_id, RETRY_SECONDS, attempt + 1)

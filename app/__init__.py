@@ -1,1 +1,0 @@
-"""TeamBots application package."""

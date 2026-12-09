@@ -1,14 +1,12 @@
-"""A scripted OpenAI-compatible endpoint for tests and local demos.
+"""A scripted Azure OpenAI deployment (and Anthropic Messages endpoint) for tests and local demos.
 
-System prompt is the activity-feed prompt                        -> "did <tools used>"
-A screenshot image is the last message                          -> "SAW_IMAGE ..."
 User message contains `TOOL:{"name": ..., "arguments": {...}}`  -> answers with that tool call
-User message is `RECALL <text>`                                 -> "yes"/"no": is <text> in the system prompt?
 Last message is a tool result                                   -> "RESULT: <tool output>"
-User message contains `SLOW <seconds>`                          -> waits that long first (to try a busy bot)
-Anything else                                                   -> "ECHO[<model>]: <message>"
+User message contains `SLOW <seconds>`                          -> waits that long first
+Anything else                                                   -> "ECHO[<deployment>]: <last user text>"
 """
 import asyncio
+import base64
 import json
 import re
 import uuid
@@ -16,61 +14,124 @@ import uuid
 from fastapi import FastAPI, Header, HTTPException, Request
 
 app = FastAPI()
-EXPECTED_KEY = "sk-test-key"
-# TeamBots puts the current time in front of the newest user message of an agent turn.
-STAMP = re.compile(r"^\[[A-Z][a-z]{2} \d{2} [A-Z][a-z]{2} \d{4} \d{2}:\d{2}[^\]\n]*\]\n")
-SEEN: dict = {"stamps": 0, "systems": []}
+API_KEY = "test-key"
+SEEN: dict = {"requests": []}
 
 
-@app.post("/v1/chat/completions")
-async def completions(request: Request, authorization: str = Header(default="")):
-    if authorization != f"Bearer {EXPECTED_KEY}":
+@app.post("/openai/deployments/{deployment}/chat/completions")
+async def completions(deployment: str, request: Request, api_key: str = Header(default="", alias="api-key")):
+    if api_key != API_KEY:
         raise HTTPException(401, "bad key")
     body = await request.json()
+    SEEN["requests"] = (SEEN["requests"] + [body])[-50:]
     msgs = body["messages"]
-    system = next((m["content"] for m in msgs if m["role"] == "system"), "")
     last = msgs[-1]
-    text = last.get("content") or ""
-    image = None
-    if isinstance(text, list):  # a screenshot arrives as a user message with an image part
-        image = next((p["image_url"]["url"] for p in text if p["type"] == "image_url"), None)
-        text = " ".join(p.get("text", "") for p in text if p["type"] == "text")
-    if STAMP.match(text):
-        SEEN["stamps"] += 1
-        text = STAMP.sub("", text, count=1)
-    SEEN["systems"] = (SEEN["systems"] + [system])[-20:]
-    if system.startswith("An AI teammate is busy"):  # routing of a message sent while the bot works
-        new = text.split("New message: ", 1)[1]
-        msg = {"role": "assistant", "content": "QUEUE" if "later" in new else "STEER"}
-    elif image:
-        msg ={"role": "assistant", "content": f"SAW_IMAGE {image[:23]} ({len(image)} chars)"}
-    elif system.startswith("You write one entry for a team's shared activity feed"):
-        msg = {"role": "assistant", "content": "did " + text.split("Tools used: ", 1)[1].split("\n", 1)[0]}
+    last_user = next((m for m in reversed(msgs) if m["role"] == "user"), {"content": ""})
+    text = last_user.get("content") or ""
+    if isinstance(text, list):
+        text = " ".join(p.get("text", "") for p in text)
+    slow = re.search(r"SLOW (\d+(?:\.\d+)?)", text)
+    if slow and last["role"] == "user":
+        await asyncio.sleep(float(slow.group(1)))
+    images = [p["image_url"]["url"] for p in last["content"] if p.get("type") == "image_url"] \
+        if isinstance(last["content"], list) else []
+    if images:
+        header, data = images[-1].split(",", 1)
+        msg = {"role": "assistant", "content": f"IMAGE: {header[5:].split(';')[0]} {len(base64.b64decode(data))}"}
     elif last["role"] == "tool":
-        msg = {"role": "assistant", "content": f"RESULT: {text}"}
-    elif any(t["function"]["name"] == "ping" for t in body.get("tools") or []):  # the connection test
-        msg = {"role": "assistant", "content": None, "tool_calls": [{
-            "id": "call_ping", "type": "function", "function": {"name": "ping", "arguments": '{"ok": true}'}}]}
+        msg = {"role": "assistant", "content": f"RESULT: {last['content']}"}
     elif "TOOL:" in text and body.get("tools"):
-        call = json.loads(text.split("TOOL:", 1)[1])
+        call = json.JSONDecoder().raw_decode(text.split("TOOL:", 1)[1].strip())[0]
         msg = {"role": "assistant", "content": None, "tool_calls": [{
             "id": "call_" + uuid.uuid4().hex[:12], "type": "function",
             "function": {"name": call["name"], "arguments": json.dumps(call.get("arguments", {}))}}]}
-    elif "RECALL " in text:
-        needle = text.split("RECALL ", 1)[1].strip()
-        msg = {"role": "assistant", "content": "yes" if needle in system else "no"}
     else:
-        slow = re.search(r"SLOW (\d+)", text)
-        if slow:
-            await asyncio.sleep(min(int(slow[1]), 60))
-        msg = {"role": "assistant", "content": f"ECHO[{body['model']}]: {text}"}
-    return {"id": "x", "object": "chat.completion", "choices": [{"index": 0, "message": msg, "finish_reason": "stop"}],
-            "usage": {"prompt_tokens": 11, "completion_tokens": 7, "total_tokens": 18,
-                      "prompt_tokens_details": {"cached_tokens": 2},
-                      "completion_tokens_details": {"reasoning_tokens": 1}}}
+        msg = {"role": "assistant", "content": f"ECHO[{deployment}]: {text}"}
+    return {"id": "x", "object": "chat.completion", "model": deployment,
+            "choices": [{"index": 0, "message": msg, "finish_reason": "stop"}],
+            "usage": {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2}}
 
 
-@app.api_route("/echo", methods=["GET", "POST"])
-async def echo(request: Request):
-    """Reflects the request so tests can see what http_request really sent."""
-    return {"auth": request.headers.get("authorization", ""), "body": (await request.body()).decode()}
+@app.post("/anthropic/v1/messages")
+async def messages(request: Request, api_key: str = Header(default="", alias="x-api-key")):
+    """Same script as above in the Anthropic Messages format. A tool call comes with a signed thinking
+    block, which the API requires back unchanged in the next request."""
+    if api_key != API_KEY:
+        raise HTTPException(401, "bad key")
+    if request.headers.get("anthropic-version") != "2023-06-01":
+        raise HTTPException(400, "anthropic-version missing")
+    body = await request.json()
+    SEEN["requests"] = (SEEN["requests"] + [body])[-50:]
+    last = body["messages"][-1]
+    blocks = last["content"] if isinstance(last["content"], list) else [{"type": "text", "text": last["content"]}]
+    results = [b for b in blocks if b["type"] == "tool_result"]
+    text = " ".join(b.get("text", "") for b in blocks if b["type"] == "text")
+    images = [b["source"] for b in blocks if b["type"] == "image"]
+    if images:
+        src = images[-1]
+        content = [{"type": "text", "text": f"IMAGE: {src['media_type']} {len(base64.b64decode(src['data']))}"}]
+    elif results:
+        content = [{"type": "text", "text": f"RESULT: {results[-1]['content']}"}]
+    elif "TOOL:" in text and body.get("tools"):
+        call = json.JSONDecoder().raw_decode(text.split("TOOL:", 1)[1].strip())[0]
+        content = [{"type": "thinking", "thinking": "", "signature": "sig-mock"},
+                   {"type": "tool_use", "id": "toolu_" + uuid.uuid4().hex[:12], "name": call["name"],
+                    "input": call.get("arguments", {})}]
+    else:
+        content = [{"type": "text", "text": f"ECHO[{body['model']}]: {text}"}]
+    return {"id": "msg_x", "type": "message", "role": "assistant", "model": body["model"], "content": content,
+            "stop_reason": "tool_use" if content[-1]["type"] == "tool_use" else "end_turn",
+            "usage": {"input_tokens": 1, "output_tokens": 1}}
+
+
+@app.post("/openai/v1/responses")
+async def responses(request: Request, api_key: str = Header(default="", alias="api-key")):
+    """Same script in the Responses format (OpenAI reasoning models such as Sol). A tool call comes with a
+    reasoning item that has to go back unchanged."""
+    if api_key != API_KEY:
+        raise HTTPException(401, "bad key")
+    body = await request.json()
+    SEEN["requests"] = (SEEN["requests"] + [body])[-50:]
+    last = body["input"][-1]
+    if last.get("type") == "function_call_output":
+        out = [{"type": "message", "role": "assistant", "content": [
+            {"type": "output_text", "text": f"RESULT: {last['output']}"}]}]
+    else:
+        parts = last["content"] if isinstance(last["content"], list) else [{"type": "input_text", "text": last["content"]}]
+        text = " ".join(p.get("text", "") for p in parts if p["type"] == "input_text")
+        images = [p["image_url"] for p in parts if p["type"] == "input_image"]
+        if images:
+            header, data = images[-1].split(",", 1)
+            reply = f"IMAGE: {header[5:].split(';')[0]} {len(base64.b64decode(data))}"
+            out = [{"type": "message", "role": "assistant", "content": [{"type": "output_text", "text": reply}]}]
+        elif "TOOL:" in text and body.get("tools"):
+            call = json.JSONDecoder().raw_decode(text.split("TOOL:", 1)[1].strip())[0]
+            out = [{"type": "reasoning", "id": "rs_1", "summary": [], "encrypted_content": "enc-mock"},
+                   {"type": "function_call", "id": "fc_1", "call_id": "call_" + uuid.uuid4().hex[:12],
+                    "name": call["name"], "arguments": json.dumps(call.get("arguments", {}))}]
+        else:
+            out = [{"type": "message", "role": "assistant", "content": [
+                {"type": "output_text", "text": f"ECHO[{body['model']}]: {text}"}]}]
+    return {"id": "resp_x", "object": "response", "model": body["model"], "output": out,
+            "usage": {"input_tokens": 1, "output_tokens": 1}}
+
+
+DECISION: dict = {"answer": None, "delay": 0.0}  # tests set the next answer of the decision endpoint
+
+
+@app.post("/providers/microsoft/v1/systemone")
+async def systemone(request: Request, api_key: str = Header(default="", alias="api-key")):
+    """Microsoft-Decision: answers each choice question with DECISION["answer"] (a dict with choice, confidence,
+    probabilities), or with the fallback option at 1.0."""
+    if api_key != API_KEY:
+        raise HTTPException(401, "bad key")
+    body = await request.json()
+    SEEN["requests"] = (SEEN["requests"] + [body])[-50:]
+    if DECISION["delay"]:
+        await asyncio.sleep(DECISION["delay"])
+    answers = {}
+    for name, q in body["questions"].items():
+        options = list(q["criteria"])
+        answer = DECISION["answer"] or {"choice": options[-1], "confidence": 1.0, "probabilities": {options[-1]: 1.0}}
+        answers[name] = {"type": q["type"], **answer}
+    return {"model": body["model"], "answers": answers}

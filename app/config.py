@@ -1,91 +1,73 @@
-"""Runtime configuration, read from environment variables."""
-import base64
-import hashlib
+"""Runtime configuration, read from TB_* environment variables."""
 import os
 
-from cryptography.fernet import Fernet
+
+def _flag(name: str, default: str = "0") -> bool:
+    return os.environ.get(name, default) == "1"
+
 
 DATA_DIR = os.environ.get("TB_DATA_DIR", "./data")
+# Approval cards for tool calls (run_command, write_file, scm writes and pushes). Off by default: every action is
+# allowed. Set TB_APPROVALS=1 to bring back the rules in app/tools.py (needs_approval).
+APPROVALS = _flag("TB_APPROVALS")
 os.makedirs(DATA_DIR, exist_ok=True)
 DB_URL = os.environ.get("TB_DB_URL", f"sqlite:///{DATA_DIR}/teambots.db")
-# Where per-project export archives (scripts/export_project.py) live; the UI lists and serves them.
-EXPORTS_DIR = os.environ.get("TB_EXPORTS_DIR",
-                             os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "exports"))
-SECRET_KEY = os.environ.get("TB_SECRET_KEY", "dev-insecure-change-me")
-# "docker" = one container per sandbox key; "local" = plain subprocess (development only).
+# Browser-facing base URL; builds the Entra redirect URI (`{PUBLIC_URL}/auth/callback`).
+PUBLIC_URL = os.environ.get("TB_PUBLIC_URL", "http://localhost:8080").rstrip("/")
+# Notification links may use the gateway; authentication callbacks always keep the direct PUBLIC_URL.
+PUBLIC_BASE_URL = os.environ.get("PUBLIC_BASE_URL", "").rstrip("/")
+
+
+def project_url(project_id: int, chat_id: int | None = None) -> str:
+    org = os.environ.get("TEAMBOTS_INSTANCE", "")
+    base = PUBLIC_BASE_URL or PUBLIC_URL
+    pid = f"{org}:{project_id}" if org and base != PUBLIC_URL else str(project_id)
+    return f"{base}/?project={pid}" + (f"&chat={chat_id}" if chat_id is not None else "")
+
+TENANT_ID = os.environ.get("TB_TENANT_ID", "")
+CLIENT_ID = os.environ.get("TB_CLIENT_ID", "")
+KEYVAULT_URL = os.environ.get("TB_KEYVAULT_URL", "")
+FOUNDRY_ENDPOINT = os.environ.get("TB_FOUNDRY_ENDPOINT", "https://tandi-openai.cognitiveservices.azure.com/")
+FOUNDRY_RESOURCE_ID = os.environ.get("TB_FOUNDRY_RESOURCE_ID", "")
+# "local" runs project computers as plain subprocesses (development and tests only); "docker" goes through sandboxd.
 SANDBOX_BACKEND = os.environ.get("TB_SANDBOX", "local")
-SANDBOX_IMAGE = os.environ.get("TB_SANDBOX_IMAGE", "teambots-sandbox:latest")
-SANDBOX_NETWORK = os.environ.get("TB_SANDBOX_NETWORK", "bridge")
-# Container runtime for sandboxes, e.g. "runsc" (gVisor). Empty = Docker's default (runc).
-SANDBOX_RUNTIME = os.environ.get("TB_SANDBOX_RUNTIME", "")
-# Host path of a resolv.conf mounted into sandboxes. Needed with gVisor on a user-defined Docker network:
-# Docker's embedded DNS (127.0.0.11) relies on iptables inside the container, which gVisor does not apply.
-SANDBOX_RESOLV_CONF = os.environ.get("TB_SANDBOX_RESOLV_CONF", "")
-# Unix socket of sandboxd (app/sandboxd.py). When set, the app has no Docker access itself and asks
-# sandboxd to run commands in sandboxes; only sandboxd holds the Docker socket.
 SANDBOXD_SOCKET = os.environ.get("TB_SANDBOXD_SOCKET", "")
-TIMEZONE = os.environ.get("TB_TIMEZONE", "Europe/Amsterdam")
-SANDBOX_BROWSER = os.environ.get("TB_BROWSER", "google-chrome")
-# http_request may only reach public addresses unless this is set (development, internal APIs).
-HTTP_ALLOW_PRIVATE = os.environ.get("TB_HTTP_ALLOW_PRIVATE", "0") == "1"
-# A Git credential is more powerful than a typical API key.  Keep pushes to public
-# HTTPS hosts by default even on deployments that let http_request reach internal
-# services.  Set this only for a deliberately trusted self-hosted Git service.
-GIT_PUSH_ALLOW_PRIVATE = os.environ.get("TB_GIT_PUSH_ALLOW_PRIVATE", "0") == "1"
+# sandboxd on another host (a separate sandbox VM, or e.g. Hetzner over WireGuard): https://<host>:8443. Set, it
+# wins over the socket. The token must match sandboxd's TB_SANDBOXD_TOKEN; SANDBOXD_CA is the CA file that signed
+# sandboxd's certificate (empty: the system CAs).
+SANDBOXD_URL = os.environ.get("TB_SANDBOXD_URL", "").rstrip("/")
+SANDBOXD_TOKEN = os.environ.get("TB_SANDBOXD_TOKEN", "")
+SANDBOXD_CA = os.environ.get("TB_SANDBOXD_CA", "")
+IDLE_MINUTES = int(os.environ.get("TB_IDLE_MINUTES", "120"))
+MAX_UPLOAD_MB = int(os.environ.get("TB_MAX_UPLOAD_MB", "25"))
 MAX_STEPS = int(os.environ.get("TB_MAX_STEPS", "40"))
-# Background learning: after some turns a cheap side call (Spark when available) saves memory and
-# skills, and long chats get a rolling summary of what fell out of the history. "0" turns both off.
-LEARNING = os.environ.get("TB_LEARNING", "1") != "0"
-LLM_TIMEOUT = float(os.environ.get("TB_LLM_TIMEOUT", "180"))
-MAX_UPLOAD_MB = int(os.environ.get("TB_MAX_UPLOAD_MB", "25"))  # largest file a person can upload
-# Completion budget. Thinking models spend tokens on reasoning_content first;
-# too low a cap yields an empty visible answer.
-LLM_MAX_TOKENS = int(os.environ.get("TB_MAX_TOKENS", "8192"))
-
-# --- Claude CLI provider. Shells out to the local `claude` binary in
-# headless mode; it authenticates with its own stored Claude Code credentials, so
-# the endpoint carries no API key. CLAUDE_CLI_CWD is a neutral directory kept apart
-# from any repo so the CLI does not pick up a project's CLAUDE.md, settings or hooks.
-CLAUDE_CLI_BIN = os.environ.get("TB_CLAUDE_CLI", "claude")
-CLAUDE_CLI_CWD = os.environ.get("TB_CLAUDE_CLI_CWD", os.path.join(DATA_DIR, "claude-cli-cwd"))
-
-# --- Sign in with GitHub or Google (OAuth2 / OIDC).
-# A provider is enabled when both its client id and secret are set.
-# TB_PUBLIC_URL is the browser-facing base URL; it builds the OAuth redirect URI and must match
-# what you registered with the provider (e.g. https://bots.example.com).
-PUBLIC_URL = os.environ.get("TB_PUBLIC_URL", "").rstrip("/")
-GOOGLE_CLIENT_ID = os.environ.get("TB_GOOGLE_CLIENT_ID", "")
-GOOGLE_CLIENT_SECRET = os.environ.get("TB_GOOGLE_CLIENT_SECRET", "")
-GITHUB_CLIENT_ID = os.environ.get("TB_GITHUB_CLIENT_ID", "")
-GITHUB_CLIENT_SECRET = os.environ.get("TB_GITHUB_CLIENT_SECRET", "")
-# OAuth client for the Copilot device login. The default is the client id public Copilot editor
-# plugins use; Copilot's token exchange only accepts tokens issued to a Copilot client.
-COPILOT_CLIENT_ID = os.environ.get("TB_COPILOT_CLIENT_ID", "Iv1.b507a08c87ecfe98")
-# Only these emails or @domains may create a new account through OAuth. Existing users and
-# already-linked identities can always sign in. Empty list = no automatic account creation.
-OAUTH_ALLOWLIST = [x.strip().lower() for x in os.environ.get("TB_OAUTH_ALLOWLIST", "").split(",") if x.strip()]
-# Login tokens (password or OAuth) expire after this many days. 0 = never. Tokens created before
-# this setting existed have no timestamp and stay valid.
-TOKEN_TTL_DAYS = int(os.environ.get("TB_TOKEN_TTL_DAYS", "30"))
-# Once a first user exists, POST /api/register requires a valid project invite
-# code unless this is set. The first account can always be created.
-OPEN_REGISTRATION = os.environ.get("TB_OPEN_REGISTRATION", "0") == "1"
-# Serve /docs, /redoc and /openapi.json. Off by default so a public URL does
-# not advertise the API.
-ENABLE_DOCS = os.environ.get("TB_ENABLE_DOCS", "0") == "1"
-# Max /api/login and /api/register attempts per IP per minute. 0 disables.
-AUTH_RATE_LIMIT = int(os.environ.get("TB_AUTH_RATE_LIMIT", "10"))
-# Personal coding bots: Claude Code running in the user's own sandbox. Off by default.
-CODING_BOTS = os.environ.get("TB_CODING_BOTS", "0") == "1"
-CODING_CLAUDE_BIN = os.environ.get("TB_CODING_CLAUDE_BIN", "claude")
-CODING_POLL_S = float(os.environ.get("TB_CODING_POLL_S", "1.0"))
-
-_fernet = Fernet(base64.urlsafe_b64encode(hashlib.sha256(SECRET_KEY.encode()).digest()))
-
-
-def encrypt(value: str) -> str:
-    return _fernet.encrypt(value.encode()).decode() if value else ""
-
-
-def decrypt(value: str) -> str:
-    return _fernet.decrypt(value.encode()).decode() if value else ""
+# Days the content of model calls and tool calls (prompts, arguments, output) is kept for tracing (trace.py).
+TRACE_DAYS = int(os.environ.get("TB_TRACE_DAYS", "7"))
+DEVOPS_ORG = os.environ.get("TB_DEVOPS_ORG", "ictnv")
+# Backup of every project's /workspace/knowledge: "<org>/<project>/<repo>" in Azure DevOps, a branch per project
+# (knowledge.py, besluit 037). Empty: no sync.
+KNOWLEDGE_REPO = os.environ.get("TB_KNOWLEDGE_REPO", "").strip()
+TIMEZONE = os.environ.get("TB_TIMEZONE", "Europe/Amsterdam")
+# Planned tasks (schedules.py): at least this many minutes between two runs, and at most this many active per project.
+SCHEDULE_MIN_MINUTES = int(os.environ.get("TB_SCHEDULE_MIN_MINUTES", "15"))
+SCHEDULE_MAX_PER_PROJECT = int(os.environ.get("TB_SCHEDULE_MAX_PER_PROJECT", "20"))
+# Password-less login by email for tests and local development. Never set this on a server.
+DEV_LOGIN = _flag("TB_DEV_LOGIN")
+LOGIN_ONLY = _flag("TB_LOGIN_ONLY")
+# Swagger UI for the read-only API at /api/v1/docs (api/discovery.py), off unless set to "1". It shows only
+# /api/v1, never the app's other routes; the spec at /api/v1/openapi.json is always there for agents.
+ENABLE_DOCS = _flag("TB_ENABLE_DOCS")
+# Automatic @mention (app/router.py): a Microsoft-Decision deployment in the same Foundry resource guesses who a
+# message without @ is meant for. Empty: the feature is off everywhere.
+ROUTER_MODEL = os.environ.get("TB_ROUTER_MODEL", "")
+ROUTER_THRESHOLD_HUMAN = float(os.environ.get("TB_ROUTER_THRESHOLD_HUMAN", "0.75"))
+ROUTER_THRESHOLD_BOT = float(os.environ.get("TB_ROUTER_THRESHOLD_BOT", "0.85"))  # a bot starts work at once
+ROUTER_MARGIN = float(os.environ.get("TB_ROUTER_MARGIN", "0.2"))  # lead of the top choice over number two
+ROUTER_TIMEOUT = float(os.environ.get("TB_ROUTER_TIMEOUT", "3"))  # seconds; on timeout the message goes as is
+# Project computer from a repo's devcontainer.json (app/devcontainer.py, decision 034): images are built with ACR
+# Tasks in this registry (resource id and login server, set by deploy.sh). Empty: the setting is not offered.
+ACR_ID = os.environ.get("TB_ACR_ID", "")
+ACR_SERVER = os.environ.get("TB_ACR_SERVER", "")
+# Registries the app may fetch devcontainer features from (OCI); other features make the build fail.
+DEVCONTAINER_FEATURE_REGISTRIES = [h.strip() for h in os.environ.get(
+    "TB_DEVCONTAINER_FEATURE_REGISTRIES", "ghcr.io,mcr.microsoft.com").split(",") if h.strip()]

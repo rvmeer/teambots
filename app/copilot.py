@@ -1,428 +1,373 @@
-"""GitHub Copilot as an OpenAI-compatible model provider (github.com and *.ghe.com).
+"""The GitHub Copilot CLI as the engine of personal bots (besluit 033, workitem 333501).
 
-The stored secret is a GitHub OAuth token (typically ghu_…). It is exchanged
-for a short-lived Copilot token at https://api.<domain>/copilot_internal/v2/token
-and never sent to the sandbox or written to logs. Completions go to the API
-base URL from the token response (endpoints.api or proxy-ep), falling back to
-https://copilot-api.<domain> (or api.individual.githubcopilot.com on github.com).
+A personal bot runs on its owner's own Copilot licence, so it runs in the owner's own computer for the project
+(sandbox `run_personal`): same image and workspace, but the owner's Copilot login lives only there, in a volume per
+person (`/home/bot/.copilot`), never in the shared project computer or in TeamBots. One login per GitHub host:
+`COPILOT_HOME=/home/bot/.copilot/<host>`, with `GH_HOST` for GitHub Enterprise Cloud with data residency (ghe.com).
+
+The owner logs in with the CLI's own device login (`copilot login --device-code`), started from the app: TeamBots
+shows the code, the person enters it at <host>/login/device. No app registration of our own is needed (Ralf, 30-11).
+
+Models: `copilot:<model>` (github.com) or `copilot:<host>/<model>` (e.g. copilot:ictgroup.ghe.com/gpt-5). Which ones
+come from the person's own login: in their computer, MODELS_SCRIPT asks the Copilot API of the host for the models of
+their plan (the token stays there); MODELS only until they log in. A personal
+coding bot runs the CLI like Claude Code (coding.py); a personal chat bot on a ghe.com host does too, with the same
+loop, because GitHub Models does not run there.
+
+Approvals: a `preToolUse` hook asks the bridge (`/copilot/permission`), which shows the usual approval card. A hook
+that times out lets the call run, so its timeout is longer than any approval wait; a hook that fails denies.
 """
-from __future__ import annotations
-
-import hashlib
+import json
+import os
 import re
-import threading
+import shlex
 import time
-from typing import Optional
+from dataclasses import dataclass
 
-import httpx
+PREFIX = "copilot:"
+HOME = "/home/bot/.copilot"  # the person's login volume in their own computer; TB_COPILOT_HOME replaces it (tests)
+DEFAULT_HOST = "github.com"
+LOGIN_TIMEOUT = 600  # seconds a device code stays usable at GitHub (15 min); our login process waits this long
+_HOST = re.compile(r"^[a-z0-9-]+(\.[a-z0-9-]+)+$")
+_MODEL = re.compile(r"^[A-Za-z0-9._:-]{1,80}$")
 
-from . import config
-from .db import Endpoint
-from .llm import (LLMError, format_http_error, log_http_error, messages_have_images,
-                  model_accepts_images, parse_message, prepare_messages, redact_error,
-                  strip_image_parts, trim_messages, _choice)
-
-INTEGRATION_ID = "vscode-chat"
-EDITOR_VERSION = "vscode/1.107.0"
-EDITOR_PLUGIN_VERSION = "copilot-chat/0.35.0"
-USER_AGENT = "GitHubCopilotChat/0.35.0"
-GITHUB_API_VERSION = "2025-04-01"
-# Refresh this many seconds before expires_at (OpenClaw uses 5 minutes).
-REFRESH_SKEW_S = 300
-EXCHANGE_TIMEOUT_S = 30
-
-_GHE = re.compile(r"^[a-z0-9-]+\.ghe\.com$")
-_cache: dict[tuple[str, str], dict] = {}
-_lock = threading.Lock()
+# Until the person logs in: a choice from the models Copilot CLI 1.0.117 offers (`copilot help config`, model); update
+# together with the pin in sandbox/Dockerfile. After the login their own plan decides (account_models); "auto" lets
+# Copilot choose.
+MODELS = ["auto", "claude-opus-5.5", "claude-sonnet-5.5", "claude-fable-5.2", "claude-haiku-5.5", "gpt-6.2-sol",
+          "gpt-5.3-codex", "gemini-4-neon"]
 
 
-def ide_headers(*, api_version: bool = False) -> dict[str, str]:
-    headers = {
-        "Accept-Encoding": "identity",
-        "Editor-Version": EDITOR_VERSION,
-        "Editor-Plugin-Version": EDITOR_PLUGIN_VERSION,
-        "User-Agent": USER_AGENT,
-        "Copilot-Integration-Id": INTEGRATION_ID,
-    }
-    if api_version:
-        headers["X-Github-Api-Version"] = GITHUB_API_VERSION
-    return headers
+def enabled() -> bool:
+    """TB_COPILOT_CLI=1: personal bots may use the Copilot CLI (the project image must have `copilot`)."""
+    return os.environ.get("TB_COPILOT_CLI") == "1"
 
 
-def completions_headers(messages: list[dict] | None = None) -> dict[str, str]:
-    last = (messages or [{}])[-1] if messages else {}
-    initiator = "agent" if last.get("role") in ("assistant", "tool") else "user"
-    headers = {
-        **ide_headers(),
-        "Content-Type": "application/json",
-        "Accept": "application/json",
-        "Openai-Organization": "github-copilot",
-        "x-initiator": initiator,
-    }
-    # Copilot rejects vision requests with HTTP 400 unless this header is set.
-    if messages_have_images(messages):
-        headers["Copilot-Vision-Request"] = "true"
-    return headers
+def hosts() -> list[str]:
+    """github.com and the GHE hosts of TB_GITHUB_HOSTS (github_auth.hosts)."""
+    from . import github_auth
+    return list(github_auth.hosts())
 
 
-def normalize_domain(raw: str | None) -> str:
-    """Bare hostname: github.com or a data-residency tenant (org.ghe.com)."""
-    trimmed = (raw or "").strip().lower()
-    trimmed = re.sub(r"^https?://", "", trimmed).split("/")[0].split(":")[0]
-    if trimmed in ("", "github.com"):
-        return "github.com"
-    if _GHE.fullmatch(trimmed):
-        return trimmed
-    raise ValueError("github_domain must be github.com or a data-residency tenant like org.ghe.com")
+def models() -> list[str]:
+    """The Copilot models a personal bot can choose without a login, per configured host; [] when off."""
+    return [name(h, m) for h in hosts() for m in MODELS] if enabled() else []
 
 
-def token_url(domain: str) -> str:
-    return f"https://api.{normalize_domain(domain)}/copilot_internal/v2/token"
+# In the person's own computer: the models of their Copilot plan at a host, from the CLI's login (config.json, plain
+# text, see LOGIN_SCRIPT). The Copilot API's endpoints differ per host (ghe.com has its own), /copilot_internal/user
+# names them. Prints the API's model entries as JSON; exit 3 when not logged in. The token never leaves the computer.
+MODELS_SCRIPT = r"""
+import json, sys, urllib.request
+home, host = sys.argv[1], sys.argv[2]
+try:
+    raw = open(home + "/config.json").read()
+except OSError:
+    sys.exit(3)
+conf = json.loads("\n".join(l for l in raw.splitlines() if not l.lstrip().startswith("//")))
+tokens = [v.get("token") for k, v in (conf.get("authTokens") or {}).items()
+          if k.lower().startswith("https://" + host.lower()) and isinstance(v, dict) and v.get("token")]
+if not tokens:
+    sys.exit(3)
+def get(url):
+    req = urllib.request.Request(url, headers={"Authorization": "Bearer " + tokens[0], "Accept": "application/json",
+                                               "Copilot-Integration-Id": "copilot-developer-cli",
+                                               "User-Agent": "teambots"})
+    with urllib.request.urlopen(req, timeout=20) as r:
+        return json.load(r)
+api = "https://api.github.com" if host == "github.com" else "https://api." + host
+user = get(api + "/copilot_internal/user")
+print(json.dumps(get(user["endpoints"]["api"].rstrip("/") + "/models").get("data", [])))
+"""
+ACCOUNT_CACHE_SECONDS = 600
 
 
-def fallback_base(domain: str) -> str:
-    domain = normalize_domain(domain)
-    if domain == "github.com":
-        return "https://api.individual.githubcopilot.com"
-    return f"https://copilot-api.{domain}"
+@dataclass
+class ModelGroups:
+    standard: list[str]
+    extra: list[str]
 
 
-DEVICE_CLIENT_ID = config.COPILOT_CLIENT_ID
-DEVICE_GRANT = "urn:ietf:params:oauth:grant-type:device_code"
+_account_cache: dict[tuple[int, str], tuple[float, ModelGroups]] = {}
 
 
-def login_base(domain: str) -> str:
-    """Web host for OAuth: https://github.com or https://org.ghe.com."""
-    return f"https://{normalize_domain(domain)}"
+def pick(data: list) -> ModelGroups:
+    """Allowed chat models: Copilot's own picker ("auto" first), and those it does not offer in its picker."""
+    out = ModelGroups(["auto"], [])
+    for m in data if isinstance(data, list) else []:
+        if not isinstance(m, dict) or not isinstance(m.get("id"), str) or not _MODEL.fullmatch(m["id"]):
+            continue
+        state = (m.get("policy") or {}).get("state")
+        if (m.get("capabilities") or {}).get("type") == "chat" and state in (None, "enabled") \
+                and m["id"] not in out.standard and m["id"] not in out.extra:
+            if m.get("model_picker_enabled"):
+                out.standard.append(m["id"])
+            elif m.get("model_picker_enabled") is False:
+                out.extra.append(m["id"])
+    return out
 
 
-async def _login_post(domain: str, path: str, data: dict) -> dict:
+async def account_models(project_id: int, user_id: int, host: str) -> ModelGroups | None:
+    """The models of this person's own Copilot plan at host; None when not logged in there or the lookup failed."""
+    from .sandbox import get_sandbox
+    cached = _account_cache.get((user_id, host))
+    if cached and time.monotonic() - cached[0] < ACCOUNT_CACHE_SECONDS:
+        return cached[1]
     try:
-        async with httpx.AsyncClient(timeout=EXCHANGE_TIMEOUT_S) as client:
-            r = await client.post(f"{login_base(domain)}/{path}", data=data,
-                                  headers={"Accept": "application/json", **ide_headers()})
-    except httpx.HTTPError as e:
-        raise LLMError(f"cannot reach GitHub sign-in: {e.__class__.__name__}") from e
-    try:
-        body = r.json()
-    except Exception as e:  # noqa: BLE001
-        raise LLMError(f"GitHub sign-in returned HTTP {r.status_code} without JSON") from e
-    if r.status_code >= 400 and not body.get("error"):
-        raise LLMError(f"GitHub sign-in failed: HTTP {r.status_code}: {redact(r.text)}")
-    return body
+        r = await get_sandbox().run_personal(project_id, user_id, ["python3", "-c", MODELS_SCRIPT, home(host), host],
+                                             None, {}, 40)
+        found = pick(json.loads(r.output.strip().splitlines()[-1])) if r.exit_code == 0 else None
+    except Exception:
+        found = None
+    if found and len(found.standard) + len(found.extra) > 1:
+        _account_cache[(user_id, host)] = (time.monotonic(), found)
+        return found
+    return None  # not cached: a login later on should show at once
 
 
-async def device_start(domain: str) -> dict:
-    """Start the OAuth device flow. Returns device_code (keep server side), user_code,
-    verification_uri, interval and expires_in."""
-    body = await _login_post(domain, "login/device/code", {"client_id": DEVICE_CLIENT_ID, "scope": "read:user"})
-    if body.get("error") or not body.get("device_code"):
-        raise LLMError(f"GitHub refused the device login: {body.get('error_description') or body.get('error')}")
-    return {"device_code": body["device_code"], "user_code": body["user_code"],
-            "verification_uri": body.get("verification_uri") or f"{login_base(domain)}/login/device",
-            "interval": int(body.get("interval") or 5), "expires_in": int(body.get("expires_in") or 900)}
-
-
-async def device_poll(domain: str, device_code: str) -> dict:
-    """One poll. Returns {status: pending | slow_down | done | expired | denied, token?}."""
-    body = await _login_post(domain, "login/oauth/access_token",
-                             {"client_id": DEVICE_CLIENT_ID, "device_code": device_code, "grant_type": DEVICE_GRANT})
-    if body.get("access_token"):
-        return {"status": "done", "token": body["access_token"]}
-    error = body.get("error") or ""
-    if error in ("authorization_pending", "slow_down"):
-        return {"status": "pending" if error == "authorization_pending" else "slow_down"}
-    if error == "expired_token":
-        return {"status": "expired"}
-    if error == "access_denied":
-        return {"status": "denied"}
-    raise LLMError(f"GitHub sign-in failed: {body.get('error_description') or error or 'no token'}")
-
-
-def _fingerprint(github_token: str) -> str:
-    return hashlib.sha256(github_token.encode()).hexdigest()[:16]
-
-
-def _expires_ms(value) -> Optional[int]:
-    if value is None:
-        return None
-    if isinstance(value, str):
-        value = value.strip()
-        if not value:
-            return None
-        try:
-            value = float(value)
-        except ValueError:
-            return None
-    if not isinstance(value, (int, float)):
-        return None
-    value = int(value)
-    return value * 1000 if value < 10**11 else value
-
-
-def redact(text: str, limit: int = 300) -> str:
-    """Strip bearer tokens and GitHub/Copilot secrets from a snippet meant for errors."""
-    return redact_error(text, limit)
-
-
-def _base_from_token(token: str) -> Optional[str]:
-    m = re.search(r"(?:^|;)\s*proxy-ep=([^;\s]+)", token or "", re.I)
-    if not m:
-        return None
-    host = m.group(1).strip()
-    if not host:
-        return None
-    if not re.match(r"^https?://", host, re.I):
-        host = "https://" + host
-    try:
-        from urllib.parse import urlparse
-        parsed = urlparse(host)
-        if parsed.scheme not in ("http", "https") or not parsed.hostname:
-            return None
-        hostname = parsed.hostname
-        if hostname.startswith("proxy."):
-            hostname = "api." + hostname[6:]
-        return f"https://{hostname}"
-    except Exception:  # noqa: BLE001
-        return None
-
-
-def _base_from_response(data: dict, token: str, domain: str) -> str:
-    endpoints = data.get("endpoints") if isinstance(data, dict) else None
-    if isinstance(endpoints, dict):
-        for key in ("api", "api_url", "completions"):
-            url = endpoints.get(key)
-            if isinstance(url, str) and url.startswith(("http://", "https://")):
-                return url.rstrip("/")
-    return _base_from_token(token) or fallback_base(domain)
-
-
-def parse_token_response(data: dict) -> dict:
-    if not isinstance(data, dict):
-        raise LLMError("Copilot token response was not an object")
-    token = data.get("token")
-    if not isinstance(token, str) or not token.strip():
-        raise LLMError("Copilot token response missing token")
-    expires = _expires_ms(data.get("expires_at") if "expires_at" in data else data.get("expiresAt"))
-    if not expires:
-        raise LLMError("Copilot token response missing or invalid expires_at")
-    domain = ""  # filled by caller
-    return {"token": token.strip(), "expires_at_ms": expires, "raw": data}
-
-
-def _cache_get(domain: str, fingerprint: str) -> Optional[dict]:
-    with _lock:
-        row = _cache.get((domain, fingerprint))
-    if not row:
-        return None
-    if row["expires_at_ms"] - int(time.time() * 1000) <= REFRESH_SKEW_S * 1000:
-        return None
-    return row
-
-
-def _cache_put(domain: str, fingerprint: str, row: dict) -> None:
-    with _lock:
-        _cache[(domain, fingerprint)] = row
-
-
-def clear_cache() -> None:
-    with _lock:
-        _cache.clear()
-
-
-async def exchange(github_token: str, domain: str, *, client: httpx.AsyncClient | None = None,
-                   token_endpoint: str | None = None) -> dict:
-    """Exchange a GitHub OAuth token for a short-lived Copilot session.
-
-    Returns {token, expires_at_ms, base_url}. Uses the in-memory cache when the
-    cached session is still valid for more than REFRESH_SKEW_S seconds.
-    """
-    if not (github_token or "").strip():
-        raise LLMError("this Copilot endpoint has no GitHub token")
-    domain = normalize_domain(domain)
-    fp = _fingerprint(github_token)
-    cached = _cache_get(domain, fp)
-    if cached:
-        return cached
-    url = token_endpoint or token_url(domain)
-    headers = {
-        "Accept": "application/json",
-        "Authorization": f"Bearer {github_token}",
-        **ide_headers(api_version=True),
-    }
-    own = client is None
-    if own:
-        client = httpx.AsyncClient(timeout=EXCHANGE_TIMEOUT_S)
-    try:
-        r = await client.get(url, headers=headers)
-    except httpx.HTTPError as e:
-        raise LLMError(f"cannot reach Copilot token endpoint: {e.__class__.__name__}") from e
-    finally:
-        if own:
-            await client.aclose()
-    if r.status_code >= 400:
-        raise LLMError(f"Copilot token exchange failed: HTTP {r.status_code}: {redact(r.text)}")
-    try:
-        data = r.json()
-    except Exception as e:  # noqa: BLE001
-        raise LLMError("Copilot token endpoint returned a non-JSON response") from e
-    parsed = parse_token_response(data)
-    row = {
-        "token": parsed["token"],
-        "expires_at_ms": parsed["expires_at_ms"],
-        "base_url": _base_from_response(data, parsed["token"], domain),
-    }
-    _cache_put(domain, fp, row)
-    return row
-
-
-def _github_token(ep: Endpoint) -> str:
-    return config.decrypt(ep.api_key_enc)
-
-
-def _domain(ep: Endpoint) -> str:
-    return normalize_domain(getattr(ep, "github_domain", None) or "")
-
-
-def _join(base: str, path: str) -> str:
-    base = base.rstrip("/")
-    if path.startswith("/"):
-        path = path[1:]
-    if base.endswith("/v1") and path.startswith("v1/"):
-        path = path[3:]
-    return f"{base}/{path}"
-
-
-async def _session(ep: Endpoint, client: httpx.AsyncClient, *, token_endpoint: str | None = None) -> dict:
-    return await exchange(_github_token(ep), _domain(ep), client=client, token_endpoint=token_endpoint)
-
-
-async def list_models(ep: Endpoint, *, client: httpx.AsyncClient | None = None,
-                      token_endpoint: str | None = None) -> list[dict]:
-    """Best-effort model list from the Copilot API. Empty if /models is unavailable."""
-    own = client is None
-    if own:
-        client = httpx.AsyncClient(timeout=config.LLM_TIMEOUT)
-    try:
-        sess = await _session(ep, client, token_endpoint=token_endpoint)
-        headers = {**completions_headers(), "Authorization": f"Bearer {sess['token']}"}
-        last_error = None
-        for path in ("models", "v1/models"):
-            try:
-                r = await client.get(_join(sess["base_url"], path), headers=headers)
-            except httpx.HTTPError as e:
-                last_error = e
-                continue
-            if r.status_code == 404:
-                continue
-            if r.status_code >= 400:
-                raise LLMError(f"Copilot /models failed: HTTP {r.status_code}: {redact(r.text)}")
-            data = r.json()
-            rows = data.get("data") if isinstance(data, dict) else data
-            if isinstance(data, dict) and not rows:
-                rows = data.get("models")
-            if not isinstance(rows, list):
-                return []
-            out = []
-            for item in rows:
-                if isinstance(item, str):
-                    out.append({"id": item})
-                elif isinstance(item, dict) and item.get("id"):
-                    out.append({"id": item["id"], "name": item.get("name") or item["id"]})
-            return out
-        if last_error:
-            raise LLMError(f"cannot reach Copilot /models: {last_error.__class__.__name__}") from last_error
+async def model_choices_for(project_id: int, user_id: int) -> list[dict]:
+    """Per host: the plan's model groups, or explicitly marked defaults until a login."""
+    if not enabled():
         return []
-    finally:
-        if own:
-            await client.aclose()
+    out = []
+    for h in hosts():
+        found = await account_models(project_id, user_id, h)
+        groups = (("standard", found.standard), ("extra", found.extra)) if found else (("default", MODELS),)
+        for group, models in groups:
+            out += [{"name": name(h, m), "model": name(h, m)[len(PREFIX):], "format": "Copilot", "group": group}
+                    for m in models]
+    return out
 
 
-def _vision_rejected(text: str) -> bool:
-    t = (text or "").lower()
-    if any(w in t for w in ("vision", "image", "media type", "copilot-vision")):
-        return True
-    return t.strip() in ("", "bad request")
+async def models_for(project_id: int, user_id: int) -> list[str]:
+    """All allowed choices, including the extra subscription models and the defaults before login."""
+    return [m["name"] for m in await model_choices_for(project_id, user_id)]
 
 
-async def chat(ep: Endpoint, model: str, messages: list[dict], tools: list[dict] | None = None,
-               max_tokens: int | None = None, *, client: httpx.AsyncClient | None = None,
-               token_endpoint: str | None = None) -> dict:
-    """Chat completions through Copilot, returning {content, tool_calls}."""
-    from . import usage
-    provider = getattr(ep, "provider", "github_copilot") or "github_copilot"
-    model_id = model or ep.default_model or ""
-    messages = trim_messages(prepare_messages(messages, provider, model_id))
-    budget = max_tokens or config.LLM_MAX_TOKENS
-    body: dict = {"model": model_id, "messages": messages, "max_tokens": budget}
-    if tools:
-        body["tools"] = tools
-        body["tool_choice"] = "auto"
-    own = client is None
-    if own:
-        client = httpx.AsyncClient(timeout=config.LLM_TIMEOUT)
-    timer = usage.Timer()
-    used: dict = {}
-    retried = False
+def forget(user_id: int, host: str) -> None:
+    """After a login or logout: look up the person's models again."""
+    _account_cache.pop((user_id, host), None)
+
+
+def parse(model: str) -> tuple[str, str]:
+    """copilot:gpt-5 -> (github.com, gpt-5); copilot:ictgroup.ghe.com/gpt-5 -> (ictgroup.ghe.com, gpt-5)."""
+    rest = model[len(PREFIX):]
+    host, _, name = rest.rpartition("/")
+    return (host or DEFAULT_HOST), name
+
+
+def valid(model: str, hosts: list[str]) -> bool:
+    if not model.startswith(PREFIX):
+        return False
+    host, name = parse(model)
+    return host in hosts and bool(_MODEL.fullmatch(name))
+
+
+def name(host: str, model: str) -> str:
+    return PREFIX + (model if host == DEFAULT_HOST else f"{host}/{model}")
+
+
+def home(host: str) -> str:
+    if not _HOST.match(host):
+        raise ValueError(f"ongeldige GitHub-host: {host}")
+    return f"{os.environ.get('TB_COPILOT_HOME', HOME)}/{host}"
+
+
+def env(host: str, workspace: str) -> dict[str, str]:
+    e = {"COPILOT_HOME": home(host), "COPILOT_AUTO_UPDATE": "false", "NO_COLOR": "1", "TB_WORKSPACE": workspace}
+    if host != DEFAULT_HOST:
+        e["GH_HOST"] = host
+    return e
+
+
+def flags(model: str, d: str, resume: str | None) -> list[str]:
+    """For `copilot -p`: JSON events, the bridge's MCP tools, every tool allowed (the hook asks for approval)."""
+    _, m = parse(model)
+    out = ["--output-format", "json", "--allow-all-tools", "--no-ask-user", "--no-auto-update",
+           "--additional-mcp-config", f"@{d}/mcp.json", "--log-dir", f"{d}/logs"]
+    if m != "auto":
+        out += ["--model", m]
+    if resume:
+        out += ["--resume", resume]
+    return out
+
+
+def script(host: str, workspace: str, model: str, d: str, resume: str | None, extra_env: dict[str, str]) -> str:
+    exports = {**env(host, workspace), **extra_env, "TB_TURN_DIR": d}
+    return (f"cd {shlex.quote(workspace)}\n" + "".join(f"export {k}={shlex.quote(v)}\n" for k, v in exports.items())
+            + f"mkdir -p \"$COPILOT_HOME/hooks\" && cp {d}/hooks.json \"$COPILOT_HOME/hooks/teambots.json\"\n"
+            + f'exec copilot -p "$(cat {d}/prompt.txt)" ' + " ".join(shlex.quote(f) for f in flags(model, d, resume))
+            + f" > {d}/out.jsonl 2> {d}/err.log\n")
+
+
+# The GitHub policy of ictgroup.ghe.com only loads MCP servers from its own registry, so the CLI drops the teambots
+# server of --additional-mcp-config ("blocked by policy"). A local call to the bridge is allowed (Ralf, 30-11): the
+# bot calls the same tools with this client, $TB_TURN_DIR/tb_mcp.py, which reads the URL and token from mcp.json.
+MCP_CLIENT = r"""import json, os, sys, urllib.request
+d = os.environ.get("TB_TURN_DIR") or os.path.dirname(os.path.abspath(__file__))
+conf = json.load(open(d + "/mcp.json"))["mcpServers"]["teambots"]
+def rpc(method, params):
+    body = json.dumps({"jsonrpc": "2.0", "id": 1, "method": method, "params": params}).encode()
+    req = urllib.request.Request(conf["url"], body, {"Content-Type": "application/json", **conf["headers"]})
+    with urllib.request.urlopen(req, timeout=7200) as r:
+        out = json.load(r)
+    if "error" in out:
+        sys.exit("error: " + str(out["error"].get("message")))
+    return out["result"]
+a = sys.argv[1:]
+if a[:1] == ["list"]:
+    for t in rpc("tools/list", {})["tools"]:
+        print(f"{t['name']}: {t['description']}")
+elif a[:1] == ["schema"] and len(a) == 2:
+    t = [t for t in rpc("tools/list", {})["tools"] if t["name"] == a[1]]
+    sys.exit(f"unknown tool {a[1]}") if not t else print(json.dumps(t[0]["inputSchema"], indent=1))
+elif a[:1] == ["call"] and len(a) in (2, 3):
+    args = json.loads(sys.stdin.read() if a[2:] == ["-"] else (a[2] if len(a) == 3 else "{}"))
+    res = rpc("tools/call", {"name": a[1], "arguments": args})
+    for c in res.get("content", []):
+        print(c.get("text", "") if c.get("type") == "text" else f"[{c.get('type')} {c.get('mimeType', '')}]")
+    sys.exit(1 if res.get("isError") else 0)
+else:
+    sys.exit("usage: tb_mcp.py list | schema <tool> | call <tool> ['<json arguments>' | -]")
+"""
+
+TOOLS_NOTE = """## The teambots tools (Copilot)
+Every mention of the teambots MCP tools below (scm_*, list_chats, read_chat, post_chat, request_secret, browser_*, \
+drawio_render, ...) means: call them directly at the TeamBots bridge with the shell, they are not loaded as tools \
+in your session. `python3 "$TB_TURN_DIR/tb_mcp.py" list` shows them, `... schema <tool>` its arguments, and \
+`python3 "$TB_TURN_DIR/tb_mcp.py" call <tool> '<json arguments>'` (or `call <tool> -` with the JSON on stdin) runs \
+one. This is the only way to use them; never look for another route to the bridge or print its token."""
+
+
+def hooks(timeout_seconds: int) -> dict:
+    """Installed in $COPILOT_HOME/hooks for every run; it acts only inside a TeamBots run (TB_TURN_DIR set)."""
+    return {"version": 1, "hooks": {"preToolUse": [
+        {"type": "command", "bash": 'test -n "$TB_TURN_DIR" && python3 "$TB_TURN_DIR/permission.py" || true',
+         "timeoutSec": timeout_seconds}]}}
+
+
+# The preToolUse hook: refuses long waits in shell commands (like Claude's NO_WAIT_HOOK), then asks the bridge,
+# which applies the approval rules and shows the card. Reads the event on stdin; prints the decision.
+PERMISSION_HOOK = r"""import json, os, re, sys, urllib.request
+d = os.environ["TB_TURN_DIR"]
+LIMIT = int(open(os.path.join(d, "max_wait")).read())
+UNIT = {"": 1, "s": 1, "m": 60, "h": 3600, "d": 86400}
+def answer(decision, reason=""):
+    print(json.dumps({"permissionDecision": decision, "permissionDecisionReason": reason}))
+    sys.exit(0)
+try:
+    event = json.load(sys.stdin)
+except ValueError:
+    answer("deny", "TeamBots kon de aanvraag niet lezen")
+args = event.get("toolArgs")
+if isinstance(args, str):
     try:
-        try:
-            sess = await _session(ep, client, token_endpoint=token_endpoint)
-            headers = {**completions_headers(messages), "Authorization": f"Bearer {sess['token']}"}
-            url = r = None
-            for path in ("chat/completions", "v1/chat/completions"):
-                url = _join(sess["base_url"], path)
-                r = await client.post(url, json=body, headers=headers)
-                if r.status_code != 404:
-                    break
-            if r is None:
-                raise LLMError(f"cannot reach Copilot completions at '{ep.name}'")
+        args = json.loads(args)
+    except ValueError:
+        args = {"value": args}
+args = args if isinstance(args, dict) else {}
+cmd = str(args.get("command") or "")
+waits = [float(n) * UNIT[u] for n, u in re.findall(r"\bsleep\s+(\d+(?:\.\d+)?)([smhd]?)\b", cmd)]
+if max(waits, default=0) > LIMIT or re.search(r"\btail\s+-[fF]\s+/dev/null", cmd):
+    answer("deny", f"Do not wait longer than {LIMIT} seconds for builds, pipelines, deployments or PR autocomplete. "
+           "Report the state in your answer and end your turn; TeamBots wakes you in this chat when your PR is "
+           "merged or its build fails.")
+body = json.dumps({"tool_name": str(event.get("toolName") or ""), "input": args,
+                   "mcp_server": str(event.get("mcpServerName") or "")}).encode()
+token = json.load(open(os.path.join(d, "mcp.json")))["mcpServers"]["teambots"]["headers"]["Authorization"]
+url = open(os.path.join(d, "bridge_url")).read().strip() + "/copilot/permission"
+req = urllib.request.Request(url, data=body, headers={"Authorization": token, "Content-Type": "application/json"})
+try:
+    out = json.load(urllib.request.urlopen(req, timeout=None))
+except Exception as e:
+    answer("deny", f"TeamBots gaf geen goedkeuring ({e})")
+answer(out.get("decision", "deny"), out.get("reason", ""))
+"""
 
-            async def _raise_or_fallback(resp):
-                nonlocal messages, body, headers, retried
-                has_img = messages_have_images(body.get("messages"))
-                log_http_error(ep.name, resp, model=model_id, has_images=has_img,
-                               extra="vision_header=" + str(bool(headers.get("Copilot-Vision-Request"))))
-                if (resp.status_code == 400 and has_img and _vision_rejected(resp.text)):
-                    # Model rejected the image (no vision, bad media type) or returned an
-                    # opaque "Bad Request": retry once as text, so the turn is not lost.
-                    retried = True
-                    messages = strip_image_parts(messages)
-                    body["messages"] = messages
-                    headers = {**completions_headers(messages), "Authorization": f"Bearer {sess['token']}"}
-                    resp = await client.post(url, json=body, headers=headers)
-                    if resp.status_code < 400:
-                        return resp
-                    log_http_error(ep.name, resp, model=model_id, has_images=False, extra="after text-only retry")
-                raise LLMError(format_http_error(resp, ep.name))
 
-            if r.status_code >= 400:
-                r = await _raise_or_fallback(r)
-            data = r.json()
-            used = usage.parse_usage(data)
-            msg, finish = _choice(data, ep.name)
-            parsed = parse_message(msg, finish)
-            if parsed["truncated"]:
-                usage.log_call(endpoint=ep, model=model_id, tokens=used,
-                               latency_ms=timer.ms(), success=True, retry=False)
-                retried = True
-                timer = usage.Timer()
-                body["max_tokens"] = max(budget * 2, 16384)
-                r = await client.post(url, json=body, headers=headers)
-                if r.status_code >= 400:
-                    r = await _raise_or_fallback(r)
-                data = r.json()
-                used = usage.parse_usage(data)
-                msg, finish = _choice(data, ep.name)
-                parsed = parse_message(msg, finish)
-        except httpx.HTTPError as e:
-            raise LLMError(f"cannot reach endpoint '{ep.name}': {e.__class__.__name__}") from e
-        except LLMError as err:
-            usage.log_call(endpoint=ep, model=model_id, tokens=used, latency_ms=timer.ms(),
-                           success=False, error=str(err), retry=retried)
-            raise
-        usage.log_call(endpoint=ep, model=model_id, tokens=used, latency_ms=timer.ms(),
-                       success=True, retry=retried)
-        return {"content": parsed["content"], "tool_calls": parsed["tool_calls"], "usage": used}
-    finally:
-        if own:
-            await client.aclose()
+class Events:
+    """Turns the CLI's JSONL events into what coding.run shows: steps, notes, thinking, the final answer.
+    The callbacks get (tool_use id, name, args), (tool_use id, output, is_error), (text), () and (text)."""
+
+    def __init__(self, on_tool, on_result, on_text, on_thinking):
+        self.on_tool, self.on_result, self.on_text, self.on_thinking = on_tool, on_result, on_text, on_thinking
+        self.session_id: str | None = None
+        self.answer: str | None = None   # the last top-level assistant text
+        self.final: str | None = None    # set once the run ended (result event)
+        self.error: str = ""
+        self.usage: dict = {}
+
+    def handle(self, event: dict) -> None:
+        kind, data = event.get("type"), event.get("data") or {}
+        if kind == "session.start":
+            self.session_id = data.get("sessionId") or self.session_id
+        elif kind == "assistant.reasoning" or kind == "assistant.turn_start":
+            self.on_thinking()
+        elif kind == "assistant.message" and not data.get("parentToolCallId"):
+            text = (data.get("content") or "").strip()
+            if text:
+                self.answer = text
+                self.on_text(text)
+        elif kind == "tool.execution_start":
+            args = data.get("arguments")
+            self.on_tool(str(data.get("toolCallId") or ""), str(data.get("toolName") or data.get("mcpToolName") or "tool"),
+                         args if isinstance(args, dict) else {"value": args} if args is not None else {})
+        elif kind == "tool.execution_complete":
+            result = data.get("result") or {}
+            error = data.get("error") or {}
+            out = result.get("content") if isinstance(result, dict) else ""
+            if not data.get("success", True):
+                out = (out or "") + (("\n" if out else "") + str(error.get("message") or "") if error else "")
+            self.on_result(str(data.get("toolCallId") or ""), str(out or ""), not data.get("success", True))
+        elif kind == "session.error":
+            self.error = str(data.get("message") or data.get("errorType") or "fout")
+        elif kind == "result":
+            self.session_id = event.get("sessionId") or self.session_id
+            self.usage = event.get("usage") or {}
+            failed = event.get("exitCode") not in (0, None)
+            if self.answer and not failed:
+                self.final = self.answer
+            else:
+                self.final = "Copilot stopte met een fout." + (f" {self.error}" if self.error else "")
+
+
+# Device login in the person's own computer: runs `copilot login --device-code` in the background and writes its
+# output to a file the app reads for the code. argv: host home, GH_HOST value ("" for github.com), state dir.
+# The computer has no system keychain, so after the code is entered the CLI asks "Store token in plaintext config
+# file? (y/N)" and only reads the answer from a terminal: the login runs in a pseudo-terminal with "y" already typed.
+# The token then lands in $COPILOT_HOME/config.json, in the person's own login volume (besluit 033).
+LOGIN_SCRIPT = r"""set -u
+home=$1; host=$2; st=$3
+mkdir -p "$home" "$st" && chmod 700 "$st"
+[ -s "$st/pid" ] && kill -0 "$(cat "$st/pid")" 2>/dev/null && exit 0
+rm -f "$st/out" "$st/exit"
+printf 'y\n' > "$st/answer"
+python3 -c 'import subprocess, sys; print(subprocess.Popen(["sh", "-c", sys.argv[1]], start_new_session=True,
+    stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).pid)' \
+  "env -u GH_TOKEN -u GITHUB_TOKEN -u COPILOT_GITHUB_TOKEN COPILOT_HOME='$home' ${host:+GH_HOST='$host'} \
+   COPILOT_AUTO_UPDATE=false timeout __TIMEOUT__ python3 -c 'import os, pty, sys; \
+   sys.exit(os.waitstatus_to_exitcode(pty.spawn(sys.argv[1:])))' copilot login --device-code > '$st/out' 2>&1 \
+   < '$st/answer'; \
+   rc=\$?; [ \$rc = 0 ] && touch '$home/.teambots-linked'; echo \$rc > '$st/exit'" > "$st/pid"
+""".replace("__TIMEOUT__", str(LOGIN_TIMEOUT))
+
+_TERMINAL = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]|\r")
+_CODE = re.compile(r"(https://\S+/login/device)\S*.*?\b([A-Z0-9]{4}-[A-Z0-9]{4})\b", re.S)
+
+
+def login_state(out: str, exit_code: str | None, logged_in: bool) -> dict:
+    """What the app shows: logged in, waiting for the code to be entered (with url and code), or failed."""
+    out = _TERMINAL.sub("", out or "")  # the login runs in a pseudo-terminal: drop its escape codes and \r
+    if logged_in:
+        return {"state": "linked"}
+    found = _CODE.search(out or "")
+    if exit_code is None and found:
+        return {"state": "waiting", "url": found.group(1), "code": found.group(2)}
+    if exit_code is None:
+        return {"state": "starting"}
+    return {"state": "failed" if exit_code not in ("", "0") else "linked", "detail": (out or "").strip()[-300:]}
+
+
+# Logged in: the login process ended well and left this marker (the CLI itself keeps the token in $COPILOT_HOME).
+# A run that fails on authentication removes it (coding.run), so the person sees "log in again".
+MARKER = ".teambots-linked"

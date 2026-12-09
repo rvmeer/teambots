@@ -1,0 +1,58 @@
+# CI/CD: every push to main (so every merge) runs the tests and, when they pass, deploys the app. A pull request
+# to main runs the tests only (build validation in the branch policy).
+#
+# The deploy logs in through the service connection `teambots-deploy`: Azure Resource Manager with workload
+# identity federation on the managed identity `id-teambots-deploy`, Contributor on rg-teambots only. The
+# pipeline gets a short-lived OIDC token per run; there is no password or secret in DevOps.
+#
+# App only (scripts/deploy.sh with TB_APP_ONLY=1): images and the app on the VM. A change in infra/ stops the
+# deploy; that stays a full local run of scripts/deploy.sh by an Owner, after which this can run again.
+
+trigger:
+  batch: true  # a merge during a run waits for it, so two deploys never overlap
+  branches:
+    include: [main]
+
+pr: none
+
+pool:
+  vmImage: ubuntu-latest
+
+variables:
+  TB_CLIENT_ID: 457f46e8-4938-42f4-972e-982eb336f136  # the Entra app registration (not a secret)
+
+stages:
+  - stage: test
+    displayName: Tests
+    jobs:
+      - job: pytest
+        displayName: pytest
+        steps:
+          - task: UsePythonVersion@0
+            inputs:
+              versionSpec: "3.12"
+          - script: |
+              sudo apt-get install -y -qq tmux >/dev/null
+              python -m pip install -q -r requirements.txt
+              python -m pytest -q -p no:warnings
+            displayName: Tests draaien
+
+  - stage: deploy
+    displayName: Uitrol
+    dependsOn: test
+    # Not for a pull request's validation build (branch policy on main): only a push to main deploys
+    condition: and(succeeded(), eq(variables['Build.SourceBranch'], 'refs/heads/main'), ne(variables['Build.Reason'], 'PullRequest'))
+    jobs:
+      - job: deploy
+        displayName: Uitrollen naar Azure
+        timeoutInMinutes: 30
+        steps:
+          - checkout: self
+            fetchDepth: 0  # deploy.sh tags the sandbox image with the last commit that changed sandbox/
+          - task: AzureCLI@2
+            displayName: scripts/deploy.sh (alleen de app)
+            inputs:
+              azureSubscription: teambots-deploy
+              scriptType: bash
+              scriptLocation: inlineScript
+              inlineScript: TB_APP_ONLY=1 ./scripts/deploy.sh

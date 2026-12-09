@@ -1,6 +1,11 @@
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
 data/
 .env
-__pycache__/
-.pytest_cache/
-backups/
-exports/
+.DS_Store
+.superpowers/
+Claude outputs/
+.deploy/
+.venv

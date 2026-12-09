@@ -1,384 +1,263 @@
-"""MCP OAuth: pre-registered client, scopes, add_mcp_server tool, PATCH; secrets never leak."""
-import asyncio
-import json
-import os
-import sys
-import tempfile
-from urllib.parse import parse_qs, urlparse
+"""OAuth for /mcp: discovery, registration, authorize with PKCE and consent, token, refresh rotation, revocation."""
+import base64
+import hashlib
+import html
+import re
+import secrets
+from datetime import timedelta
+from urllib.parse import parse_qs, urlencode, urlsplit
 
 import pytest
-from sqlmodel import create_engine, select
+from sqlmodel import Session, select
 
-TMP = tempfile.mkdtemp(prefix="teambots-mcpoauth-")
-os.environ.setdefault("TB_DATA_DIR", TMP)
-os.environ.setdefault("TB_SANDBOX", "local")
-os.environ.setdefault("TB_SECRET_KEY", "test-secret")
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+from app import db
+from tests.helpers import setup_project
 
-from fastapi.testclient import TestClient  # noqa: E402
-
-from app import config, mcp_oauth  # noqa: E402
-from app.agent import BUILTIN_TOOLS, Ctx, execute_tool  # noqa: E402
-from app.db import McpServer, session  # noqa: E402
-from app.main import app  # noqa: E402
+MCP = "http://testserver/mcp"
+REDIRECT = "https://grok.com/oauth/callback"
 
 
-SECRET = "super-secret-mcp-client"
+def pkce():
+    verifier = secrets.token_urlsafe(48)
+    challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).rstrip(b"=").decode()
+    return verifier, challenge
 
 
-@pytest.fixture(autouse=True)
-def _oauth_isolation():
-    """Do not call real .well-known endpoints; tests that need metadata call prime_metadata()."""
-    mcp_oauth.clear_metadata_cache()
-    prev = mcp_oauth._discovery_enabled
-    mcp_oauth._discovery_enabled = False
-    yield
-    mcp_oauth._discovery_enabled = prev
-    mcp_oauth.clear_metadata_cache()
+def register(c, redirect_uris=(REDIRECT,), **extra):
+    return c.post("/oauth/register", json={"client_name": "Grok", "redirect_uris": list(redirect_uris), **extra})
 
 
-
-@pytest.fixture(scope="module")
-def c():
-    import app.db as db
-    import app.home as home
-    saved_db, saved_home = db.engine, home.engine
-    eng = create_engine(f"sqlite:///{TMP}/oauth.db", connect_args={"check_same_thread": False})
-    db.engine = home.engine = eng
-    db.init_db()
-    saved_url = config.PUBLIC_URL
-    config.PUBLIC_URL = "https://bots.example.com"
-    with TestClient(app) as client:
-        yield client
-    config.PUBLIC_URL = saved_url
-    db.engine = saved_db
-    home.engine = saved_home
+def authorize_params(client_id, challenge, redirect=REDIRECT, **extra):
+    return {"response_type": "code", "client_id": client_id, "redirect_uri": redirect, "code_challenge": challenge,
+            "code_challenge_method": "S256", "state": "st4te", "scope": "read", "resource": MCP, **extra}
 
 
-@pytest.fixture(scope="module")
-def auth(c):
-    r = c.post("/api/register", json={"username": "mcpowner", "password": "password123",
-                                      "display_name": "Owner"})
-    assert r.status_code == 200, r.text
-    user = r.json()
-    headers = {"Authorization": f"Bearer {user['token']}"}
-    team = c.post("/api/teams", json={"name": "OAuth Project"}, headers=headers).json()
-    ep = c.post(f"/api/teams/{team['id']}/endpoints", headers=headers, json={
-        "name": "mock", "base_url": "http://127.0.0.1:9/v1", "api_key": "sk-x",
-        "default_model": "mock-1"}).json()
-    bot = c.post(f"/api/teams/{team['id']}/bots", headers=headers, json={
-        "name": "Helper", "handle": "helper", "endpoint_id": ep["id"], "is_team": True,
-        "instructions": "help"}).json()
-    me = c.get("/api/me", headers=headers).json()
-    return {"headers": headers, "team_id": team["id"], "bot_id": bot["id"], "user_id": me["id"]}
-
-
-def test_normalize_scopes_list_and_string():
-    assert mcp_oauth.normalize_scopes(["homey", "offline"]) == "homey offline"
-    assert mcp_oauth.normalize_scopes("homey offline") == "homey offline"
-    assert mcp_oauth.normalize_scopes("homey, offline,  extra") == "homey offline extra"
-    assert mcp_oauth.normalize_scopes("") == ""
-    assert mcp_oauth.normalize_scopes(None) == ""
-    assert mcp_oauth.normalize_scopes(["", " a ", "b"]) == "a b"
-
-
-def test_add_mcp_server_tool_schema_has_oauth_fields():
-    tool = next(t for t in BUILTIN_TOOLS if t["function"]["name"] == "add_mcp_server")
-    props = tool["function"]["parameters"]["properties"]
-    for key in ("client_id", "client_secret", "scopes", "authorize_url", "token_url"):
-        assert key in props, key
-    required = tool["function"]["parameters"]["required"]
-    assert "name" in required and "url" in required
-    for key in ("client_id", "client_secret", "scopes", "authorize_url", "token_url"):
-        assert key not in required
-
-
-def test_build_authorize_url_uses_preregistered_client_and_scopes(c, auth):
-    headers, bot_id = auth["headers"], auth["bot_id"]
-    r = c.post(f"/api/bots/{bot_id}/mcp", headers=headers, json={
-        "name": "homeyauth", "url": "https://api.athom.com/mcp", "auth_mode": "oauth",
-        "oauth_authorize_url": "https://accounts.athom.com/oauth2/authorise",
-        "oauth_token_url": "https://api.athom.com/oauth2/token",
-        "oauth_client_id": "pre-registered-id",
-        "oauth_client_secret": SECRET,
-        "oauth_scopes": ["homey.system", "offline"],
-    })
-    assert r.status_code == 200, r.text
-    created = r.json()
-    assert SECRET not in json.dumps(created)
-    assert "oauth_client_secret" not in created
-    sid = created["id"]
-    listing = c.get(f"/api/bots/{bot_id}/mcp", headers=headers)
-    assert listing.status_code == 200, listing.text
-    body = next(x for x in listing.json() if x["id"] == sid)
-    dump = json.dumps(body)
-    assert SECRET not in dump
-    assert "oauth_client_secret" not in body
-    assert body["oauth_configured"] is True
-    assert body["has_oauth_secret"] is True
-    assert body["oauth_client_id"] == "pre-registered-id"
-    assert body["oauth_scopes"] == "homey.system offline"
-    assert body["auth_mode"] == "oauth" and body["auth_scope"] == "user"
-
-    start = c.get(f"/api/mcp/{sid}/oauth/start", headers=headers, follow_redirects=False)
-    assert start.status_code == 200, start.text
-    url = start.json()["url"]
-    assert url.startswith("https://accounts.athom.com/oauth2/authorise")
-    qs = parse_qs(urlparse(url).query)
-    assert qs["client_id"] == ["pre-registered-id"]
-    assert qs["scope"] == ["homey.system offline"]
-    assert qs["response_type"] == ["code"]
-    assert qs["code_challenge_method"] == ["S256"]
-    assert qs["redirect_uri"] == ["https://bots.example.com/api/mcp/oauth/callback"]
-    assert "client_secret" not in qs
-    assert SECRET not in url
-
-
-def test_patch_keeps_secret_when_empty_and_never_returns_it(c, auth):
-    headers, bot_id = auth["headers"], auth["bot_id"]
-    created = c.post(f"/api/bots/{bot_id}/mcp", headers=headers, json={
-        "name": "patchme", "url": "https://example.com/mcp", "auth_mode": "oauth",
-        "oauth_authorize_url": "https://auth.example.com/authorize",
-        "oauth_token_url": "https://auth.example.com/token",
-        "oauth_client_id": "id-1",
-        "oauth_client_secret": SECRET,
-        "oauth_scopes": "read",
-    }).json()
-    sid = created["id"]
-    patched = c.patch(f"/api/mcp/{sid}", headers=headers, json={
-        "oauth_client_id": "id-2",
-        "oauth_scopes": "read write",
-        "oauth_client_secret": "",
-        "name": "patched",
-    })
-    assert patched.status_code == 200, patched.text
-    body = patched.json()
-    assert body["name"] == "patched"
-    assert body["oauth_client_id"] == "id-2"
-    assert body["oauth_scopes"] == "read write"
-    assert body["has_oauth_secret"] is True
-    assert SECRET not in json.dumps(body)
-    assert "oauth_client_secret" not in body
-    with session() as s:
-        row = s.get(McpServer, sid)
-        assert config.decrypt(row.oauth_client_secret_enc) == SECRET
-
-
-def test_tool_accepts_scope_list_and_does_not_leak_secret(c, auth):
-    ctx = Ctx(bot_id=auth["bot_id"], requester_id=auth["user_id"], conv_id=0,
-              is_channel=False, team_id=auth["team_id"])
-    out = asyncio.run(execute_tool(ctx, "add_mcp_server", {
-        "name": "tooloauth",
-        "url": "https://api.athom.com/mcp",
-        "client_id": "tool-client",
-        "client_secret": SECRET,
-        "scopes": ["homey", "offline"],
-        "authorize_url": "https://accounts.athom.com/oauth2/authorise",
-        "token_url": "https://api.athom.com/oauth2/token",
-    }, {}))
-    assert "error:" not in out, out
-    assert "OAuth" in out
-    assert SECRET not in out
-    with session() as s:
-        row = s.exec(select(McpServer).where(McpServer.name == "tooloauth",
-                                             McpServer.bot_id == auth["bot_id"])).first()
-        assert row is not None
-        assert row.auth_mode == "oauth"
-        assert row.oauth_client_id == "tool-client"
-        assert row.oauth_scopes == "homey offline"
-        assert config.decrypt(row.oauth_client_secret_enc) == SECRET
-        assert SECRET not in (row.oauth_client_secret_enc or "")
-
-
-def test_tool_accepts_space_separated_scopes(c, auth):
-    ctx = Ctx(bot_id=auth["bot_id"], requester_id=auth["user_id"], conv_id=0,
-              is_channel=False, team_id=auth["team_id"])
-    out = asyncio.run(execute_tool(ctx, "add_mcp_server", {
-        "name": "toolstr",
-        "url": "https://example.com/mcp",
-        "client_id": "cid",
-        "scopes": "alpha beta",
-        "authorize_url": "https://auth.example.com/authorize",
-        "token_url": "https://auth.example.com/token",
-    }, {}))
-    assert "error:" not in out, out
-    assert SECRET not in out
-    with session() as s:
-        row = s.exec(select(McpServer).where(McpServer.name == "toolstr")).first()
-        assert row.oauth_scopes == "alpha beta"
-        assert row.oauth_client_secret_enc == ""
-
-
-def test_tool_requires_authorize_and_token_urls_with_client_id(c, auth):
-    ctx = Ctx(bot_id=auth["bot_id"], requester_id=auth["user_id"], conv_id=0,
-              is_channel=False, team_id=auth["team_id"])
-    out = asyncio.run(execute_tool(ctx, "add_mcp_server", {
-        "name": "incomplete",
-        "url": "https://example.com/mcp",
-        "client_id": "cid",
-        "client_secret": SECRET,
-        "scopes": "x",
-    }, {}))
-    assert out.startswith("error:")
-    assert SECRET not in out
-    with session() as s:
-        assert s.exec(select(McpServer).where(McpServer.name == "incomplete")).first() is None
-
-
-
-def _homey_oauth_payload(scopes=""):
-    return {
-        "name": "homeymeta", "url": "https://mcp.athom.com", "auth_mode": "oauth",
-        "oauth_authorize_url": "https://mcp.athom.com/oauth2/authorise",
-        "oauth_token_url": "https://mcp.athom.com/oauth2/token",
-        "oauth_client_id": "68ff6e-test",
-        "oauth_client_secret": SECRET,
-        "oauth_scopes": scopes,
-    }
-
-
-def test_build_authorize_url_omits_scope_when_empty(c, auth):
-    headers, bot_id = auth["headers"], auth["bot_id"]
-    r = c.post(f"/api/bots/{bot_id}/mcp", headers=headers, json=_homey_oauth_payload(""))
-    assert r.status_code == 200, r.text
-    start = c.get(f"/api/mcp/{r.json()['id']}/oauth/start", headers=headers)
-    assert start.status_code == 200, start.text
-    qs = parse_qs(urlparse(start.json()["url"]).query)
-    assert "scope" not in qs
-    assert "response_mode" not in qs
-    assert qs["response_type"] == ["code"]
-    assert qs["redirect_uri"] == ["https://bots.example.com/api/mcp/oauth/callback"]
-    assert SECRET not in start.json()["url"]
-
-
-def test_build_authorize_url_adds_form_post_when_metadata_requires_it(c, auth):
-    mcp_oauth.prime_metadata("https://mcp.athom.com", {
-        "response_modes_supported": ["form_post"],
-        "token_endpoint_auth_methods_supported": ["client_secret_basic"],
-    })
-    headers, bot_id = auth["headers"], auth["bot_id"]
-    payload = _homey_oauth_payload("homey.device.readonly")
-    payload["name"] = "homeyform"
-    r = c.post(f"/api/bots/{bot_id}/mcp", headers=headers, json=payload)
-    assert r.status_code == 200, r.text
-    start = c.get(f"/api/mcp/{r.json()['id']}/oauth/start", headers=headers)
-    qs = parse_qs(urlparse(start.json()["url"]).query)
-    assert qs["response_mode"] == ["form_post"]
-    assert qs["scope"] == ["homey.device.readonly"]
-
-
-def test_oauth_callback_rejects_unknown_state_on_get_and_post(c):
-    get = c.get("/api/mcp/oauth/callback", params={"code": "x", "state": "nope"}, follow_redirects=False)
-    assert get.status_code == 302
-    assert get.headers["location"] == "/#mcp=error"
-    post = c.post("/api/mcp/oauth/callback", data={"code": "x", "state": "nope"}, follow_redirects=False)
-    assert post.status_code == 302, post.text
-    assert post.headers["location"] == "/#mcp=error"
-
-
-def test_oauth_callback_post_form_exchanges_code(c, auth, monkeypatch):
-    headers, bot_id = auth["headers"], auth["bot_id"]
-    payload = _homey_oauth_payload("")
-    payload["name"] = "homeypost"
-    created = c.post(f"/api/bots/{bot_id}/mcp", headers=headers, json=payload)
-    assert created.status_code == 200, created.text
-    sid = created.json()["id"]
-    start = c.get(f"/api/mcp/{sid}/oauth/start", headers=headers)
-    state = parse_qs(urlparse(start.json()["url"]).query)["state"][0]
-
-    async def fake_exchange(server, code, code_verifier):
-        assert code == "the-code"
-        assert code_verifier
-        return "access-token", "refresh-token", None
-
-    monkeypatch.setattr(mcp_oauth, "exchange_code", fake_exchange)
-    r = c.post("/api/mcp/oauth/callback",
-               data={"code": "the-code", "state": state},
-               follow_redirects=False)
+def consent(user, params, decision="allow"):
+    page = user.get("/oauth/authorize?" + urlencode(params), follow_redirects=False)
+    assert page.status_code == 200, page.text
+    fields = {k: html.unescape(v) for k, v in re.findall(r'name="([a-z_]+)" value="([^"]*)"', page.text)}
+    r = user.post("/oauth/authorize", data={**fields, "decision": decision}, follow_redirects=False)
     assert r.status_code == 302, r.text
-    assert r.headers["location"] == "/#mcp=connected"
-    listing = c.get(f"/api/bots/{bot_id}/mcp", headers=headers).json()
-    row = next(x for x in listing if x["id"] == sid)
-    assert row["connected"] is True
-    dump = json.dumps(listing)
-    assert "access-token" not in dump and "refresh-token" not in dump
-    assert SECRET not in dump
+    return r.headers["location"]
 
 
-def test_token_request_uses_basic_when_metadata_requires_it(c, auth):
-    captured = []
-
-    class FakeResp:
-        status_code = 200
-        text = "{}"
-
-        def json(self):
-            return {"access_token": "atok", "refresh_token": "rtok", "expires_in": 3600}
-
-    async def fake_post(url, body, headers):
-        captured.append({"url": url, "body": dict(body), "headers": dict(headers)})
-        return FakeResp()
-
-    mcp_oauth.prime_metadata("https://mcp.athom.com", {
-        "token_endpoint_auth_methods_supported": ["client_secret_basic"],
-        "response_modes_supported": ["form_post"],
-    })
-    headers, bot_id = auth["headers"], auth["bot_id"]
-    payload = _homey_oauth_payload("")
-    payload["name"] = "homeybasic"
-    created = c.post(f"/api/bots/{bot_id}/mcp", headers=headers, json=payload)
-    assert created.status_code == 200, created.text
-    with session() as s:
-        server = s.get(McpServer, created.json()["id"])
-        assert server is not None
-    saved = mcp_oauth._post_token
-    mcp_oauth._post_token = fake_post
-    try:
-        data = asyncio.run(mcp_oauth._token_request(server, {"grant_type": "authorization_code", "code": "c",
-                                                              "code_verifier": "v"}))
-    finally:
-        mcp_oauth._post_token = saved
-    assert data["access_token"] == "atok"
-    assert len(captured) == 1
-    assert "client_secret" not in captured[0]["body"]
-    assert captured[0]["headers"]["Authorization"].startswith("Basic ")
-    assert SECRET not in json.dumps(captured[0]["body"])
-    assert SECRET not in captured[0]["headers"]["Authorization"]
-    assert SECRET not in json.dumps(captured)
+def query(location):
+    return {k: v[0] for k, v in parse_qs(urlsplit(location).query).items()}
 
 
-def test_token_request_falls_back_to_basic_after_post_401(c):
-    captured = []
+@pytest.fixture
+def flow(login, client):
+    (a,), pid, chat = setup_project(login, "a@ict.nl")
+    reg = register(client).json()
+    verifier, challenge = pkce()
+    loc = consent(a, authorize_params(reg["client_id"], challenge))
+    q = query(loc)
+    assert loc.startswith(REDIRECT) and q["state"] == "st4te" and q["iss"] == "http://testserver"
+    tok = client.post("/oauth/token", data={"grant_type": "authorization_code", "code": q["code"],
+                                            "redirect_uri": REDIRECT, "client_id": reg["client_id"],
+                                            "code_verifier": verifier, "resource": MCP})
+    assert tok.status_code == 200, tok.text
+    return {"a": a, "client": client, "pid": pid, "reg": reg, "verifier": verifier, "code": q["code"],
+            "tokens": tok.json()}
 
-    class FakeResp:
-        def __init__(self, status, payload=None, text="err"):
-            self.status_code = status
-            self._payload = payload
-            self.text = text
 
-        def json(self):
-            return self._payload
+def rpc(c, token, method="tools/list", params=None):
+    return c.post("/mcp", headers={"Authorization": f"Bearer {token}"},
+                  json={"jsonrpc": "2.0", "id": 1, "method": method, "params": params or {}})
 
-    async def fake_post(url, body, headers):
-        captured.append({"body": dict(body), "headers": dict(headers)})
-        if "Authorization" not in headers:
-            return FakeResp(401, text="need basic")
-        return FakeResp(200, {"access_token": "atok2", "refresh_token": "rtok2", "expires_in": 60})
 
-    # no metadata (discovery off) -> try post first, then basic
-    mcp_oauth.clear_metadata_cache()
-    with session() as s:
-        server = s.exec(select(McpServer).where(McpServer.name == "homeyauth")).first()
-    saved = mcp_oauth._post_token
-    mcp_oauth._post_token = fake_post
-    try:
-        data = asyncio.run(mcp_oauth._token_request(server, {"grant_type": "refresh_token",
-                                                              "refresh_token": "old"}))
-    finally:
-        mcp_oauth._post_token = saved
-    assert data["access_token"] == "atok2"
-    assert len(captured) == 2
-    assert "client_secret" in captured[0]["body"]
-    assert "Authorization" not in captured[0]["headers"]
-    assert "client_secret" not in captured[1]["body"]
-    assert captured[1]["headers"]["Authorization"].startswith("Basic ")
+def test_discovery(client):
+    r = client.post("/mcp", json={"jsonrpc": "2.0", "id": 1, "method": "ping"})
+    assert r.status_code == 401
+    header = r.headers["www-authenticate"]
+    meta_url = re.search(r'resource_metadata="([^"]+)"', header).group(1)
+    prm = client.get(urlsplit(meta_url).path).json()
+    assert prm["resource"] == MCP and prm["authorization_servers"] == ["http://testserver"]
+    assert client.get("/.well-known/oauth-protected-resource").json() == prm
+    asm = client.get("/.well-known/oauth-authorization-server").json()
+    assert asm["issuer"] == "http://testserver" and asm["code_challenge_methods_supported"] == ["S256"]
+    assert asm["registration_endpoint"].endswith("/oauth/register") and asm["scopes_supported"] == ["read", "write"]
+
+
+def test_full_flow_gives_a_working_read_token(flow):
+    t = flow["tokens"]
+    assert t["token_type"] == "Bearer" and t["expires_in"] == 3600 and t["scope"] == "read"
+    assert t["access_token"].startswith("tbo_") and t["refresh_token"].startswith("tbr_")
+    names = [x["name"] for x in rpc(flow["client"], t["access_token"]).json()["result"]["tools"]]
+    assert "projects_list" in names
+    res = rpc(flow["client"], t["access_token"], "tools/call", {"name": "projects_list", "arguments": {}})
+    assert [p["project_id"] for p in res.json()["result"]["structuredContent"]["projects"]] == [flow["pid"]]
+    with Session(db.get_engine()) as s:
+        g = s.exec(select(db.OAuthGrant)).one()
+        assert t["access_token"] not in (g.access_hash, g.refresh_hash) and g.last_used_at is not None
+        audit = s.exec(select(db.McpAudit).where(db.McpAudit.tool == "projects_list")).one()
+        assert audit.oauth_grant_id == g.id and audit.api_key_id is None and audit.outcome == "ok"
+
+
+def test_code_is_single_use_and_replay_revokes(flow):
+    c, reg = flow["client"], flow["reg"]
+    again = c.post("/oauth/token", data={"grant_type": "authorization_code", "code": flow["code"],
+                                         "redirect_uri": REDIRECT, "client_id": reg["client_id"],
+                                         "code_verifier": flow["verifier"]})
+    assert again.status_code == 400 and again.json()["error"] == "invalid_grant"
+    assert rpc(c, flow["tokens"]["access_token"]).status_code == 401
+
+
+def test_refresh_rotates_and_reuse_revokes(flow):
+    c, reg, t = flow["client"], flow["reg"], flow["tokens"]
+    new = c.post("/oauth/token", data={"grant_type": "refresh_token", "refresh_token": t["refresh_token"],
+                                       "client_id": reg["client_id"]}).json()
+    assert new["refresh_token"] != t["refresh_token"] and new["access_token"] != t["access_token"]
+    assert rpc(c, t["access_token"]).status_code == 401  # the old access token is replaced
+    assert rpc(c, new["access_token"]).status_code == 200
+    reuse = c.post("/oauth/token", data={"grant_type": "refresh_token", "refresh_token": t["refresh_token"],
+                                         "client_id": reg["client_id"]})
+    assert reuse.status_code == 400
+    assert rpc(c, new["access_token"]).status_code == 401  # stolen refresh token: the whole grant is gone
+
+
+def test_expired_access_token(flow):
+    with Session(db.get_engine()) as s:
+        g = s.exec(select(db.OAuthGrant)).one()
+        g.access_expires_at = db.now() - timedelta(seconds=1)
+        s.add(g)
+        s.commit()
+    assert rpc(flow["client"], flow["tokens"]["access_token"]).status_code == 401
+
+
+def test_revoke_endpoint_and_grant_management(flow):
+    c, a, t = flow["client"], flow["a"], flow["tokens"]
+    grants = a.get("/api/me/oauth-grants").json()
+    assert grants[0]["client"] == "Grok" and grants[0]["redirect_hosts"] == ["grok.com"] \
+        and grants[0]["status"] == "active"
+    assert c.get("/api/me/oauth-grants", headers={"Authorization": f"Bearer {t['access_token']}"}).status_code == 401
+    assert a.delete(f"/api/me/oauth-grants/{grants[0]['id']}").json()["status"] == "revoked"
+    assert rpc(c, t["access_token"]).status_code == 401
+    assert c.post("/oauth/revoke", data={"token": "tbo_unknown"}).status_code == 200
+
+
+def test_revoke_by_token(flow):
+    c, t = flow["client"], flow["tokens"]
+    assert c.post("/oauth/revoke", data={"token": t["refresh_token"]}).status_code == 200
+    assert rpc(c, t["access_token"]).status_code == 401
+
+
+def test_wrong_verifier_redirect_or_resource(login, client):
+    (a,), _, _ = setup_project(login, "a@ict.nl")
+    reg = register(client, redirect_uris=[REDIRECT, "https://x.ai/cb"]).json()
+    verifier, challenge = pkce()
+    code = query(consent(a, authorize_params(reg["client_id"], challenge)))["code"]
+    base = {"grant_type": "authorization_code", "code": code, "client_id": reg["client_id"]}
+    assert client.post("/oauth/token", data={**base, "redirect_uri": REDIRECT, "code_verifier": pkce()[0]}) \
+        .json()["error"] == "invalid_grant"
+    assert client.post("/oauth/token", data={**base, "redirect_uri": "https://x.ai/cb", "code_verifier": verifier}) \
+        .json()["error"] == "invalid_grant"
+    assert client.post("/oauth/token", data={**base, "redirect_uri": REDIRECT, "code_verifier": verifier,
+                                             "resource": "https://evil.example/mcp"}).json()["error"] == "invalid_target"
+    ok = client.post("/oauth/token", data={**base, "redirect_uri": REDIRECT, "code_verifier": verifier})
+    assert ok.status_code == 200
+
+
+def test_authorize_checks(login, client):
+    (a,), _, _ = setup_project(login, "a@ict.nl")
+    reg = register(client).json()
+    _, challenge = pkce()
+    # Unknown client or unregistered redirect: an error page here, never a redirect to that address.
+    for params in (authorize_params("tbc_nope", challenge),
+                   authorize_params(reg["client_id"], challenge, redirect="https://grok.com/other")):
+        r = a.get("/oauth/authorize?" + urlencode(params), follow_redirects=False)
+        assert r.status_code == 400 and "location" not in r.headers
+    # Bad PKCE, resource or scope: back to the (verified) client with an error.
+    for extra, error in (({"code_challenge_method": "plain"}, "invalid_request"),
+                         ({"resource": "https://evil.example/mcp"}, "invalid_target"),
+                         ({"scope": "admin"}, "invalid_scope")):
+        r = a.get("/oauth/authorize?" + urlencode(authorize_params(reg["client_id"], challenge, **extra)),
+                  follow_redirects=False)
+        assert r.status_code == 302 and query(r.headers["location"])["error"] == error
+    # Signed out: through the login, and back here afterwards.
+    r = client.get("/oauth/authorize?" + urlencode(authorize_params(reg["client_id"], challenge)),
+                   follow_redirects=False)
+    assert r.status_code == 302 and r.headers["location"].startswith("/auth/login?next=%2Foauth%2Fauthorize")
+    page = a.get("/oauth/authorize?" + urlencode(authorize_params(reg["client_id"], challenge)))
+    assert page.headers["x-frame-options"] == "DENY" and "Grok" in page.text and "grok.com" in page.text
+
+
+def test_deny_and_tampered_consent(login, client):
+    (a,), _, _ = setup_project(login, "a@ict.nl")
+    reg = register(client).json()
+    _, challenge = pkce()
+    assert query(consent(a, authorize_params(reg["client_id"], challenge), "deny"))["error"] == "access_denied"
+    page = a.get("/oauth/authorize?" + urlencode(authorize_params(reg["client_id"], challenge)))
+    fields = {k: html.unescape(v) for k, v in re.findall(r'name="([a-z_]+)" value="([^"]*)"', page.text)}
+    fields["code_challenge"] = pkce()[1]  # swapped after consent was shown
+    r = a.post("/oauth/authorize", data={**fields, "decision": "allow"}, follow_redirects=False)
+    assert r.status_code == 400 and "location" not in r.headers
+
+
+@pytest.mark.parametrize("uris", [["https://evil.example/cb"], ["http://grok.com/cb"], ["https://grok.com.evil.io/cb"],
+                                  ["https://grok.com/cb#frag"], [], ["https://grok.com/cb"] * 6, "https://grok.com"])
+def test_register_rejects_bad_redirects(client, uris):
+    r = client.post("/oauth/register", json={"client_name": "x", "redirect_uris": uris})
+    assert r.status_code == 400 and r.json()["error"] in ("invalid_redirect_uri", "invalid_client_metadata")
+
+
+def test_register_allowlist(client, monkeypatch):
+    assert register(client, redirect_uris=["https://api.x.ai/cb", "http://localhost:6274/oauth/callback"]) \
+        .status_code == 201
+    assert register(client, token_endpoint_auth_method="client_secret_basic").status_code == 400
+    monkeypatch.setenv("TB_OAUTH_REDIRECT_ALLOWLIST", "grok.com")
+    assert register(client, redirect_uris=["http://localhost:6274/cb"]).status_code == 400
+
+
+def test_unapproved_clients_expire(client):
+    reg = register(client).json()
+    with Session(db.get_engine()) as s:
+        c = s.exec(select(db.OAuthClient)).one()
+        c.created_at = db.now() - timedelta(hours=25)
+        s.add(c)
+        s.commit()
+    r = client.post("/oauth/token", data={"grant_type": "refresh_token", "refresh_token": "tbr_x",
+                                          "client_id": reg["client_id"]})
+    assert r.status_code == 401 and r.json()["error"] == "invalid_client"
+    register(client)  # cleans up the stale one
+    with Session(db.get_engine()) as s:
+        assert len(s.exec(select(db.OAuthClient)).all()) == 1
+
+
+def test_register_is_rate_limited(client):
+    codes = [register(client).status_code for _ in range(11)]
+    assert codes[:10] == [201] * 10 and codes[10] == 429
+
+
+def test_api_key_still_works(login, client):
+    (a,), _, _ = setup_project(login, "a@ict.nl")
+    key = a.post("/api/me/api-keys", json={"name": "k"}).json()["key"]
+    assert rpc(client, key).status_code == 200
+
+
+def test_write_scope_posts_as_the_person_with_the_client_label(login, client):
+    (a,), pid, chat = setup_project(login, "a@ict.nl")
+    reg = register(client).json()
+    verifier, challenge = pkce()
+    page = a.get("/oauth/authorize?" + urlencode(authorize_params(reg["client_id"], challenge, scope="read write")))
+    assert "Berichten plaatsen" in page.text
+    code = query(consent(a, authorize_params(reg["client_id"], challenge, scope="read write")))["code"]
+    tok = client.post("/oauth/token", data={"grant_type": "authorization_code", "code": code, "redirect_uri": REDIRECT,
+                                            "client_id": reg["client_id"], "code_verifier": verifier}).json()
+    assert tok["scope"] == "write"
+    names = [t["name"] for t in rpc(client, tok["access_token"]).json()["result"]["tools"]]
+    assert "chat_post" in names and "projects_list" in names
+    res = rpc(client, tok["access_token"], "tools/call", {"name": "chat_post", "arguments": {
+        "project_id": pid, "chat_id": chat, "content": "Hallo vanuit de auto"}}).json()["result"]
+    assert not res["isError"], res
+    msgs = a.get(f"/api/chats/{chat}/messages").json()
+    assert msgs[-1]["content"] == "Hallo vanuit de auto" and msgs[-1]["author"]["id"] == a.get("/api/me").json()["id"]
+    assert msgs[-1]["meta"]["via"]["client"] == "Grok" and msgs[-1]["meta"]["via"]["credential"] == "oauth"
+
+
+def test_read_grant_can_not_post(flow):
+    c, t = flow["client"], flow["tokens"]
+    assert "chat_post" not in [x["name"] for x in rpc(c, t["access_token"]).json()["result"]["tools"]]
+    res = rpc(c, t["access_token"], "tools/call", {"name": "chat_post", "arguments": {
+        "project_id": flow["pid"], "chat_id": 1, "content": "x"}}).json()["result"]
+    assert res["isError"] and "scope read" in res["content"][0]["text"]
